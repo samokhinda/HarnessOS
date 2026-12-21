@@ -1,0 +1,24 @@
+# HarnessOS build environment: x86-64 Linux toolchain + QEMU.
+# Build on Apple Silicon: docker build --platform linux/amd64 -t harnessos-build .
+FROM --platform=linux/amd64 debian:13-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential nasm binutils flex bison bc libssl-dev libelf-dev \
+        kmod cpio xz-utils curl ca-certificates file cmake \
+        qemu-system-x86 ovmf grub-efi-amd64-bin grub-common mtools dosfstools dialog gdisk e2fsprogs dropbear-bin openssh-client openssl busybox-static xorriso kbd console-setup \
+        python3 python3-tomli \
+        rustc cargo rustfmt \
+        libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+        libayatana-appindicator3-dev librsvg2-dev cage xwayland seatd \
+        libinput-bin udev mesa-utils fonts-dejavu-core pkg-config \
+        git rsync ripgrep less nano diffutils patch \
+    && rm -rf /var/lib/apt/lists/*
+
+# Tauri 2 currently requires Rust >= 1.92; Debian's rustc is older.
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.92.0 \
+    && rustup component add clippy
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /work

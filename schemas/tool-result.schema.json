@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/schemas/tool-result.schema.json",
+  "title": "HarnessOS ToolResult",
+  "description": "A0 result envelope shared by native tools and the tool pipeline. content is model-facing; error keeps the structured domain code.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "isError",
+    "content"
+  ],
+  "properties": {
+    "isError": {
+      "type": "boolean"
+    },
+    "content": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "call_id": {
+      "type": "string"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "full_output_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "meta": {
+      "type": "object"
+    },
+    "error": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "tool-error.schema.json"
+        }
+      ]
+    }
+  }
+}

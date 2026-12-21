@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/tools/fs.read/args.schema.json",
+  "title": "fs.read arguments",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["path"],
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "Absolute path under /work",
+      "pattern": "^/work(/.*)?$"
+    },
+    "offset": { "type": "integer", "minimum": 1, "default": 1 },
+    "limit": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 2000 }
+  }
+}

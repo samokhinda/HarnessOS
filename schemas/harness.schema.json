@@ -1,0 +1,422 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/schemas/harness.schema.json",
+  "title": "HarnessOS configuration (harness.toml)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "system",
+    "model",
+    "agent",
+    "budget",
+    "tools",
+    "policies"
+  ],
+  "properties": {
+    "system": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hostname",
+        "autonomy"
+      ],
+      "properties": {
+        "hostname": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "autonomy": {
+          "enum": [
+            "L0",
+            "L1",
+            "L2",
+            "L3",
+            "L4"
+          ]
+        },
+        "console": {
+          "type": "string",
+          "default": "ttyS0"
+        },
+        "watchdog_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400,
+          "default": 300
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "path",
+        "ctx",
+        "threads",
+        "socket",
+        "mem_budget_mb"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/.+\\.gguf$"
+        },
+        "ctx": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 1048576
+        },
+        "threads": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "socket": {
+          "type": "string",
+          "pattern": "^/run/harness/"
+        },
+        "local_url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://[^/?#@]+/?$",
+          "description": "Upstream HTTP(S) URL for the local llama-server profile."
+        },
+        "external": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, harnessd does not launch the in-guest llama-server."
+        },
+        "mem_budget_mb": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 262144
+        },
+        "batch_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8192
+        },
+        "ubatch_size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "parallel": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "threads_batch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "flash_attn": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ]
+        },
+        "load_mode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "none",
+            "mmap",
+            "mlock",
+            "mmap+mlock",
+            "dio"
+          ]
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 2147483647
+        },
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "top_p": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "top_k": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "repeat_penalty": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "repeat_last_n": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2048
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_steps",
+        "max_tool_calls",
+        "session_ttl_s",
+        "context_policy"
+      ],
+      "properties": {
+        "max_steps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "max_tool_calls": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        "session_ttl_s": {
+          "type": "integer",
+          "minimum": 60
+        },
+        "context_policy": {
+          "enum": [
+            "truncate",
+            "truncate+summarize"
+          ]
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default"
+      ],
+      "properties": {
+        "default": {
+          "$ref": "#/$defs/budget"
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "require_approval"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*|[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)*(\\.\\*)?)$"
+          }
+        },
+        "require_approval": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "policies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deny_paths",
+        "allow_net"
+      ],
+      "properties": {
+        "deny_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^/"
+          }
+        },
+        "allow_net": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9.-]+(:[0-9]{1,5})?$"
+          }
+        }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_agent": {
+          "type": "string",
+          "pattern": "^a-[a-z0-9-]+$"
+        }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "full-replay",
+            "window"
+          ]
+        },
+        "l1_tokens": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 1048576
+        },
+        "l2_tokens": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 4194304
+        },
+        "artifact_inline_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "recall_top_k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "eviction": {
+          "enum": [
+            "lru",
+            "lru+score",
+            "none"
+          ]
+        },
+        "embedding": {
+          "enum": [
+            "local",
+            "chat-model",
+            "none"
+          ]
+        },
+        "team_enabled": {
+          "type": "boolean"
+        },
+        "embedding_path": {
+          "type": "string"
+        },
+        "embedding_url": {
+          "type": "string"
+        },
+        "embedding_ctx": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 8192
+        },
+        "embedding_threads": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "embedding_mem_mb": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 8192
+        },
+        "compaction_enabled": {
+          "type": "boolean"
+        },
+        "compaction_pressure_percent": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 95
+        },
+        "compaction_retain_percent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 80
+        },
+        "compaction_reserve_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "context_window_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304
+        },
+        "tool_result_threshold_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "tool_result_head_chars": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "tool_result_tail_chars": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1048576
+        }
+      }
+    }
+  },
+  "$defs": {
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tokens_in",
+        "tokens_out",
+        "wall_ms",
+        "cpu_ms",
+        "tool_calls"
+      ],
+      "properties": {
+        "tokens_in": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tokens_out": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "wall_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cpu_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

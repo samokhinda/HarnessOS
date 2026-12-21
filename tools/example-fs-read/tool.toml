@@ -1,0 +1,21 @@
+# HarnessOS tool manifest (.tool/tool.toml)
+# Schema: schemas/tool.schema.json
+# Contract: docs/ARCH-TOOL-CONTRACT.md
+
+name = "fs.read"
+version = "0.1.0"
+description = "Read a UTF-8 text file under /work"
+exec = "/usr/lib/harness/tools/fs.read/fs-read"
+transport = "stdio"
+schema = "/usr/lib/harness/tools/fs.read/args.schema.json"
+
+[permissions]
+read = ["/work"]
+write = []
+net = false
+
+[limits]
+mem_mb = 64
+cpu_ms = 2000
+pids = 4
+fsize_mb = 8

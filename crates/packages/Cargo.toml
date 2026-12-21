@@ -1,0 +1,12 @@
+[package]
+name = "harnessos-packages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AIOS Core package kinds, detached signatures and unified package-store layout"
+
+[dependencies]
+serde_json.workspace = true
+sha2 = "0.10"
+ed25519-compact = { version = "2.6", default-features = false, features = ["std"] }

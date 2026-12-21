@@ -1,0 +1,29 @@
+# Native ARM64 build environment for HarnessOS (Apple Silicon / arm64 Linux).
+#
+# Build on an arm64 host:
+#   docker build --platform linux/arm64 -t harnessos-build-arm64 -f Dockerfile.build.arm64 .
+#
+# This image builds the ARM64 kernel, llama.cpp (NEON), the static Rust user
+# space and the minimal userland natively — no Rosetta, no cross emulation.
+FROM --platform=linux/arm64 debian:13-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential gcc g++ make bc bison flex libssl-dev libelf-dev dwarves \
+        ca-certificates curl xz-utils git cmake python3 file cpio gzip \
+        busybox-static mtools dosfstools gdisk e2fsprogs grub-efi-arm64-bin \
+        xorriso dialog kbd \
+        bash dash dropbear-bin git ripgrep less nano diffutils patch cryptsetup-bin \
+    && rm -rf /var/lib/apt/lists/*
+
+# Rust via rustup: Debian's rustc ships only the host std, but the UEFI boot
+# manager needs aarch64-unknown-uefi (and the user space builds statically for
+# aarch64-unknown-linux-gnu).
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --profile minimal --default-toolchain stable \
+    && /root/.cargo/bin/rustup target add aarch64-unknown-uefi aarch64-unknown-linux-gnu \
+    && /root/.cargo/bin/rustup component add clippy
+ENV PATH=/root/.cargo/bin:$PATH
+
+WORKDIR /work

@@ -1,0 +1,19 @@
+# HarnessOS ReAct step grammar: one JSON object.
+# Whitespace is allowed after ':' and around punctuation: Qwen3 naturally
+# emits `"answer": "..."`; without ws the decoder forced a no-space token and
+# produced degenerate strings like `} {`. JSON itself permits this whitespace.
+root ::= answer | tool | batch
+
+answer ::= "{" ws "\"answer\"" ws ":" ws string ws "}"
+tool ::= "{" ws "\"tool\"" ws ":" ws string ws "," ws "\"arguments\"" ws ":" ws object ws "}"
+batch ::= "{" ws "\"tools\"" ws ":" ws "[" ws toolcall (ws "," ws toolcall)* ws "]" ws "}"
+toolcall ::= "{" ws "\"tool\"" ws ":" ws string ws "," ws "\"arguments\"" ws ":" ws object ws "}"
+ws ::= " "*
+
+object ::= "{" ws ( pair ( ws "," ws pair )* )? ws "}"
+pair ::= string ws ":" ws value
+value ::= object | array | string | number | "true" | "false" | "null"
+array ::= "[" ws ( value ( ws "," ws value )* )? ws "]"
+
+string ::= "\"" ( [^"\\] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}) )* "\""
+number ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?

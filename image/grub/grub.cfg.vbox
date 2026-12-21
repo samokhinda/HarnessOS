@@ -1,0 +1,56 @@
+# HarnessOS GRUB configuration (UEFI, serial console).
+serial --unit=0 --speed=115200
+terminal_input console serial
+terminal_output console serial
+
+set root=(hd0,gpt1)
+set prefix=(hd0,gpt1)/EFI/BOOT
+load_env -f (hd0,gpt5)/boot-state
+
+# Defaults for a fresh grubenv.
+if [ -z "${default}" ]; then set default=0; fi
+if [ -z "${boot_attempts}" ]; then set boot_attempts=0; fi
+if [ -z "${llmtimeout}" ]; then set llmtimeout=300; fi
+if [ -z "${boot_success}" ]; then set boot_success=0; fi
+
+# pid1 sets boot_success=1 in grubenv only after a full health check. Any crash
+# or power loss before that leaves it 0, so the failed boot is counted.
+if [ "${boot_success}" = "1" ]; then
+    set boot_attempts=0
+fi
+
+# Two failed boots in a row: flip to the other slot and reset the counter.
+if [ "${boot_attempts}" = "2" ]; then
+    if [ "${default}" = "0" ]; then
+        set default=1
+    else
+        set default=0
+    fi
+    set boot_attempts=0
+fi
+
+# Record this attempt before the kernel starts (GRUB has no shell arithmetic;
+# only the values 0/1/2 are ever used here).
+if [ "${boot_attempts}" = "0" ]; then
+    set boot_attempts=1
+else
+    set boot_attempts=2
+fi
+set boot_success=0
+save_env -f (hd0,gpt5)/boot-state boot_attempts boot_success default llmtimeout
+
+set timeout=1
+
+# A `/SMOKE` marker on the ESP selects smoke mode (power off after checks).
+if [ -f /SMOKE ]; then
+    set smoke=1
+else
+    set smoke=0
+fi
+
+menuentry "HarnessOS slot A" --id slot-a {
+    linux (hd0,gpt2)/boot/bzImage root=/dev/sda2 rw console=tty0 console=ttyS0 init=/init harnessos.smoke=${smoke} harnessos.llmtimeout=${llmtimeout}
+}
+menuentry "HarnessOS slot B" --id slot-b {
+    linux (hd0,gpt3)/boot/bzImage root=/dev/sda3 rw console=tty0 console=ttyS0 init=/init harnessos.smoke=${smoke} harnessos.llmtimeout=${llmtimeout}
+}

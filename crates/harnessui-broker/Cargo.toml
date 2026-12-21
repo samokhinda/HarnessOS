@@ -1,0 +1,19 @@
+[package]
+name = "harnessos-harnessui-broker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Root-owned fixed-allowlist RPC broker for the unprivileged harnessui"
+
+[[bin]]
+name = "harnessui-broker"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+serde_json.workspace = true
+harnessos-observability = { path = "../observability" }
+harnessos-audit = { path = "../audit" }
+harnessos-config = { path = "../config" }
+harnessos-llm-config = { path = "../llm-config" }

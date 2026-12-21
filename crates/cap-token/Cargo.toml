@@ -1,0 +1,13 @@
+[package]
+name = "harnessos-cap-token"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HMAC-signed agent capability tokens for HarnessOS brokers"
+
+[dependencies]
+harnessos-agent-core = { path = "../agent-core" }
+serde_json.workspace = true
+hmac = "0.12"
+sha2 = "0.10"

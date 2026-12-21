@@ -1,0 +1,248 @@
+{
+  "harness": {
+    "pid": 78,
+    "uptime_s": 127,
+    "ready": true,
+    "running": 6,
+    "model": {
+      "name": "qwen3-0.6b-local",
+      "path": "/models/model.gguf",
+      "ctx": 4096,
+      "threads": 2,
+      "mem_budget_mb": 1536,
+      "batch_size": 2048,
+      "ubatch_size": 512,
+      "parallel": 4,
+      "threads_batch": 0,
+      "flash_attn": "auto",
+      "load_mode": "auto",
+      "seed": -1,
+      "temperature": 0.0,
+      "top_p": 0.95,
+      "top_k": 40,
+      "repeat_penalty": 1.1,
+      "repeat_last_n": 128
+    },
+    "llm": {
+      "ready": true,
+      "addr": "127.0.0.1:8081",
+      "sample": "Moscow",
+      "last_error": null
+    },
+    "services": [
+      {
+        "name": "llama-server",
+        "state": "running",
+        "pid": 82,
+        "restarts": 0,
+        "last_error": null
+      },
+      {
+        "name": "llmgw",
+        "state": "running",
+        "pid": 83,
+        "restarts": 0,
+        "last_error": null
+      },
+      {
+        "name": "toold",
+        "state": "running",
+        "pid": 84,
+        "restarts": 0,
+        "last_error": null
+      },
+      {
+        "name": "harnessui-broker",
+        "state": "running",
+        "pid": 85,
+        "restarts": 0,
+        "last_error": null
+      },
+      {
+        "name": "harnessui",
+        "state": "running",
+        "pid": 103,
+        "restarts": 0,
+        "last_error": null
+      },
+      {
+        "name": "sshd",
+        "state": "running",
+        "pid": 87,
+        "restarts": 0,
+        "last_error": null
+      }
+    ],
+    "agents": [
+      {
+        "acb": {
+          "id": "a-assistant",
+          "kind": "app",
+          "trust": "T2",
+          "state": "running",
+          "pid": 101,
+          "cgroup_id": 228,
+          "generation": 3,
+          "model": {
+            "profile": "local",
+            "max_tokens": 8192
+          },
+          "parent": null
+        }
+      },
+      {
+        "acb": {
+          "id": "a-worker-18f09bea5b1a0140",
+          "kind": "worker",
+          "trust": "T2",
+          "state": "failed",
+          "pid": null,
+          "cgroup_id": null,
+          "generation": 1,
+          "model": {
+            "profile": "local",
+            "max_tokens": 8192
+          },
+          "parent": "a-assistant"
+        }
+      }
+    ],
+    "model_resolutions": [
+      {
+        "agent": "a-assistant",
+        "profile": "local",
+        "default_profile": "local",
+        "source": "agent_default",
+        "allowed_profiles": [
+          "deepseek",
+          "local"
+        ],
+        "data_egress": false,
+        "thinking": null
+      }
+    ],
+    "agent_models": [
+      {
+        "agent": "a-assistant",
+        "default_model": "local",
+        "manifest_profile": "local",
+        "allowed_profiles": [
+          "deepseek",
+          "local"
+        ]
+      },
+      {
+        "agent": "a-xlsx-worker",
+        "default_model": null,
+        "manifest_profile": "local",
+        "allowed_profiles": [
+          "local"
+        ]
+      }
+    ]
+  },
+  "default_agent": {
+    "id": "a-assistant"
+  },
+  "catalog": {
+    "manifests": [
+      {
+        "id": "a-assistant",
+        "name": "assistant",
+        "version": "1.0.0",
+        "vendor": "HarnessOS",
+        "origin": "system",
+        "trust": "T2",
+        "exposure": "user",
+        "lifecycle": "persistent",
+        "running": true,
+        "default": true,
+        "has_ui": false
+      },
+      {
+        "id": "a-xlsx-worker",
+        "name": "xlsx-worker",
+        "version": "0.1.0",
+        "vendor": "local",
+        "origin": "local",
+        "trust": "T2",
+        "exposure": "none",
+        "lifecycle": "ephemeral",
+        "running": false,
+        "default": false,
+        "has_ui": false
+      }
+    ]
+  },
+  "models": {
+    "active": "deepseek",
+    "thinking": false,
+    "profiles": [
+      {
+        "name": "deepseek",
+        "provider": "DeepSeek",
+        "kind": "openai",
+        "protocol": "openai",
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-flash",
+        "data_egress": true,
+        "timeout_s": 120,
+        "retries": 2,
+        "thinking": "disabled",
+        "key_present": true,
+        "type": "cloud"
+      },
+      {
+        "name": "local",
+        "provider": "Local (llama.cpp)",
+        "kind": "local",
+        "protocol": "local",
+        "model": null,
+        "data_egress": false,
+        "thinking": null,
+        "key_present": null,
+        "type": "local"
+      },
+      {
+        "name": "dmr-smollm2",
+        "provider": "Docker Model Runner",
+        "kind": "dmr",
+        "protocol": "dmr",
+        "type": "dmr",
+        "url": "http://10.0.2.2:12434",
+        "model": "ai/smollm2",
+        "data_egress": false,
+        "timeout_s": 120,
+        "retries": 2,
+        "thinking": "default",
+        "key_present": null
+      }
+    ],
+    "local_models": [
+      {
+        "name": "model.gguf",
+        "display_name": "qwen3-0.6b-local",
+        "type": "local",
+        "active": true,
+        "bytes": 144811360
+      },
+      {
+        "name": "qwen3-0.6b.gguf",
+        "display_name": "qwen3-0.6b",
+        "type": "local",
+        "active": false,
+        "bytes": 610000000
+      }
+    ]
+  },
+  "effective_model": {
+    "agent": "a-assistant",
+    "requested": "local",
+    "selected": "local",
+    "source": "per-agent",
+    "kind": "local",
+    "data_egress": false,
+    "thinking": null,
+    "max_tokens": 8192
+  }
+}

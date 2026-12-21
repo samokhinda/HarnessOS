@@ -1,0 +1,16 @@
+[package]
+name = "harnessos-tool-net-ping"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+description = "HarnessOS tool: TCP ping / network reachability"
+
+[[bin]]
+name = "net-ping"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[workspace]

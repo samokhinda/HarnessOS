@@ -1,0 +1,19 @@
+[package]
+name = "git-fetch"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "git-fetch"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+harnessos-net-client = { path = "../net-client" }
+harnessos-net-policy = { path = "../../crates/net-policy" }
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+
+[workspace]

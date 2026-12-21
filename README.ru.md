@@ -1,0 +1,198 @@
+# HarnessOS
+
+[English](README.md) | **Русский**
+
+> Документация в эту публичную сборку не включена.
+
+[![ci](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![arm64](../../actions/workflows/arm64.yml/badge.svg)](../../actions/workflows/arm64.yml)
+![status: beta](https://img.shields.io/badge/status-beta-orange)
+![license: MIT](https://img.shields.io/badge/license-MIT-blue)
+
+**Операционная система, в которой харнес — системный слой.** Модель работает как сервис, инструменты ставятся пакетами, права и бюджеты обеспечиваются ядром, действия агентов аудируются и воспроизводятся.
+
+**Статус:** v1.12.6-beta.1 — **AIOS research prototype / beta**: x86_64 и ARM64, UEFI/GPT, A/B-слоты с откатом, установщик ISO/USB, local/cloud LLM, native tools, SSH, веб-UI. API/ABI и раскладка могут меняться; это не production-ОС.
+
+## Скриншоты
+
+| Mission Control | A2UI-виджет |
+|---|---|
+| ![Mission Control](tests/ui/screenshots/p1-1440x900.png) | ![A2UI-виджет](tests/ui/screenshots/widgets-live-1440x900.png) |
+
+## Как это работает
+
+1. `pid1` монтирует `/proc`, `/sys`, `/dev`, cgroup2, общий state-слой и слой моделей, запускает `harnessd`, собирает дочерние процессы и фиксирует успешную загрузку в `grubenv`; при неудачных загрузках происходит откат на другой A/B-слот.
+2. `harnessd` разбирает `harness.toml`, supervises `llama-server`, `llmgw`, `webgw`, `toold`, `harnessui`, `sshd` и системных агентов, владеет control-сокетом и жизненным циклом агентов.
+3. Каждый агент — ACB с подписанным manifest `harness/v2`. Manifest явно выдаёт path-, tool-, network- и model-capabilities; дочерние агенты аттенюируются от родителя, а `agent.define`/установка приложений требуют approval.
+4. `agentd` выполняет цикл: диалог → `llama-server` или облачный `llmgw` → native tool calls → policy и approval → `toold` в песочнице → observation. Сессии, бюджеты, иерархическая память и hash-chain аудита живут на общем state-слое.
+5. `harnessui` рисует окна агентов, A2UI-поверхности и MCP Apps; app-manager устанавливает и обновляет приложения-агенты и OCI-пакеты. CLI и веб-UI — клиенты одной control-плоскости.
+
+## Быстрый старт
+
+Требования: Docker (для образа), Rust ≥ 1.74, Python ≥ 3.9, GNU make.
+
+```bash
+make validate
+cargo test --workspace        # Linux/CI; на macOS Linux-only крейты не собираются
+make bootstrap
+make docker-build
+make docker-smoke
+```
+
+Бинарники харнеса собираются статически (`crt-static`). На Linux с `nasm`,
+`qemu-system-x86`, `e2fsprogs`, `rustc` те же шаги можно выполнить напрямую:
+`make _build && make smoke`.
+
+## Структура
+
+```
+.
+├── crates/                     # Rust workspace: pid1, harnessd, agentd, toold,
+│                               # harnessui, agent-core, packages, memory, llm...
+├── installer/                  # x86_64 UEFI installer + TUI
+├── harness.toml                # конфигурация по умолчанию
+├── schemas/                    # JSON Schema: harness, agent, tool, audit, session...
+├── tools/                      # .tool-инструменты
+├── image/
+│   ├── build/                  # kernel, llama, model, rootfs, image, qemu, smoke
+│   ├── kernel/config.fragment
+│   └── rootfs/
+├── scripts/validate-config.py
+├── tests/                      # agent, ui, sandbox, eval, qemu, arm64, remote...
+└── .github/workflows/ci.yml
+```
+
+## Компоненты
+
+- `pid1` — mounts, cgroup2, reaping, watchdog, консоль, health-commit и A/B-откат.
+- `harnessd` — супервизор сервисов, health, лимиты, control-сокет, AgentManager.
+- `agentd` — ReAct-цикл, native tools, SQLite-сессии, бюджеты, approvals.
+- `toold` — реестр `.tool`, песочница: landlock, seccomp, uid-drop, rlimits, cgroup.
+- `harnessui` — веб-UI, A2UI/MCP Apps, окна, виджеты, access modes.
+- `llmgw` и `webgw` — локальный/облачный LLM gateway и web-search gateway.
+- `harnessctl` — CLI управления, диагностики, A/B-слотов и установки пакетов.
+- `agent-core` и `packages` — manifest `harness/v2`, capabilities и аттенюация, PackageStore и подписи пакетов.
+- `harnessos-memory` — иерархическая память, embedding rerank, compaction.
+
+## Запуск
+
+```bash
+make console                  # ARM64 на Apple Silicon, x86 на Intel
+make console ARCH=x86_64
+make docker-run
+```
+
+- Консоль: `harnessos:/#`; выход из QEMU — `Ctrl-A`, затем `x`; выключение — `poweroff -f`.
+- Веб-UI: <http://127.0.0.1:8090/>, токен — `cat /run/harness/ui.token` в гостевой консоли.
+- SSH: ARM64 — `127.0.0.1:2223`, x86/Docker — `127.0.0.1:2222` (key-only; ключ добавляется через `harnessctl remote add-key`).
+
+### Запуск UI
+
+1. Запустите гостя: `make console` или `make docker-run`.
+2. Возьмите токен в гостевой консоли: `cat /run/harness/ui.token`.
+3. Откройте `http://127.0.0.1:8090/?token=<token>` в браузере на хосте. Если порт UI менялся, используйте его.
+
+## ARM64
+
+```bash
+make arm64-build-image
+make arm64-stage1             # ядро, llama.cpp, Rust, initramfs
+make arm64-stage2             # boot manager + rootfs + GPT + UEFI smoke
+make arm64-console
+make arm64-console-test
+make arm64-rollback-test
+make arm64-luks-test
+make arm64-gates
+make arm64-ci
+```
+
+QEMU для ARM64 запускается на хосте (HVF/KVM). Веб-UI доступен на
+`http://127.0.0.1:8090/` (другой порт: `UI_PORT=8091 make arm64-console`).
+Установщик:
+
+```bash
+make arm64-installer-iso
+AUTO=1 make arm64-installer-iso
+make arm64-installer-media
+make arm64-installer-test
+make arm64-installer-media-test
+```
+
+## LLM
+
+```bash
+harnessctl llm list                 # local, deepseek + пользовательские
+harnessctl llm status
+harnessctl llm test deepseek
+harnessctl llm use deepseek
+harnessctl llm set-key deepseek /path/to/key
+harnessctl llm usage
+```
+
+`llama-server` слушает `127.0.0.1:8081`, `llmgw` — `127.0.0.1:8080`, embedding-сервис — `127.0.0.1:8082`. Локальная модель работает без сети. Облако требует `data_egress=true` и ключ в файле `0600`; у новых облачных профилей `data_egress=false` по умолчанию.
+
+## Агенты и инструменты
+
+```bash
+harnessctl agent-status
+harnessctl ask "What is the capital of France?"
+harnessctl ask --stream "…"
+harnessctl chat
+harnessctl tools
+harnessctl tool-call calc '{"expression":"17*23"}'
+toold install /path/to/calc.tool
+toold list
+```
+
+Сессии хранятся в SQLite (`sessions.db`, WAL), переживают перезагрузку. Инструменты
+запускаются в песочнице; при отсутствии landlock/seccomp вызов отклоняется
+(fail-closed). Для разработки доступен `TOOLD_ALLOW_UNSANDBOXED=1`.
+
+## Аудит
+
+```bash
+harnessctl logs --verify
+harnessctl logs --tail 20
+harnessctl replay <session>
+harnessctl eval --limit 3
+```
+
+Журнал `/var/lib/harness/audit.jsonl` — append-only JSONL с hash-chain. `stop`/`start` управляют сервисами без перезапуска `harnessd`.
+
+## Сборка и релиз
+
+```bash
+make model                    # Qwen3-0.6B Q8_0 + embedding
+make model MODEL=multi        # + Qwen3.5-0.8B
+make slots
+make run SLOT=a
+make ab-deploy SLOT=b
+make rollback
+make sbom
+make soak ITER=200
+make release
+make installer-media
+make installer-iso
+make installer-media-test
+```
+
+`state.img` — общий ext4 для сессий, аудита и пользовательских инструментов.
+`models.img` содержит `model.gguf`, `embedding.gguf` и `manifest.json`.
+
+```bash
+make arm64-release
+make arm64-release-test
+```
+
+## Безопасность
+
+- deny-by-default: действия вне политики отклоняются;
+- инструменты — отдельные процессы с uid, cgroup, seccomp и landlock;
+- у агента нет ambient root; необратимые действия требуют approval;
+- действия агентов пишутся в append-only журнал с hash-chain и поддерживают replay.
+
+## Участие и лицензия
+
+Issues и PR приветствуются. Перед публикацией артефактов — `bash scripts/prepublish-check.sh`.
+
+MIT — см. [LICENSE](LICENSE).

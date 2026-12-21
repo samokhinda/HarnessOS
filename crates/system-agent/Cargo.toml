@@ -1,0 +1,20 @@
+[package]
+name = "harnessos-system-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HarnessOS privileged system-agent runtime"
+
+[[bin]]
+name = "system-agent"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+sha2 = "0.10"
+harnessos-audit = { path = "../audit" }
+harnessos-memory = { path = "../harnessos-memory" }
+harnessos-cap-token = { path = "../cap-token" }
+ed25519-compact = "2"
+libc.workspace = true

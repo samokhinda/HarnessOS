@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.local/schemas/session-model.schema.json",
+  "title": "HarnessOS session model selection",
+  "description": "Root-owned choice of model profile for one session (/var/lib/harness/session-model/<agent>/<session>). Legacy plain-text profile files are still accepted by the loader.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profile",
+    "source"
+  ],
+  "properties": {
+    "profile": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "source": {
+      "enum": [
+        "agent_default",
+        "user"
+      ]
+    }
+  }
+}

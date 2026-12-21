@@ -1,0 +1,26 @@
+{
+  "id": "harnessos/basic/v1",
+  "protocol": "a2ui/1.0",
+  "components": {
+    "Text": {"props": ["text", "variant"], "required": ["text"]},
+    "Card": {"props": [], "required": [], "children": "one"},
+    "Row": {"props": ["gap"], "children": "many"},
+    "Column": {"props": ["gap"], "children": "many"},
+    "List": {"props": ["ordered"], "children": "many"},
+    "Table": {"props": ["columns", "rows", "caption"], "required": ["columns", "rows"]},
+    "Button": {"props": ["variant", "disabled"], "required": [], "children": "one", "action": true},
+    "TextField": {"props": ["label", "value", "placeholder", "type"], "required": ["label"]},
+    "Select": {"props": ["label", "value", "options"], "required": ["label", "options"]},
+    "Checkbox": {"props": ["label", "checked"], "required": ["label"]},
+    "Badge": {"props": ["text", "tone"], "required": ["text"]},
+    "Progress": {"props": ["value", "max", "label"], "required": ["value"]},
+    "Divider": {"props": []},
+    "Image": {"props": ["src", "alt"], "required": ["src"]}
+  },
+  "functions": {
+    "formatDate": {"returns": "string"},
+    "formatBytes": {"returns": "string"},
+    "formatCurrency": {"returns": "string"},
+    "openUrl": {"returns": "void"}
+  }
+}

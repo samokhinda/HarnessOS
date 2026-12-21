@@ -1,0 +1,17 @@
+# Test-only tool: verifies landlock. Not installed in default images.
+name = "probe.read"
+version = "0.1.0"
+description = "Test probe that reads any path without its own policy checks"
+exec = "/usr/lib/harness/tools/probe.read/probe"
+transport = "stdio"
+
+[permissions]
+read = ["/work"]
+write = []
+net = false
+
+[limits]
+mem_mb = 32
+cpu_ms = 1000
+pids = 2
+fsize_mb = 1

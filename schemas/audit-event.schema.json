@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/schemas/audit-event.schema.json",
+  "title": "HarnessOS audit event (append-only JSONL, hash-chained)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "ts",
+    "seq",
+    "session",
+    "type",
+    "prev",
+    "hash"
+  ],
+  "properties": {
+    "ts": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "unix epoch milliseconds (UTC)"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "session": {
+      "type": "string",
+      "pattern": "^s-[a-z0-9]+$"
+    },
+    "type": {
+      "enum": [
+        "session.start",
+        "session.final",
+        "session.end",
+        "model.request",
+        "model.response",
+        "tool.call",
+        "tool.load",
+        "tool.result",
+        "tool.scope",
+        "policy.decision",
+        "approval.request",
+        "approval.granted",
+        "approval.denied",
+        "approval.grant",
+        "approval.revoke",
+        "approval.auto_allowed",
+        "approval.auto_granted",
+        "budget.exceeded",
+        "watchdog.timeout",
+        "slot.switch",
+        "system.boot",
+        "system.shutdown",
+        "eval.task",
+        "goal.blocked",
+        "goal.create",
+        "goal.done",
+        "goal.failed",
+        "goal.start",
+        "memory.evict",
+        "memory.read",
+        "memory.reset",
+        "memory.write"
+      ]
+    },
+    "tool": {
+      "type": "string"
+    },
+    "args": {
+      "type": "object"
+    },
+    "policy": {
+      "type": "string"
+    },
+    "budget_left": {
+      "type": "object"
+    },
+    "model": {
+      "type": "string"
+    },
+    "tokens_in": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "tokens_out": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "detail": {
+      "type": "object"
+    },
+    "prev": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

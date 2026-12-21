@@ -1,0 +1,302 @@
+name: full gates
+
+# The whole x86_64 QEMU gate matrix. Too long for every PR; runs nightly, on
+# demand, and on release tags.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 2 * * *"
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-verify:
+    name: full x86_64 gate matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build environment
+        run: make bootstrap
+
+      - name: Build kernel, llama.cpp, model, rootfs, image
+        run: make docker-build
+
+      - name: Build A/B slots and shared state
+        run: make docker-slots
+
+      - name: GBNF grammar gate (valid ReAct JSON)
+        run: make docker-grammar-test
+
+      - name: fs.edit tool gate
+        run: make docker-fs-edit-test
+
+      - name: checkpoint/rewind gate
+        run: make docker-checkpoint-test
+
+      - name: bash executor gate
+        run: make docker-bash-test
+
+      - name: background jobs gate
+        run: make docker-jobs-test
+
+      - name: persistent shell gate
+        run: make docker-persistent-test
+
+      - name: PTY shell gate
+        run: make docker-pty-test
+
+      - name: Userland gate (git/rg/less/nano)
+        run: make docker-userland-test
+
+      - name: glob/grep gate
+        run: make docker-glob-grep-test
+
+      - name: Session resume/transcript gate
+        run: make docker-session-resume-test
+
+      - name: Agent registry gate (assistant ACB/cgroup lifecycle)
+        run: make docker-registry-test
+
+      - name: Worker-coder gate (second ACB)
+        run: make docker-worker-test
+
+      - name: Orchestrator IPC gate (assistant agent.spawn)
+        run: make docker-orchestrator-test
+
+      - name: Install/use gate (signed manifest, default switch)
+        run: make docker-install-use-test
+
+      - name: Agent Forge gate (define -> sign -> spawn)
+        run: make docker-agent-forge-test
+
+      - name: Agent audit + direct-call approval gate
+        run: make docker-agent-audit-test
+
+      - name: Agent CLI gate
+        run: make docker-agent-cli-test
+
+      - name: UI chat concurrency gate
+        run: make docker-ui-chat-concurrency-test
+
+      - name: OTel trace gate
+        run: make docker-trace-test
+
+      - name: Spill gate (oversized output retained)
+        run: make docker-spill-test
+
+      - name: File tools gate (fs.list)
+        run: make docker-fs-tools-test
+
+      - name: Patch gate (atomic multi-file)
+        run: make docker-patch-test
+
+      - name: Tool error taxonomy gate
+        run: make docker-errors-test
+
+      - name: MCP adapter gate
+        run: make docker-mcp-test
+
+      - name: Memory tool gate
+        run: make docker-memory-test
+
+      - name: Observation version gate
+        run: make docker-observation-test
+
+      - name: OTLP loopback gate
+        run: make docker-otlp-test
+
+      - name: Package list gate
+        run: make docker-pkg-test
+
+      - name: Package install gate
+        run: make docker-pkg-install-test
+
+      - name: Skill gate
+        run: make docker-skill-test
+
+      - name: Goal gate
+        run: make docker-goal-test
+
+      - name: Team board gate
+        run: make docker-team-test
+
+      - name: Schedule gate
+        run: make docker-schedule-test
+
+      - name: Storage gate
+        run: make docker-storage-test
+
+      - name: Security status gate
+        run: make docker-security-test
+
+      - name: Security freeze gate
+        run: make docker-security-freeze-test
+
+      - name: Security revoke gate
+        run: make docker-security-revoke-test
+
+      - name: System-agent runtime gate
+        run: make docker-system-agent-test
+
+      - name: System supervisor gate
+        run: make docker-system-supervisor-test
+
+      - name: System roles fault gate
+        run: make docker-system-roles-fault-test
+
+      - name: Stored agent gate
+        run: make docker-stored-agent-test
+
+      - name: Logd agent gate
+        run: make docker-logd-agent-test
+
+      - name: Guardd agent gate
+        run: make docker-guardd-agent-test
+
+      - name: Updated agent gate
+        run: make docker-updated-agent-test
+
+      - name: Netd agent gate
+        run: make docker-netd-agent-test
+
+      - name: System status gate
+        run: make docker-system-status-test
+
+      - name: System fault gate
+        run: make docker-system-fault-test
+
+      - name: System restart gate
+        run: make docker-system-restart-test
+
+      - name: OTA v1 gate
+        run: make docker-ota-test
+
+      - name: OTA apply gate
+        run: make docker-ota-apply-test
+
+      - name: OTA downgrade gate
+        run: make docker-ota-downgrade-test
+
+      - name: OTA key rotation gate
+        run: make docker-ota-rotation-test
+
+      - name: OTA UEFI counter gate
+        run: make docker-ota-uefi-counter-test
+
+      - name: Update status gate
+        run: make docker-update-test
+
+      - name: OCI package gate
+        run: make docker-oci-test
+
+      - name: Installer gate (write disk + boot installed system)
+        run: make docker-install-test
+
+      - name: Installer Phase 3 gate (model + encrypted cloud profile)
+        run: make docker-install-phase3-test
+
+      - name: Model catalog + download gate
+        run: make docker-install-models-test
+
+      - name: Installer first-boot tutorial gate
+        run: make docker-install-firstboot-test
+
+      - name: Bootable installer media gate
+        run: make docker-installer-media-test
+
+      - name: Installer TUI self-test
+        run: make docker-installer-tui-selftest
+
+      - name: Framebuffer/simpledrm gate
+        run: make docker-framebuffer-test
+
+      - name: Smoke slot A
+        run: SLOT=a make docker-smoke
+
+      - name: Smoke slot B
+        run: SLOT=b make docker-smoke
+
+      - name: UEFI auto-rollback gate (health commit, 2 failed boots, power loss)
+        run: make docker-ab-rollback
+
+      - name: Legacy rollback gate (broken slot must be rejected)
+        run: make docker-rollback-test
+
+      - name: A/B deploy healthy slot B
+        run: SLOT=b make docker-ab-deploy
+
+      - name: A/B rollback to previous slot
+        run: make docker-rollback
+
+      - name: "Sandbox gate (landlock: /work allowed, /etc/passwd denied)"
+        run: make docker-sandbox
+
+      - name: http.fetch allowlist gate
+        run: make docker-http-fetch-test
+
+      - name: http.fetch TLS policy gate
+        run: make docker-tls-test
+
+      - name: SSH remote management gate
+        run: make docker-remote-test
+
+      - name: LLM gateway local/cloud gate
+        run: make docker-cloud-llm-test
+
+      - name: Network proxy transport gate
+        run: make docker-http-proxy-test
+
+      - name: Soak gate (200 tool calls)
+        run: ITER=200 make docker-soak
+
+      - name: SBOM and checksums
+        run: make docker-sbom
+
+      - name: Installer media
+        run: make docker-installer-media
+
+      - name: ISO installer gate
+        run: make docker-installer-iso-test
+
+      - name: ISO installer artifact
+        run: make installer-iso-release
+
+      - name: VBox image + smoke
+        run: make docker-vbox-smoke
+
+      - name: VBox release artifact
+        run: make vbox-release
+
+      - name: Installer media release artifact
+        run: make installer-release
+
+      - name: Release bundle
+        run: make docker-release
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harnessos-artifacts
+          path: |
+            image/out/sbom.json
+            image/out/SHA256SUMS
+            image/out/smoke.log
+            image/out/active-slot
+            dist/*.tar.gz.sha256
+            dist/harnessos-installer-*.img
+            dist/harnessos-installer-*.img.sha256
+            dist/harnessos-vbox-*.img
+            dist/harnessos-vbox-*.img.sha256
+            dist/harnessos-installer-*.iso
+            dist/harnessos-installer-*.iso.sha256
+          if-no-files-found: warn

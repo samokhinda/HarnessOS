@@ -1,0 +1,41 @@
+#!/bin/sh
+# HarnessOS /init — scaffold init for QEMU smoke tests.
+#
+# Stage 1 replaces this with the Rust `pid1` binary (mounts, cgroup2,
+# reaping, watchdog, supervision of harnessd). Until then this script proves
+# that the image boots, mounts the essential filesystems, reaches a shell and
+# powers off cleanly in smoke mode.
+
+set -eu
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+
+mount -t proc     proc     /proc 2>/dev/null || true
+mount -t sysfs    sysfs    /sys  2>/dev/null || true
+mount -t devtmpfs devtmpfs /dev  2>/dev/null || true
+mount -t tmpfs    tmpfs    /run  2>/dev/null || true
+mount -t tmpfs    tmpfs    /tmp  2>/dev/null || true
+
+mkdir -p /run/harness /var/log/harness /var/lib/harness /work
+
+hostname harnessos 2>/dev/null || true
+
+printf '\n'
+echo "HARNESSOS_BOOT: HarnessOS scaffold init"
+echo "HARNESSOS_BOOT: kernel $(uname -r), $(nproc) cpu(s)"
+
+if [ -x /usr/lib/harness/harnessd ]; then
+    echo "HARNESSOS_BOOT: harnessd present (stage 1 starts supervision)"
+else
+    echo "HARNESSOS_BOOT: harnessd not installed in this image"
+fi
+
+echo "HARNESSOS_READY"
+
+if grep -q 'harnessos.smoke=1' /proc/cmdline 2>/dev/null; then
+    echo "HARNESSOS_BOOT: smoke mode, powering off"
+    sync
+    poweroff -f
+fi
+
+exec /bin/sh -i

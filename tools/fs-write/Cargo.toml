@@ -1,0 +1,16 @@
+[package]
+name = "harnessos-tool-fs-write"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+description = "Example HarnessOS tool: write a UTF-8 file under /work"
+
+[[bin]]
+name = "fs-write"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[workspace]

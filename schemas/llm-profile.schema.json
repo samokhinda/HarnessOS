@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.local/schemas/llm-profile.schema.json",
+  "title": "HarnessOS LLM gateway profile",
+  "description": "One model connection. Protocol is the wire format shipped by the OS; provider is a user-facing label. Profiles live in the state overlay (/var/lib/harness/llm/profiles.json), not in the image; revision increments when the overlay entry changes and scope limits visibility to the OS or one agent.",
+  "type": "object",
+  "required": [
+    "protocol"
+  ],
+  "properties": {
+    "provider": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "Display label entered by the user (e.g. 'DeepSeek', 'OpenRouter'); never used for routing."
+    },
+    "protocol": {
+      "enum": [
+        "local",
+        "openai",
+        "anthropic",
+        "gemini"
+      ],
+      "description": "Wire protocol adapter implemented by llmgw."
+    },
+    "kind": {
+      "enum": [
+        "local",
+        "openai",
+        "anthropic",
+        "gemini"
+      ],
+      "deprecated": true,
+      "description": "Deprecated alias for protocol."
+    },
+    "url": {
+      "type": "string",
+      "pattern": "^https?://",
+      "description": "Local llama.cpp endpoint (protocol=local)."
+    },
+    "base_url": {
+      "type": "string",
+      "pattern": "^https?://"
+    },
+    "model": {
+      "type": "string"
+    },
+    "key_file": {
+      "type": "string",
+      "pattern": "^/",
+      "description": "Absolute path to a 0600 key file; the key itself is never stored in the profile."
+    },
+    "allow_host": {
+      "type": "string",
+      "description": "Egress pin derived from base_url (host:port)."
+    },
+    "ca_file": {
+      "type": "string"
+    },
+    "data_egress": {
+      "type": "boolean",
+      "default": false
+    },
+    "timeout_s": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 600
+    },
+    "retries": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5
+    },
+    "retry_backoff_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rate_limit_rpm": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "thinking": {
+      "enum": [
+        "default",
+        "enabled",
+        "disabled"
+      ]
+    },
+    "input_cost_per_mtok": {
+      "type": "number",
+      "minimum": 0
+    },
+    "output_cost_per_mtok": {
+      "type": "number",
+      "minimum": 0
+    },
+    "origin": {
+      "type": "string",
+      "description": "Audit hint: user | installer | reconcile."
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic overlay revision; incremented by llm-config when the profile changes."
+    },
+    "scope": {
+      "type": "string",
+      "pattern": "^(os|agent:[A-Za-z0-9_-]{1,64})$",
+      "default": "os",
+      "description": "Visibility: all agents (os) or only agent:<id>."
+    },
+    "options": {
+      "type": "object",
+      "description": "Provider-specific extra parameters merged into the upstream request body; reserved routing fields are ignored."
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "protocol": {
+          "const": "local"
+        }
+      },
+      "required": [
+        "protocol",
+        "url"
+      ]
+    },
+    {
+      "properties": {
+        "protocol": {
+          "enum": [
+            "openai",
+            "anthropic",
+            "gemini"
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "base_url",
+        "key_file"
+      ]
+    }
+  ]
+}

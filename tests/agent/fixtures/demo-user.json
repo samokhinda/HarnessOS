@@ -1,0 +1,125 @@
+{
+  "apiVersion": "harness/v2",
+  "kind": "Agent",
+  "metadata": {
+    "digest": "sha256:fb177daaae1f22de5507702be2ecca7a192a67c888dd2c24325103a984209eed",
+    "name": "demo-user",
+    "vendor": "harnessos",
+    "version": "1.0.0"
+  },
+  "signature": "3585cd6491652ca18b75294373477c38e6af22470d0c8fb9ad0cb1132e5d9dea1014cabf822bc8ed6e7342dbe180bfaddde4b75aa392c13ccbdaa6900df0890f",
+  "spec": {
+    "capabilities": [
+      {
+        "path": "/work",
+        "rights": {
+          "execute": false,
+          "read": true,
+          "write": true
+        },
+        "type": "path"
+      },
+      {
+        "name": "fs.read",
+        "type": "tool"
+      },
+      {
+        "name": "fs.write",
+        "type": "tool"
+      },
+      {
+        "name": "fs.edit",
+        "type": "tool"
+      },
+      {
+        "name": "glob",
+        "type": "tool"
+      },
+      {
+        "name": "grep",
+        "type": "tool"
+      },
+      {
+        "name": "bash",
+        "type": "tool"
+      },
+      {
+        "name": "calc",
+        "type": "tool"
+      },
+      {
+        "max_tokens": 8192,
+        "profile": "local",
+        "type": "model"
+      },
+      {
+        "manifest_digest": "sha256:dc5f140ee180a20499b687131f419e7430d9277c1ffc996fe5681c652b5a44f1",
+        "type": "spawn"
+      }
+    ],
+    "dependencies": [],
+    "entrypoint": "/usr/lib/harness/agentd",
+    "exposure": "user",
+    "goal": "User-facing assistant; orchestrate tools and worker agents",
+    "image": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "kind": "app",
+    "lifecycle": "persistent",
+    "model": {
+      "max_tokens": 8192,
+      "mode": "auto",
+      "profile": "local"
+    },
+    "network": [],
+    "orchestration": {
+      "max_children": 4,
+      "max_depth": 2
+    },
+    "paths": [
+      {
+        "execute": false,
+        "path": "/work",
+        "read": true,
+        "write": true
+      }
+    ],
+    "resources": {
+      "cpu_ms": 120000,
+      "mem_mb": 512,
+      "pids": 64,
+      "tokens_in": 200000,
+      "tokens_out": 20000,
+      "tool_calls": 50,
+      "wall_ms": 600000
+    },
+    "runtimes": [],
+    "schedule": [],
+    "security": {
+      "egress": "allowlist",
+      "secret_scope": "llm"
+    },
+    "services": [],
+    "supervision": {
+      "restart": {
+        "base_ms": 500,
+        "kind": "exponential",
+        "max_restarts": 5
+      }
+    },
+    "thinking": false,
+    "tools": [
+      "fs.read",
+      "fs.write",
+      "fs.edit",
+      "glob",
+      "grep",
+      "bash",
+      "calc"
+    ],
+    "triggers": [
+      "boot",
+      "ipc",
+      "demand"
+    ],
+    "trust": "T2"
+  }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "harnessos-toold"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HarnessOS tool registry, sandbox and MCP-like proxy"
+
+[[bin]]
+name = "toold"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+regex = "1"
+serde_json.workspace = true
+sha2 = "0.10"
+harnessos-config = { path = "../config" }
+harnessos-cap-token = { path = "../cap-token" }
+harnessos-agent-core = { path = "../agent-core" }
+harnessos-packages = { path = "../packages" }
+harnessos-net-policy = { path = "../net-policy" }
+harnessos-audit = { path = "../audit" }

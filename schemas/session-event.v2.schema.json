@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/schemas/session-event.v2.schema.json",
+  "title": "HarnessOS session event v2 (agent/provenance/hash fields)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seq", "ts", "session", "type", "data"],
+  "properties": {
+    "seq": { "type": "integer", "minimum": 1 },
+    "ts": { "type": "integer", "minimum": 0 },
+    "session": { "type": "string", "pattern": "^s-[a-z0-9]+$" },
+    "type": { "type": "string", "minLength": 1 },
+    "data": {
+      "type": "object",
+      "description": "event payload. compaction.summary: {policy:'summary', summary, covered_events} replaces the first covered_events derived messages with the summary; {policy:'truncate', omitted} is the deterministic fallback"
+    },
+    "agent": { "type": ["string", "null"], "pattern": "^a-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" },
+    "trace": { "type": ["string", "null"], "pattern": "^t-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" },
+    "provenance": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "source": { "type": "string" },
+        "trust": { "enum": ["system", "trusted", "untrusted", "secret"] },
+        "sensitivity": { "enum": ["public", "internal", "secret"] },
+        "event": { "type": "string" }
+      }
+    },
+    "prompt_hash": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" },
+    "sources": { "type": "array", "items": { "type": "string" } },
+    "event_hash": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" },
+    "prev": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" }
+  }
+}

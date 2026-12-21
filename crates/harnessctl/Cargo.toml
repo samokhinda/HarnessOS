@@ -1,0 +1,24 @@
+[package]
+name = "harnessos-harnessctl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HarnessOS control CLI"
+
+[[bin]]
+name = "harnessctl"
+path = "src/main.rs"
+
+[dependencies]
+harnessos-audit = { path = "../audit" }
+harnessos-observability = { path = "../observability" }
+harnessos-agent-core = { path = "../agent-core" }
+ed25519-compact = "2"
+sha2 = "0.10"
+harnessos-oci = { path = "../oci" }
+harnessos-secret = { path = "../secret" }
+harnessos-llm-config = { path = "../llm-config" }
+harnessos-config = { path = "../config" }
+serde_json.workspace = true
+libc.workspace = true

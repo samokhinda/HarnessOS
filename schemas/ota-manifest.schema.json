@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.local/schemas/ota-manifest.schema.json",
+  "title": "HarnessOS OTA manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "id", "version", "security_version", "target", "architecture", "payload", "key_id", "created_ms"],
+  "properties": {
+    "format": {"const": "harnessos.ota/v1"},
+    "id": {"type": "string", "minLength": 1, "maxLength": 80},
+    "version": {"type": "string", "minLength": 1, "maxLength": 40},
+    "security_version": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+    "min_current_version": {"type": "string"},
+    "target": {"const": "rootfs-slot"},
+    "architecture": {"enum": ["x86_64", "aarch64"]},
+    "key_id": {"enum": ["update", "update-next"]},
+    "created_ms": {"type": "integer", "minimum": 0},
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "format", "compression", "size", "sha256"],
+      "properties": {
+        "path": {"const": "payload/rootfs.ext4.zst"},
+        "format": {"const": "ext4"},
+        "compression": {"enum": ["zstd", "xz", "none"]},
+        "size": {"type": "integer", "minimum": 1},
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "sbom_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

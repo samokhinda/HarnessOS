@@ -1,0 +1,10 @@
+[package]
+name = "harnessos-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Append-only session transcript for HarnessOS (model-visible event log)"
+
+[dependencies]
+serde_json.workspace = true

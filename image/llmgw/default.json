@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "listen": "127.0.0.1:8080",
+  "default": "deepseek",
+  "fallback": "local",
+  "active_file": "/var/lib/harness/llm-active",
+  "profiles_file": "/var/lib/harness/llm/profiles.json",
+  "profiles": {
+    "local": {
+      "provider": "Local (llama.cpp)",
+      "protocol": "local",
+      "kind": "local",
+      "url": "http://127.0.0.1:8081",
+      "revision": 1,
+      "scope": "os"
+    },
+    "deepseek": {
+      "provider": "DeepSeek",
+      "protocol": "openai",
+      "kind": "openai",
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-flash",
+      "key_file": "/var/lib/harness/llm/deepseek.key",
+      "allow_host": "api.deepseek.com:443",
+      "timeout_s": 120,
+      "data_egress": true,
+      "input_cost_per_mtok": 0.0,
+      "output_cost_per_mtok": 0.0,
+      "retries": 2,
+      "retry_backoff_ms": 300,
+      "thinking": "disabled",
+      "revision": 1,
+      "scope": "os"
+    }
+  }
+}

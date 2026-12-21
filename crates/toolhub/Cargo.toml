@@ -1,0 +1,10 @@
+[package]
+name = "harnessos-toolhub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Validated native tool definitions for the HarnessOS agent pipeline"
+
+[dependencies]
+serde_json.workspace = true

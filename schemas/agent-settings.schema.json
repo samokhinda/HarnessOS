@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.local/schemas/agent-settings.schema.json",
+  "title": "HarnessOS agent settings (logical view)",
+  "description": "Mutable operator-owned settings for one agent. default_model is materialized in /var/lib/harness/agent-model/<id>; the signed manifest stays immutable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "default_model"
+  ],
+  "properties": {
+    "default_model": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "manifest_profile": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "allowed_profiles": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._-]{1,64}$"
+      },
+      "uniqueItems": true
+    }
+  }
+}

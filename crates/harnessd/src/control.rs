@@ -1,0 +1,1679 @@
+//! JSON-RPC 2.0 control API for `harnessd` (unix socket).
+//!
+//! Methods:
+//!   - `status` — pid, uptime, config, model, services, LLM readiness;
+//!   - `health` — liveness only;
+//!   - `stop`   — request a graceful shutdown (handled by the main loop).
+
+use crate::agent_manager::AgentManager;
+use crate::services::Supervisor;
+use harnessos_agent_core::AgentId;
+use harnessos_config::Config;
+use harnessos_llm::{LlmState, SharedLlmState};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+pub struct ControlState {
+    pub started: Instant,
+    pub config_path: String,
+    pub config: Config,
+    pub model: Mutex<harnessos_config::ModelConfig>,
+    pub supervisor: Arc<Mutex<Supervisor>>,
+    pub assistant: Arc<Mutex<AgentManager>>,
+    pub llm: SharedLlmState,
+    /// Per-agent audit.append rate buckets: agent id -> (window start ms, count).
+    pub audit_rate: Mutex<HashMap<String, (u64, u32)>>,
+}
+
+pub struct ControlReply {
+    pub payload: String,
+}
+
+pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
+    let request: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(err) => return reply(error(Value::Null, -32700, format!("parse error: {err}"))),
+    };
+
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+
+    match method {
+        "status" => reply(ok(id, status_payload(state))),
+        "health" => reply(ok(
+            id,
+            json!({
+                "status": "ok",
+                "uptime_s": state.started.elapsed().as_secs(),
+            }),
+        )),
+        "stop" => {
+            // Kill switch: stop all services but keep harnessd alive, so it can
+            // stay under pid1 supervision and be restarted with `start`.
+            if let Ok(mut supervisor) = state.supervisor.lock() {
+                supervisor.stop_all();
+            }
+            if let Ok(mut assistant) = state.assistant.lock() {
+                let _ = assistant.stop();
+            }
+            reply(ok(
+                id,
+                json!({
+                    "stopped": true,
+                    "running": running_count(state),
+                }),
+            ))
+        }
+        "restart" => {
+            // Stop supervised children before exiting. Otherwise llama-server
+            // survives as an orphan, keeps port 8081 and the old model, and the
+            // respawned harnessd cannot apply a model switch.
+            if let Ok(mut supervisor) = state.supervisor.lock() {
+                supervisor.stop_all();
+            }
+            if let Ok(mut assistant) = state.assistant.lock() {
+                let _ = assistant.stop();
+            }
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                std::process::exit(0);
+            });
+            reply(ok(id, json!({ "restarting": true })))
+        }
+        "start" => {
+            if let Ok(mut supervisor) = state.supervisor.lock() {
+                supervisor.start_all();
+            }
+            if let Ok(mut assistant) = state.assistant.lock() {
+                let _ = assistant.start();
+            }
+            reply(ok(
+                id,
+                json!({
+                    "started": true,
+                    "running": running_count(state),
+                }),
+            ))
+        }
+        "agent.default" => match state.assistant.lock() {
+            Ok(manager) => reply(ok(id, json!({"id": manager.default_agent().as_str()}))),
+            Err(_) => reply(error(id, -32000, "agent manager lock poisoned".to_string())),
+        },
+        "agent.list" => match state.assistant.lock() {
+            Ok(assistant) => reply(ok(id, json!({ "agents": assistant.list_json() }))),
+            Err(_) => reply(error(
+                id,
+                -32000,
+                "assistant registry lock poisoned".to_string(),
+            )),
+        },
+        "agent.inspect" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.inspect requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            match state.assistant.lock() {
+                Ok(assistant) => match assistant.inspect_json(&agent_id) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32004, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "memory.list" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let scope = params.get("scope").and_then(Value::as_str);
+            let query = params
+                .get("q")
+                .and_then(Value::as_str)
+                .or_else(|| params.get("query").and_then(Value::as_str));
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+            match state.assistant.lock() {
+                Ok(manager) => {
+                    let id_value = params.get("agent").and_then(Value::as_str);
+                    let agent_id = match id_value {
+                        Some(value) => match AgentId::parse(value) {
+                            Ok(id) => id,
+                            Err(_) => {
+                                return reply(error(id, -32602, "invalid agent id".to_string()))
+                            }
+                        },
+                        None => manager.default_agent().clone(),
+                    };
+                    match manager.memory_list_json(&agent_id, scope, query, limit) {
+                        Ok(value) => reply(ok(id, value)),
+                        Err(err) => reply(error(id, -32004, err)),
+                    }
+                }
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "memory.show" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(cell_id) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "memory.show requires params.id".to_string(),
+                ));
+            };
+            match state.assistant.lock() {
+                Ok(manager) => {
+                    let agent_id = match params.get("agent").and_then(Value::as_str) {
+                        Some(value) => match AgentId::parse(value) {
+                            Ok(id) => id,
+                            Err(_) => {
+                                return reply(error(id, -32602, "invalid agent id".to_string()))
+                            }
+                        },
+                        None => manager.default_agent().clone(),
+                    };
+                    match manager.memory_show_json(&agent_id, cell_id) {
+                        Ok(value) => reply(ok(id, value)),
+                        Err(err) => reply(error(id, -32004, err)),
+                    }
+                }
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "memory.stats" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            match state.assistant.lock() {
+                Ok(manager) => {
+                    let agent_id = match params.get("agent").and_then(Value::as_str) {
+                        Some(value) => match AgentId::parse(value) {
+                            Ok(id) => id,
+                            Err(_) => {
+                                return reply(error(id, -32602, "invalid agent id".to_string()))
+                            }
+                        },
+                        None => manager.default_agent().clone(),
+                    };
+                    match manager.memory_stats_json(&agent_id) {
+                        Ok(value) => reply(ok(id, value)),
+                        Err(err) => reply(error(id, -32004, err)),
+                    }
+                }
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "memory.evict" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let scope = params
+                .get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("session");
+            let keep = params.get("keep").and_then(Value::as_u64).unwrap_or(50) as usize;
+            match state.assistant.lock() {
+                Ok(manager) => {
+                    let agent_id = match params.get("agent").and_then(Value::as_str) {
+                        Some(value) => match AgentId::parse(value) {
+                            Ok(id) => id,
+                            Err(_) => {
+                                return reply(error(id, -32602, "invalid agent id".to_string()))
+                            }
+                        },
+                        None => manager.default_agent().clone(),
+                    };
+                    match manager.memory_evict_json(&agent_id, scope, keep) {
+                        Ok(value) => reply(ok(id, value)),
+                        Err(err) => reply(error(id, -32004, err)),
+                    }
+                }
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "agent.settings" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.settings requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            match state.assistant.lock() {
+                Ok(manager) => match manager.settings_json(&agent_id) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32004, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "agent.default_model.set" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.default_model.set requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let profile = request
+                .get("params")
+                .and_then(|params| params.get("profile"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if profile.is_empty() {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.default_model.set requires params.profile".to_string(),
+                ));
+            }
+            match state.assistant.lock() {
+                Ok(mut manager) => match manager.set_agent_default_model(&agent_id, profile) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32000, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "session.create" | "session.model.get" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("agent"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(id, -32602, format!("{method} requires params.agent")));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let session = request
+                .get("params")
+                .and_then(|params| params.get("session"))
+                .and_then(Value::as_str);
+            match state.assistant.lock() {
+                Ok(mut manager) => {
+                    let result = if method == "session.create" {
+                        manager.create_session_model(&agent_id, session)
+                    } else {
+                        match session {
+                            Some(session) => manager.session_model_get(&agent_id, session),
+                            None => Err("session.model.get requires params.session".to_string()),
+                        }
+                    };
+                    match result {
+                        Ok(value) => reply(ok(id, value)),
+                        Err(err) => reply(error(id, -32000, err)),
+                    }
+                }
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "session.model.set" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("agent"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "session.model.set requires params.agent".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Some(session) = request
+                .get("params")
+                .and_then(|params| params.get("session"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "session.model.set requires params.session".to_string(),
+                ));
+            };
+            let profile = request
+                .get("params")
+                .and_then(|params| params.get("profile"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if profile.is_empty() {
+                return reply(error(
+                    id,
+                    -32602,
+                    "session.model.set requires params.profile".to_string(),
+                ));
+            }
+            match state.assistant.lock() {
+                Ok(mut manager) => match manager.session_model_set(&agent_id, session, profile) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32000, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "agent.update" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.update requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let settings = request
+                .get("params")
+                .and_then(|params| params.get("settings"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            match state.assistant.lock() {
+                Ok(mut manager) => match manager.update_local_agent(&agent_id, &settings) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32000, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "agent.ui" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(id, -32602, "agent.ui requires params.id".to_string()));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            match state.assistant.lock() {
+                Ok(manager) => match manager.ui_json(&agent_id) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32004, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "agent.ui.validate" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.validate requires params".to_string(),
+                ));
+            };
+            let Some(ui_value) = params.get("ui") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.validate requires params.ui".to_string(),
+                ));
+            };
+            let tools: Vec<String> = params
+                .get("tools")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            match harnessos_agent_ui::UiSpec::from_json(ui_value) {
+                Ok(ui) => match ui.validate(&tools) {
+                    Ok(()) => reply(ok(id, json!({"valid": true}))),
+                    Err(err) => reply(ok(id, json!({"valid": false, "error": err.to_string()}))),
+                },
+                Err(err) => reply(ok(id, json!({"valid": false, "error": err.to_string()}))),
+            }
+        }
+        "agent.ui.action" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.action requires params".to_string(),
+                ));
+            };
+            let Some(agent_id) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.action requires params.id".to_string(),
+                ));
+            };
+            let Some(action) = params.get("action").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.action requires params.action".to_string(),
+                ));
+            };
+            let Some(session) = params.get("session").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.action requires params.session".to_string(),
+                ));
+            };
+            let context = params.get("context").cloned().unwrap_or_else(|| json!({}));
+            if !context.is_object() {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.action context must be an object".to_string(),
+                ));
+            }
+            if context.to_string().len() > 64 * 1024 {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.action context is too large".to_string(),
+                ));
+            }
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let target = match state.assistant.lock() {
+                Ok(manager) => manager.ui_action_target(&agent_id, action),
+                Err(_) => {
+                    return reply(error(
+                        id,
+                        -32000,
+                        "assistant registry lock poisoned".to_string(),
+                    ))
+                }
+            };
+            let target = match target {
+                Ok(value) => value,
+                Err(err) => return reply(error(id, -32004, err)),
+            };
+            match target {
+                crate::agent_manager::UiActionTarget::Tool {
+                    socket,
+                    action: target_action,
+                    tool,
+                    requires_approval,
+                } => match crate::agent_manager::rpc_ui_action(
+                    &socket,
+                    session,
+                    &target_action,
+                    "tool",
+                    &tool,
+                    &context,
+                    &context,
+                    None,
+                    requires_approval,
+                ) {
+                    Ok(value) => reply(ok(
+                        id,
+                        json!({"action": action, "tool": tool, "result": value}),
+                    )),
+                    Err(err) => reply(error(id, -32000, err)),
+                },
+                crate::agent_manager::UiActionTarget::Source {
+                    socket,
+                    action: target_action,
+                    name,
+                    source,
+                    requires_approval,
+                } => match crate::agent_manager::rpc_ui_action(
+                    &socket,
+                    session,
+                    &target_action,
+                    "source",
+                    &name,
+                    &json!({}),
+                    &context,
+                    Some(&source),
+                    requires_approval,
+                ) {
+                    Ok(value) => reply(ok(
+                        id,
+                        json!({"action": action, "source": source, "result": value}),
+                    )),
+                    Err(err) => reply(error(id, -32000, err)),
+                },
+            }
+        }
+        "agent.ui.tool" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.tool requires params".to_string(),
+                ));
+            };
+            let Some(agent_id) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.tool requires params.id".to_string(),
+                ));
+            };
+            let Some(tool) = params.get("tool").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.tool requires params.tool".to_string(),
+                ));
+            };
+            let Some(session) = params.get("session").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.tool requires params.session".to_string(),
+                ));
+            };
+            let context = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if !context.is_object() {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.tool arguments must be an object".to_string(),
+                ));
+            }
+            if context.to_string().len() > 64 * 1024 {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.ui.tool arguments are too large".to_string(),
+                ));
+            }
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let socket = match state.assistant.lock() {
+                Ok(manager) => manager.ui_tool_target(&agent_id, tool),
+                Err(_) => {
+                    return reply(error(
+                        id,
+                        -32000,
+                        "assistant registry lock poisoned".to_string(),
+                    ))
+                }
+            };
+            let socket = match socket {
+                Ok(value) => value,
+                Err(err) => return reply(error(id, -32004, err)),
+            };
+            match crate::agent_manager::rpc_call_tool(&socket, session, tool, &context) {
+                Ok(value) => reply(ok(id, json!({"tool": tool, "result": value}))),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.pending" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let session = params.get("session").and_then(Value::as_str);
+            let socket = {
+                let Ok(manager) = state.assistant.lock() else {
+                    return reply(error(
+                        id,
+                        -32000,
+                        "assistant registry lock poisoned".to_string(),
+                    ));
+                };
+                match params.get("id").and_then(Value::as_str) {
+                    Some(text) => match AgentId::parse(text) {
+                        Ok(agent_id) => manager.approve_socket_for(&agent_id),
+                        Err(_) => return reply(error(id, -32602, "invalid agent id".to_string())),
+                    },
+                    None => manager.approve_socket_for(manager.default_agent()),
+                }
+            };
+            match socket.and_then(|socket| AgentManager::pending_at(&socket, session)) {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.approve" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.approve requires params".to_string(),
+                ));
+            };
+            let Some(session) = params.get("session").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.approve requires params.session".to_string(),
+                ));
+            };
+            let allow = params
+                .get("allow")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let state_digest = params.get("state_digest").and_then(Value::as_str);
+            let scope = params.get("scope").and_then(Value::as_str);
+            // `params.id` selects the agent. The legacy wire format (ask/chat,
+            // UI broker, QEMU gates) omits it and therefore means the default
+            // agent. Resolve the socket under a short lock: the approval RPC
+            // resumes the agent loop, which may call back into harnessd (for
+            // example agent.define), so the manager lock must be released.
+            let socket = {
+                let Ok(manager) = state.assistant.lock() else {
+                    return reply(error(
+                        id,
+                        -32000,
+                        "assistant registry lock poisoned".to_string(),
+                    ));
+                };
+                match params.get("id").and_then(Value::as_str) {
+                    Some(text) => match AgentId::parse(text) {
+                        Ok(agent_id) => manager.approve_socket_for(&agent_id),
+                        Err(_) => return reply(error(id, -32602, "invalid agent id".to_string())),
+                    },
+                    None => manager.approve_socket_for(manager.default_agent()),
+                }
+            };
+            let result = match socket {
+                Ok(socket) => {
+                    AgentManager::approve_at(&socket, session, allow, state_digest, scope)
+                }
+                Err(err) => Err(err),
+            };
+            match result {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.answer" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.answer requires params".to_string(),
+                ));
+            };
+            let Some(session) = params.get("session").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.answer requires params.session".to_string(),
+                ));
+            };
+            let Some(answer) = params.get("answer").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.answer requires params.answer".to_string(),
+                ));
+            };
+            // `params.id` selects the agent, exactly as for approvals. Resolve
+            // the socket under a short lock and drop it before the RPC: the
+            // answer resumes the agent loop, which may call harnessd again.
+            let socket = {
+                let Ok(manager) = state.assistant.lock() else {
+                    return reply(error(
+                        id,
+                        -32000,
+                        "assistant registry lock poisoned".to_string(),
+                    ));
+                };
+                match params.get("id").and_then(Value::as_str) {
+                    Some(text) => match AgentId::parse(text) {
+                        Ok(agent_id) => manager.answer_socket_for(&agent_id),
+                        Err(_) => return reply(error(id, -32602, "invalid agent id".to_string())),
+                    },
+                    None => manager.answer_socket_for(manager.default_agent()),
+                }
+            };
+            let result = match socket {
+                Ok(socket) => AgentManager::answer_at(&socket, session, answer),
+                Err(err) => Err(err),
+            };
+            match result {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.grants" => {
+            let session = request
+                .get("params")
+                .and_then(|params| params.get("session"))
+                .and_then(Value::as_str);
+            let Ok(manager) = state.assistant.lock() else {
+                return reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                ));
+            };
+            let result = match request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            {
+                Some(text) => match AgentId::parse(text) {
+                    Ok(agent_id) => manager.grants(&agent_id, session),
+                    Err(_) => return reply(error(id, -32602, "invalid agent id".to_string())),
+                },
+                None => manager.grants_assistant(session),
+            };
+            match result {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.grants.revoke" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.grants.revoke requires params".to_string(),
+                ));
+            };
+            let Some(session) = params.get("session").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.grants.revoke requires params.session".to_string(),
+                ));
+            };
+            let tool = params.get("tool").and_then(Value::as_str);
+            let Ok(manager) = state.assistant.lock() else {
+                return reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                ));
+            };
+            let result = match params.get("id").and_then(Value::as_str) {
+                Some(text) => match AgentId::parse(text) {
+                    Ok(agent_id) => manager.revoke_grant(&agent_id, session, tool),
+                    Err(_) => return reply(error(id, -32602, "invalid agent id".to_string())),
+                },
+                None => manager.revoke_grant_assistant(session, tool),
+            };
+            match result {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.install" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.install requires params".to_string(),
+                ));
+            };
+            let Some(manifest) = params.get("manifest") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.install requires params.manifest".to_string(),
+                ));
+            };
+            let Ok(manifest) = harnessos_agent_core::AgentManifest::from_json(manifest) else {
+                return reply(error(
+                    id,
+                    -32003,
+                    "invalid or unsigned manifest".to_string(),
+                ));
+            };
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(id, -32000, "agent manager lock poisoned".to_string()));
+            };
+            match manager.install_manifest(manifest) {
+                Ok(agent_id) => reply(ok(id, json!({"id": agent_id.as_str()}))),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.install_oci" | "agent.update_oci" => {
+            let Some(path) = request
+                .get("params")
+                .and_then(|params| params.get("path"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.install_oci requires params.path".to_string(),
+                ));
+            };
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(id, -32000, "agent manager lock poisoned".to_string()));
+            };
+            let result = if method == "agent.update_oci" {
+                manager.update_oci(path)
+            } else {
+                manager.install_oci(path)
+            };
+            match result {
+                Ok(agent_id) => reply(ok(id, json!({"id": agent_id.as_str()}))),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.rollback_oci" => {
+            let Some(id_text) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.rollback_oci requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = harnessos_agent_core::AgentId::parse(id_text) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(id, -32000, "agent manager lock poisoned".to_string()));
+            };
+            match manager.rollback_oci(&agent_id) {
+                Ok(agent_id) => reply(ok(id, json!({"id": agent_id.as_str()}))),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.catalog" => match state.assistant.lock() {
+            Ok(manager) => reply(ok(id, json!({"manifests": manager.catalog_json()}))),
+            Err(_) => reply(error(id, -32000, "agent manager lock poisoned".to_string())),
+        },
+        "app.verify" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Ok(manager) = state.assistant.lock() else {
+                return reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                ));
+            };
+            let result = if let Some(draft) = params.get("draft") {
+                manager.verify_draft_root(draft)
+            } else if let Some(text) = params.get("id").and_then(Value::as_str) {
+                match AgentId::parse(text) {
+                    Ok(agent) => manager.verify_installed(&agent),
+                    Err(err) => return reply(error(id, -32602, err.to_string())),
+                }
+            } else if let Some(name) = params.get("name").and_then(Value::as_str) {
+                manager.verify_package_name(name)
+            } else if let Some(path) = params.get("path").and_then(Value::as_str) {
+                manager.verify_package(path)
+            } else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "app.verify requires draft, id, name or path".to_string(),
+                ));
+            };
+            match result {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "app.pack" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(text) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(id, -32602, "app.pack requires params.id".to_string()));
+            };
+            let Ok(agent_id) = AgentId::parse(text) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let format = params
+                .get("format")
+                .and_then(Value::as_str)
+                .unwrap_or("local");
+            let out = params.get("out").and_then(Value::as_str);
+            let rootfs = params.get("rootfs").and_then(Value::as_str);
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                ));
+            };
+            match manager.pack_app(&agent_id, format, out, rootfs) {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "app.install" | "app.update" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let name = params.get("name").and_then(Value::as_str);
+            let path = params.get("path").and_then(Value::as_str);
+            if name.is_none() && path.is_none() {
+                return reply(error(
+                    id,
+                    -32602,
+                    format!("{method} requires params.name or params.path"),
+                ));
+            }
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                ));
+            };
+            match manager.install_request(name, path, method == "app.update") {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "app.list" | "app.check-updates" | "app.search" | "app.show" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Ok(manager) = state.assistant.lock() else {
+                return reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                ));
+            };
+            let result = match method {
+                "app.list" => manager.package_catalog(),
+                "app.check-updates" => manager.check_updates(),
+                "app.search" => {
+                    let query = params.get("query").and_then(Value::as_str).unwrap_or("");
+                    manager.search_packages(query)
+                }
+                _ => {
+                    let Some(query) = params
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .or_else(|| params.get("id").and_then(Value::as_str))
+                        .or_else(|| params.get("query").and_then(Value::as_str))
+                    else {
+                        return reply(error(
+                            id,
+                            -32602,
+                            "app.show requires name or id".to_string(),
+                        ));
+                    };
+                    manager.show_package(query)
+                }
+            };
+            match result {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "app.rollback" | "app.remove" | "app.promote" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(text) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(id, -32602, format!("{method} requires params.id")));
+            };
+            let Ok(agent_id) = AgentId::parse(text) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                ));
+            };
+            let result = match method {
+                "app.rollback" => manager.rollback_app(&agent_id),
+                "app.remove" => manager.remove_app(&agent_id),
+                _ => manager.promote_app(&agent_id),
+            };
+            match result {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.use" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(id, -32602, "agent.use requires params".to_string()));
+            };
+            let Some(agent_id) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.use requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(id, -32000, "agent manager lock poisoned".to_string()));
+            };
+            match manager.use_agent(&agent_id) {
+                Ok(()) => reply(ok(id, json!({"default_agent": agent_id.as_str()}))),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.spawn" => {
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                ));
+            };
+            let manifest = request
+                .get("params")
+                .and_then(|params| params.get("manifest"))
+                .and_then(Value::as_str)
+                .unwrap_or("worker-coder");
+            // Root launches a top-level agent: no parent, no capability borrow.
+            match manager.spawn_top_level(manifest) {
+                Ok(agent_id) => reply(ok(
+                    id,
+                    json!({ "id": agent_id.as_str(), "parent": Value::Null, "actor": "root" }),
+                )),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.create" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.create requires params".to_string(),
+                ));
+            };
+            let activate = params
+                .get("activate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(id, -32000, "agent manager lock poisoned".to_string()));
+            };
+            let result = if let Some(draft) = params.get("draft") {
+                manager.create_local_draft(draft, activate)
+            } else if let Some(manifest) = params.get("manifest") {
+                manager.create_local_manifest(manifest, activate)
+            } else {
+                Err("agent.create requires params.draft or params.manifest".to_string())
+            };
+            match result {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.promote" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.promote requires params".to_string(),
+                ));
+            };
+            let Some(agent_id) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.promote requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let exposure = params
+                .get("exposure")
+                .and_then(Value::as_str)
+                .unwrap_or("user");
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(id, -32000, "agent manager lock poisoned".to_string()));
+            };
+            match manager.promote_local(&agent_id, exposure) {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.remove" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.remove requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(id, -32000, "agent manager lock poisoned".to_string()));
+            };
+            match manager.remove_agent(&agent_id) {
+                Ok(()) => reply(ok(id, json!({"id": agent_id.as_str(), "removed": true}))),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.grants.spawn" => {
+            let parent = request
+                .get("params")
+                .and_then(|params| params.get("parent"))
+                .and_then(Value::as_str);
+            let Ok(manager) = state.assistant.lock() else {
+                return reply(error(id, -32000, "agent manager lock poisoned".to_string()));
+            };
+            reply(ok(id, json!({"grants": manager.spawn_grants_json(parent)})))
+        }
+        "agent.grants.spawn.revoke" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let parent = params.get("parent").and_then(Value::as_str);
+            let digest = params.get("digest").and_then(Value::as_str);
+            if parent.is_none() && digest.is_none() {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.grants.spawn.revoke requires params.parent or params.digest".to_string(),
+                ));
+            }
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(id, -32000, "agent manager lock poisoned".to_string()));
+            };
+            let removed = manager.revoke_spawn_grants(parent, digest);
+            reply(ok(id, json!({"revoked": removed})))
+        }
+        "agent.tools" => {
+            let mut tools = Vec::new();
+            for name in harnessos_toolhub::names() {
+                let Some(definition) = harnessos_toolhub::definition(name) else {
+                    continue;
+                };
+                tools.push(json!({
+                    "name": definition.name,
+                    "description": definition.description,
+                    "enabled": state.config.tools_enabled.iter().any(|tool| tool == name || tool == "*"),
+                    "critical": harnessos_toolhub::is_critical(name),
+                    "requires_approval": definition.requires_approval
+                        || state.config.require_approval.iter().any(|tool| tool == name),
+                }));
+            }
+            tools.push(json!({
+                "name": "mcp.*",
+                "description": "All tools exposed by installed MCP servers",
+                "enabled": state.config.tools_enabled.iter().any(|tool| tool == "mcp.*" || tool == "*"),
+                "critical": false,
+                "requires_approval": state.config.require_approval.iter().any(|tool| tool == "mcp.*"),
+            }));
+            reply(ok(id, json!({"tools": tools})))
+        }
+        "agent.template" => {
+            let local_key = state
+                .assistant
+                .lock()
+                .ok()
+                .and_then(|manager| manager.local_public_key().map(ToString::to_string));
+            reply(ok(
+                id,
+                json!({
+                    "manifest": serde_json::from_str::<Value>(include_str!("../../../image/templates/agent.v2.json"))
+                        .unwrap_or(Value::Null),
+                    "local_public_key": local_key,
+                }),
+            ))
+        }
+        "agent.call" => {
+            let Some(params) = request.get("params") else {
+                return reply(error(id, -32602, "agent.call requires params".to_string()));
+            };
+            let Some(agent_id) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.call requires params.id".to_string(),
+                ));
+            };
+            let Some(message) = params.get("message").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.call requires params.message".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            // Resolve the socket under a short lock, then run the RPC without
+            // the manager lock: a slow generation must not stall the main
+            // loop heartbeat (pid1 watchdog) or other control clients.
+            let (socket, session) = {
+                let Ok(mut manager) = state.assistant.lock() else {
+                    return reply(error(
+                        id,
+                        -32000,
+                        "assistant registry lock poisoned".to_string(),
+                    ));
+                };
+                let session = match manager.create_session_model(&agent_id, None) {
+                    Ok(session) => session,
+                    Err(err) => return reply(error(id, -32000, err)),
+                };
+                (manager.worker_socket(&agent_id), session)
+            };
+            let socket = match socket {
+                Ok(socket) => socket,
+                Err(err) => return reply(error(id, -32000, err)),
+            };
+            match crate::agent_manager::rpc_chat_session(&socket, message, None, Some(&session)) {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "model.reload" => {
+            let parsed = std::fs::read_to_string(&state.config_path)
+                .map_err(|err| format!("read {}: {err}", state.config_path))
+                .and_then(|text| harnessos_config::parse(&text));
+            match parsed {
+                Ok(config) => {
+                    let previous = state
+                        .model
+                        .lock()
+                        .map(|model| model.clone())
+                        .unwrap_or_else(|_| state.config.model.clone());
+                    let upstream_changed = previous.local_url != config.model.local_url
+                        || previous.external != config.model.external;
+                    match state.supervisor.lock() {
+                        Ok(mut supervisor) => {
+                            if supervisor.reload_llama(&config) {
+                                if upstream_changed {
+                                    // llmgw reads local_url from harness.toml at
+                                    // startup; restart it so the local profile
+                                    // immediately uses the new host.
+                                    supervisor.reload_llmgw();
+                                }
+                                if let Ok(mut model) = state.model.lock() {
+                                    *model = config.model.clone();
+                                }
+                                reply(ok(
+                                    id,
+                                    json!({
+                                        "reloaded": true,
+                                        "ctx": config.model.ctx,
+                                        "local_url": config.model.local_url,
+                                        "external": config.model.external,
+                                    }),
+                                ))
+                            } else {
+                                reply(error(
+                                    id,
+                                    -32000,
+                                    "llama-server is not supervised".to_string(),
+                                ))
+                            }
+                        }
+                        Err(_) => reply(error(id, -32000, "supervisor lock poisoned".to_string())),
+                    }
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.freeze" | "agent.resume" | "agent.stop" | "agent.restart" | "agent.revoke" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(id, -32602, format!("{method} requires params.id")));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Ok(mut manager) = state.assistant.lock() else {
+                return reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                ));
+            };
+            let result = match method {
+                "agent.freeze" => manager.freeze_agent(&agent_id),
+                "agent.resume" => manager.resume_agent(&agent_id),
+                "agent.stop" => manager.stop_agent(&agent_id),
+                "agent.restart" => manager.restart_agent(&agent_id),
+                "agent.revoke" => manager.revoke_agent(&agent_id),
+                _ => unreachable!(),
+            };
+            match result {
+                Ok(()) => reply(ok(id, json!({ "ok": true }))),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "" => reply(error(id, -32600, "missing method".to_string())),
+        other => reply(error(id, -32601, format!("method not found: {other}"))),
+    }
+}
+
+fn running_count(state: &ControlState) -> usize {
+    state
+        .supervisor
+        .lock()
+        .map(|supervisor| supervisor.running())
+        .unwrap_or(0)
+}
+
+fn status_payload(state: &ControlState) -> Value {
+    let model = state
+        .model
+        .lock()
+        .map(|model| model.clone())
+        .unwrap_or_else(|_| state.config.model.clone());
+
+    let services = state
+        .supervisor
+        .lock()
+        .map(|supervisor| supervisor.status())
+        .unwrap_or_else(|_| json!({ "services": [] }));
+
+    let llm = state
+        .llm
+        .lock()
+        .map(|guard| llm_payload(&guard, &model.local_url))
+        .unwrap_or_else(|_| json!({ "ready": false, "addr": model.local_url }));
+
+    json!({
+        "pid": std::process::id(),
+        "uptime_s": state.started.elapsed().as_secs(),
+        "config": state.config_path,
+        "autonomy": state.config.autonomy,
+        "ready": true,
+        "model": {
+            "name": model.name,
+            "path": model.path,
+            "local_url": model.local_url,
+            "external": model.external,
+            "ctx": model.ctx,
+            "threads": model.threads,
+            "mem_budget_mb": model.mem_budget_mb,
+            "batch_size": model.batch_size,
+            "ubatch_size": model.ubatch_size,
+            "parallel": model.parallel,
+            "threads_batch": model.threads_batch,
+            "flash_attn": model.flash_attn,
+            "load_mode": model.load_mode,
+            "seed": model.seed,
+            "temperature": model.temperature,
+            "top_p": model.top_p,
+            "top_k": model.top_k,
+            "repeat_penalty": model.repeat_penalty,
+            "repeat_last_n": model.repeat_last_n,
+        },
+        "llm": llm,
+        "tools_enabled": state.config.tools_enabled,
+        "services": services["services"].clone(),
+        "agents": state
+            .assistant
+            .lock()
+            .map(|assistant| assistant.list_json())
+            .unwrap_or_else(|_| json!([])),
+        // Effective model reported by the same resolver that launches agents,
+        // so the UI never has to guess it from the manifest pin.
+        "model_resolution": state
+            .assistant
+            .lock()
+            .map(|assistant| assistant.model_resolution())
+            .unwrap_or(Value::Null),
+        "model_resolutions": state
+            .assistant
+            .lock()
+            .map(|assistant| assistant.model_resolutions())
+            .unwrap_or_else(|_| json!([])),
+        "agent_models": state
+            .assistant
+            .lock()
+            .map(|assistant| assistant.agent_models_json())
+            .unwrap_or_else(|_| json!([])),
+        "running": running_count(state),
+    })
+}
+
+fn llm_payload(state: &LlmState, addr: &str) -> Value {
+    json!({
+        "ready": state.ready,
+        "addr": addr,
+        "sample": state.sample,
+        "last_error": state.last_error,
+    })
+}
+
+fn reply(payload: String) -> ControlReply {
+    ControlReply { payload }
+}
+
+fn ok(id: Value, result: Value) -> String {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
+}
+
+fn error(id: Value, code: i64, message: String) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message },
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harnessos_config::Config;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    fn state() -> ControlState {
+        let config = Config::default();
+        let supervisor = Supervisor::discover(&config);
+        ControlState {
+            started: Instant::now(),
+            config_path: "/etc/harness.toml".to_string(),
+            model: Mutex::new(config.model.clone()),
+            config,
+            supervisor: Arc::new(Mutex::new(supervisor)),
+            assistant: Arc::new(Mutex::new(AgentManager::in_memory())),
+            llm: Arc::new(Mutex::new(LlmState::default())),
+            audit_rate: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[test]
+    fn status_returns_jsonrpc_result() {
+        let reply = handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"status"}"#, &state());
+        let value: Value = serde_json::from_str(&reply.payload).expect("valid json");
+        assert_eq!(value["jsonrpc"], "2.0");
+        assert_eq!(value["id"], 1);
+        assert_eq!(value["result"]["ready"], true);
+        assert_eq!(value["result"]["services"].as_array().unwrap().len(), 13);
+        assert_eq!(value["result"]["autonomy"], "L1");
+        assert_eq!(value["result"]["llm"]["ready"], false);
+    }
+
+    #[test]
+    fn health_is_small_and_ok() {
+        let reply = handle_line(r#"{"id":2,"method":"health"}"#, &state());
+        let value: Value = serde_json::from_str(&reply.payload).unwrap();
+        assert_eq!(value["result"]["status"], "ok");
+    }
+
+    #[test]
+    fn model_reload_updates_status_without_harnessd_restart() {
+        let path =
+            std::env::temp_dir().join(format!("harnessd-model-reload-{}.toml", std::process::id()));
+        let config = Config::default();
+        let mut text = format!(
+            "[system]\nhostname = \"{}\"\n\n[model]\nname = \"{}\"\npath = \"{}\"\nctx = 8192\nthreads = 2\nmem_budget_mb = 2048\ntemperature = 0.2\n",
+            config.hostname, config.model.name, config.model.path
+        );
+        text.push_str("seed = -1\n");
+        std::fs::write(&path, text).unwrap();
+        let mut state = state();
+        state.config_path = path.to_string_lossy().to_string();
+        let reply = handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"model.reload"}"#,
+            &state,
+        );
+        let value: Value = serde_json::from_str(&reply.payload).unwrap();
+        assert_eq!(value["result"]["reloaded"], true);
+        let status = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"status"}"#, &state);
+        let value: Value = serde_json::from_str(&status.payload).unwrap();
+        assert_eq!(value["result"]["model"]["ctx"], 8192);
+        assert_eq!(value["result"]["model"]["temperature"], 0.2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn model_reload_tracks_external_local_url() {
+        let path = std::env::temp_dir().join(format!(
+            "harnessd-external-model-{}.toml",
+            std::process::id()
+        ));
+        let config = Config::default();
+        std::fs::write(
+            &path,
+            format!(
+                "[system]\nhostname = \"{}\"\n\n[model]\nname = \"{}\"\npath = \"{}\"\nctx = 8192\nthreads = 2\nmem_budget_mb = 2048\nlocal_url = \"http://10.0.2.2:8081\"\nexternal = true\n",
+                config.hostname, config.model.name, config.model.path
+            ),
+        )
+        .unwrap();
+        let mut state = state();
+        state.config_path = path.to_string_lossy().to_string();
+        let reply = handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"model.reload"}"#,
+            &state,
+        );
+        let value: Value = serde_json::from_str(&reply.payload).unwrap();
+        assert_eq!(value["result"]["reloaded"], true);
+        assert_eq!(value["result"]["local_url"], "http://10.0.2.2:8081");
+        assert_eq!(value["result"]["external"], true);
+        let status = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"status"}"#, &state);
+        let value: Value = serde_json::from_str(&status.payload).unwrap();
+        assert_eq!(
+            value["result"]["model"]["local_url"],
+            "http://10.0.2.2:8081"
+        );
+        assert_eq!(value["result"]["model"]["external"], true);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn stop_stops_services_without_exiting() {
+        let reply = handle_line(r#"{"id":3,"method":"stop"}"#, &state());
+        let value: Value = serde_json::from_str(&reply.payload).unwrap();
+        assert_eq!(value["result"]["stopped"], true);
+        assert_eq!(value["result"]["running"], 0);
+    }
+
+    #[test]
+    fn start_starts_services_again() {
+        let reply = handle_line(r#"{"id":6,"method":"start"}"#, &state());
+        let value: Value = serde_json::from_str(&reply.payload).unwrap();
+        assert_eq!(value["result"]["started"], true);
+    }
+
+    #[test]
+    fn agent_list_is_empty_for_in_memory_manager() {
+        let reply = handle_line(r#"{"id":7,"method":"agent.list"}"#, &state());
+        let value: Value = serde_json::from_str(&reply.payload).unwrap();
+        assert_eq!(value["result"]["agents"], json!([]));
+    }
+
+    #[test]
+    fn agent_inspect_requires_known_id() {
+        let reply = handle_line(
+            r#"{"id":8,"method":"agent.inspect","params":{"id":"a-missing"}}"#,
+            &state(),
+        );
+        let value: Value = serde_json::from_str(&reply.payload).unwrap();
+        assert_eq!(value["error"]["code"], -32004);
+    }
+
+    #[test]
+    fn unknown_method_is_an_error() {
+        let reply = handle_line(r#"{"id":4,"method":"reboot"}"#, &state());
+        let value: Value = serde_json::from_str(&reply.payload).unwrap();
+        assert_eq!(value["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn invalid_json_is_a_parse_error() {
+        let reply = handle_line("not json", &state());
+        let value: Value = serde_json::from_str(&reply.payload).unwrap();
+        assert_eq!(value["error"]["code"], -32700);
+    }
+
+    #[test]
+    fn missing_method_is_invalid_request() {
+        let reply = handle_line(r#"{"id":5}"#, &state());
+        let value: Value = serde_json::from_str(&reply.payload).unwrap();
+        assert_eq!(value["error"]["code"], -32600);
+    }
+}

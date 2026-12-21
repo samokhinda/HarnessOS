@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<script>try{var q=new URLSearchParams(location.search).get('lang');var st=q||localStorage.getItem('harnessui.lang');var n=(navigator.language||'ru').slice(0,2);document.documentElement.lang=(st==='en'||st==='ru')?st:(n==='en'?'en':'ru');}catch(e){}</script>
+<title>HarnessOS · Mission Control</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="/styles.css"></head><body data-view="desktop" data-context="off" data-boot="loading">
+<div id="bootSplash" class="boot-splash" role="status" aria-live="polite" aria-label="Загрузка HarnessOS">
+  <div class="boot-inner">
+    <div class="boot-mark" aria-hidden="true">H</div>
+    <div class="boot-wordmark"><span>Harness</span><span class="boot-os">OS</span></div>
+    <div class="boot-tagline">AGENT-NATIVE OPERATING SYSTEM</div>
+    <div class="boot-meta" id="bootMeta">kernel 7.1.8 · slot A · local model · cloud model · audit OK</div>
+    <div class="boot-progress">
+      <div class="boot-bar" id="bootBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Загрузка системы"><span id="bootBarFill"></span></div>
+      <div class="boot-progress-row"><span id="bootStatus">Подключение к harnessd…</span><span id="bootPercent">0%</span></div>
+    </div>
+    <div class="boot-footer">HARNESSOS · v1.12.6-beta.1</div>
+  </div>
+</div>
+<div class="app">
+<header class="topbar">
+  <button type="button" id="navToggle" class="iconbtn nav-toggle" aria-label="навигация" aria-expanded="false">☰</button>
+  <div class="brand"><span class="brand-mark" aria-hidden="true">H</span><span class="brand-name">HARNESS</span><span class="brand-sub">Mission Control</span></div>
+  <div class="top-spacer"></div>
+  <div class="view-switch" role="tablist" aria-label="Режим">
+    <button type="button" class="view-tab is-active" data-view-target="desktop" role="tab" aria-selected="true">Рабочий стол</button>
+    <button type="button" class="view-tab" data-view-target="system" role="tab" aria-selected="false">Система</button>
+  </div>
+  <div id="badge" class="badge">model: —</div>
+  <div id="agent" class="agent-label">agent: —</div>
+  <button type="button" id="langToggle" class="topbtn lang-toggle" title="Переключить на английский" aria-label="EN — Переключить на английский">EN</button>
+  <button type="button" id="settingsOpen" class="topbtn" aria-haspopup="dialog" title="Настройки моделей">⚙</button>
+</header>
+
+<div id="navOverlay" class="nav-overlay" hidden></div>
+
+<div class="workbench">
+  <aside class="rail" id="rail" aria-label="Диалоги">
+    <button type="button" id="newChat" class="new-chat">＋ Новый диалог</button>
+    <div class="rail-block">
+      <div class="rail-head"><h2>Диалоги</h2><span class="muted small">история</span></div>
+      <div id="sessions"><div class="muted small">loading…</div></div>
+    </div>
+    <div class="rail-foot"><span id="railHealth" class="muted small">health: —</span><button type="button" class="linkbtn" data-view-target="system">Система →</button></div>
+  </aside>
+
+  <main class="workspace">
+    <section id="desktopView" class="view desktop-view" aria-label="Рабочий стол">
+      <div id="desktopArea" class="desktop-area" role="group" aria-label="Рабочий стол">
+        <div id="desktopIcons" class="desktop-icons" role="list" aria-label="Агенты на рабочем столе"></div>
+        <div id="desktopEmpty" class="desktop-empty">
+          <div class="desktop-empty-mark" aria-hidden="true">H</div>
+          <h2>Рабочий стол</h2>
+          <p>Установленных агентов пока нет — откройте «Система → Агенты» и создайте первого.</p>
+          <button type="button" class="btn ghost" data-view-target="system">Система → Агенты</button>
+        </div>
+        <div id="desktopWindows" class="desktop-windows"></div>
+        <div id="desktopNotice" class="desktop-notice" role="status" aria-live="polite" hidden></div>
+      </div>
+    </section>
+    <section id="chatView" class="view chat-view" aria-label="Диалог с агентом" hidden>
+      <header class="task-head">
+        <div class="task-head__text">
+          <div class="kicker">Агент · <span class="mono">a-assistant</span></div>
+          <h1 id="taskTitle">Что сделать?</h1>
+          <p class="muted">Опишите задачу — агент покажет план, вызовы инструментов и попросит подтверждение на опасные шаги.</p>
+        </div>
+        <div class="task-head__meta"><span class="pill" id="chatStatus">thread: —</span><span class="pill local">local-first</span></div>
+      </header>
+
+      <div id="thread" class="thread" aria-live="polite">
+        <div class="empty-state" id="threadEmpty">
+          <div class="empty-mark" aria-hidden="true">H</div>
+          <h2>Агент готов к работе</h2>
+          <p>Спросите что угодно или начните с готового сценария. Все действия будут видны в диалоге.</p>
+          <div class="suggestions">
+            <button type="button" class="suggestion" data-prompt="Сколько времени в Москве?">Сколько времени в Москве?</button>
+            <button type="button" class="suggestion" data-prompt="Проверь здоровье системы и расскажи, что работает">Проверь здоровье системы</button>
+            <button type="button" class="suggestion" data-prompt="Создай файл /work/note.txt с текстом hello">Создать файл в /work</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="approval" class="approval-slot" aria-live="polite"></div>
+
+      <div class="composer-wrap">
+        <form id="chat" class="composer" autocomplete="off">
+          <textarea id="message" rows="3" placeholder="Отправьте задачу, /команды, @файлы или сеансы" aria-label="Сообщение агенту"></textarea>
+          <div class="composer-bar">
+            <div class="composer-left">
+              <button type="button" id="composerMore" class="icon-round" aria-label="Действия" aria-haspopup="menu" aria-expanded="false">＋</button>
+              <button type="button" id="composerMode" class="mode-chip" aria-haspopup="menu" aria-expanded="false" title="Режим доступа">
+                <span aria-hidden="true">⛨</span><span id="composerModeLabel">Права</span>
+              </button>
+              <button type="button" id="composerGrants" class="mode-chip" hidden title="Разрешения для сессии">
+                <span aria-hidden="true">✓</span><span id="composerGrantsLabel">гранты</span>
+              </button>
+            </div>
+            <div class="composer-right">
+              <select id="composerModel" class="model-select" aria-label="Модель"></select>
+              <button type="button" id="stop" class="send-btn stop" hidden aria-label="Остановить">■</button>
+              <button type="submit" id="send" class="send-btn primary" aria-label="Отправить">↑</button>
+            </div>
+          </div>
+        </form>
+        <div id="composerMenu" class="composer-menu" role="menu" hidden>
+          <button type="button" role="menuitem" data-composer-action="new">Новый диалог</button>
+          <button type="button" role="menuitem" data-composer-action="system">Система</button>
+          <button type="button" role="menuitem" data-composer-action="settings">Настройки моделей</button>
+          <button type="button" role="menuitem" data-composer-action="tools">Инструменты</button>
+        </div>
+      </div>
+      <div id="composerStats" class="composer-stats muted small">шагов: 0 · токены: —</div>
+      <div class="composer-hint muted small">Enter — отправить · Shift+Enter — новая строка · approvals — кнопкой в карточке или из консоли</div>
+    </section>
+
+    <section id="systemView" class="view system-view" aria-label="Система HarnessOS" hidden>
+      <div class="system-layout">
+        <div class="system-center">
+          <div class="system-split">
+            <section class="card terminal-card" aria-label="Bash-консоль">
+              <div class="card-head"><h2>bash · /work</h2><span class="pill">sandbox</span><button type="button" id="terminalClear" class="mini">очистить</button></div>
+              <pre id="terminalOutput" class="terminal-output" aria-live="polite">HarnessOS bash · /work · sandboxed (no network)
+</pre>
+              <form id="terminalForm" class="terminal-form" autocomplete="off">
+                <span class="terminal-prompt" aria-hidden="true">$</span>
+                <input id="terminalInput" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="ls -la /work" aria-label="Команда bash">
+                <button type="submit" class="mini">↵</button>
+              </form>
+            </section>
+            <section class="card log-panel" aria-label="Панели системы">
+              <div class="card-head">
+                <div class="sys-tabs" role="tablist" aria-label="Панели системы">
+                  <button type="button" class="sys-tab is-active" id="sysTabLogs" role="tab" aria-selected="true" aria-controls="sysLogsPane" data-sys-tab="logs">Логи</button>
+                  <button type="button" class="sys-tab" id="sysTabTools" role="tab" aria-selected="false" aria-controls="sysToolsPane" data-sys-tab="tools" tabindex="-1">Инструменты</button>
+                  <button type="button" class="sys-tab" id="sysTabModels" role="tab" aria-selected="false" aria-controls="sysModelsPane" data-sys-tab="models" tabindex="-1">Модели</button>
+                  <button type="button" class="sys-tab" id="sysTabServices" role="tab" aria-selected="false" aria-controls="sysServicesPane" data-sys-tab="services" tabindex="-1">Сервисы</button>
+                  <button type="button" class="sys-tab" id="sysTabTraces" role="tab" aria-selected="false" aria-controls="sysTracesPane" data-sys-tab="traces" tabindex="-1">Трейсы</button>
+                  <button type="button" class="sys-tab" id="sysTabAudit" role="tab" aria-selected="false" aria-controls="sysAuditPane" data-sys-tab="audit" tabindex="-1">Аудит</button>
+                  <button type="button" class="sys-tab" id="sysTabConfig" role="tab" aria-selected="false" aria-controls="sysConfigPane" data-sys-tab="config" tabindex="-1">Конфиг</button>
+                  <button type="button" class="sys-tab" id="sysTabRuntime" role="tab" aria-selected="false" aria-controls="sysRuntimePane" data-sys-tab="runtime" tabindex="-1">Runtime</button>
+                  <button type="button" class="sys-tab" id="sysTabProfile" role="tab" aria-selected="false" aria-controls="sysProfilePane" data-sys-tab="profile" tabindex="-1">Профиль модели</button>
+                  <button type="button" class="sys-tab" id="sysTabAgent" role="tab" aria-selected="false" aria-controls="sysAgentPane" data-sys-tab="agent" tabindex="-1">Агенты</button>
+                  <button type="button" class="sys-tab" id="sysTabMemory" role="tab" aria-selected="false" aria-controls="sysMemoryPane" data-sys-tab="memory" tabindex="-1">Память</button>
+                  <button type="button" class="sys-tab" id="sysTabSysAgents" role="tab" aria-selected="false" aria-controls="sysSysAgentsPane" data-sys-tab="sysagents" tabindex="-1">Системные агенты</button>
+                  <button type="button" class="sys-tab" id="sysTabCatalog" role="tab" aria-selected="false" aria-controls="sysCatalogPane" data-sys-tab="catalog" tabindex="-1">Каталог</button>
+                  <button type="button" class="sys-tab" id="sysTabDebug" role="tab" aria-selected="false" aria-controls="sysDebugPane" data-sys-tab="debug" tabindex="-1">Отладка</button>
+                </div>
+              </div>
+              <div id="sysLogsPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabLogs">
+                <div class="filters"><select id="logName" aria-label="Лог"></select><input id="logLines" type="number" min="10" max="1000" step="10" value="200" aria-label="Строк"><button type="button" id="logRefresh" class="mini">обновить</button></div>
+                <pre id="logTail" class="logtail">—</pre>
+              </div>
+              <div id="sysToolsPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabTools" hidden>
+                <div class="filters"><span class="muted small">ручной вызов</span><input id="toolSession" placeholder="сессия" aria-label="Сессия"><select id="toolName" aria-label="Инструмент"></select><button type="button" id="toolRun" class="mini">выполнить</button></div>
+                <textarea id="toolArgs" class="toolargs" rows="3" spellcheck="false" aria-label="Аргументы JSON">{}</textarea>
+                <pre id="toolResult" class="logtail">—</pre>
+              </div>
+              <div id="sysModelsPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabModels" hidden>
+                <div class="filters"><button type="button" id="modelAddOpen" class="mini">+ add</button><label class="check thinking-toggle" title="Глобальный флаг thinking для OpenAI-совместимых профилей"><input type="checkbox" id="modelThinking"> thinking (global)</label></div>
+                <div id="models" class="sys-scroll"><div class="muted">loading…</div></div>
+              </div>
+              <div id="sysServicesPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabServices" hidden>
+                <div class="sys-scroll" id="services"><div class="muted">loading…</div></div>
+              </div>
+              <div id="sysTracesPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabTraces" hidden>
+                <div class="filters"><input id="traceAgent" placeholder="агент: все" aria-label="Фильтр по агенту"><input id="traceSession" placeholder="сессия: все" aria-label="Фильтр по сессии"><label class="check"><input type="checkbox" id="traceTools"> только tool.call</label><label class="check"><input type="checkbox" id="traceErrors"> только ошибки</label><button type="button" id="traceRefresh" class="mini">обновить</button></div>
+                <div id="traces" class="traces sys-scroll"><div class="muted">loading…</div></div>
+              </div>
+              <div id="sysAuditPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabAudit" hidden>
+                <div id="audit" class="audit sys-scroll"><div class="muted">loading…</div></div>
+              </div>
+              <div id="sysConfigPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabConfig" hidden>
+                <div id="config" class="sys-scroll"><div class="muted">loading…</div></div>
+              </div>
+              <div id="sysRuntimePane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabRuntime" hidden>
+                <div id="runtime" class="sys-scroll"><div class="muted">loading…</div></div>
+              </div>
+              <div id="sysProfilePane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabProfile" hidden>
+                <div id="effective" class="sys-scroll"></div>
+              </div>
+              <div id="sysAgentPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabAgent" hidden>
+                <div class="filters">
+                  <span class="muted small">все агенты</span>
+                  <span class="top-spacer"></span>
+                  <button type="button" id="agentsRefresh" class="mini">обновить</button>
+                  <button type="button" id="agentCreateOpen" class="mini create-btn" title="Создать агента">＋ создать</button>
+                </div>
+                <div id="agentsTable" class="agents-table sys-scroll"><div class="muted">loading…</div></div>
+              </div>
+              <div id="sysMemoryPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabMemory" hidden>
+                <div class="filters">
+                  <input id="memoryAgent" value="a-assistant" placeholder="агент" aria-label="агент">
+                  <select id="memoryScope" aria-label="область"><option value="">все</option><option value="session">session</option><option value="agent">agent</option><option value="team">team</option><option value="os">os</option></select>
+                  <input id="memoryQuery" placeholder="поиск по памяти" aria-label="поиск по памяти">
+                  <button type="button" id="memoryRefresh" class="mini">обновить</button>
+                  <button type="button" id="memoryEvict" class="mini">evict</button>
+                </div>
+                <div id="memoryStats" class="muted small"></div>
+                <div id="memoryCells" class="sys-scroll"><div class="muted">loading…</div></div>
+                <pre id="memoryDetail" class="logtail" hidden></pre>
+              </div>
+              <div id="sysSysAgentsPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabSysAgents" hidden>
+                <div id="systemAgents" class="sys-scroll"><div class="muted">loading…</div></div>
+              </div>
+              <div id="sysCatalogPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabCatalog" hidden>
+                <div class="filters"><input id="catalogSearch" placeholder="поиск по пакетам" aria-label="Поиск по пакетам"><button type="button" id="catalogRefresh" class="mini">обновить</button></div>
+                <div id="catalog" class="sys-scroll"></div>
+                <div id="catalogTrust" class="muted small"></div>
+              </div>
+              <div id="sysDebugPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabDebug" hidden>
+                <pre id="raw" class="sys-scroll">—</pre>
+              </div>
+            </section>
+          </div>
+        </div>
+
+      </div>
+    </section>
+  </main>
+
+  <aside class="context" id="contextRail" aria-label="Приложения" hidden>
+    <div id="appRail" class="app-rail" hidden>
+      <div class="context-head">
+        <span class="kicker">Виджеты</span>
+        <span class="context-head-actions">
+          <span class="pill" id="appCount">0</span>
+          <button type="button" id="contextPin" class="pin-btn" aria-pressed="false" title="Закрепить" aria-label="Закрепить"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-pin-angle" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a6 6 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182c-.195.195-1.219.902-1.414.707s.512-1.22.707-1.414l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a6 6 0 0 1 1.013.16l3.134-3.133a3 3 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146m.122 2.112v-.002zm0-.002v.002a.5.5 0 0 1-.122.51L6.293 6.878a.5.5 0 0 1-.511.12H5.78l-.014-.004a5 5 0 0 0-.288-.076 5 5 0 0 0-.765-.116c-.422-.028-.836.008-1.175.15l5.51 5.509c.141-.34.177-.753.149-1.175a5 5 0 0 0-.192-1.054l-.004-.013v-.001a.5.5 0 0 1 .12-.512l3.536-3.535a.5.5 0 0 1 .532-.115l.096.022c.087.017.208.034.344.034q.172.002.343-.04L9.927 2.028q-.042.172-.04.343a1.8 1.8 0 0 0 .062.46z"/></svg></button>
+        </span>
+      </div>
+      <div id="agentApps" class="agent-apps"></div>
+      <div id="widgetsEmpty" class="widgets-empty" hidden></div>
+    </div>
+  </aside>
+  <button type="button" id="contextToggle" class="context-toggle" aria-label="Показать приложения" title="Показать приложения" aria-expanded="false">‹</button>
+  <div id="contextHover" class="context-hover" aria-hidden="true"></div>
+</div>
+
+<footer class="statusbar" id="statusbar">
+  <span id="health">health: —</span>
+  <div class="taskbar" id="taskbar" role="navigation" aria-label="Запущенные агенты">
+    <span class="taskbar-label" id="taskbarLabel">Агенты:</span>
+    <div id="taskbarAgents" class="taskbar-agents" role="list" aria-label="Список запущенных агентов"></div>
+  </div>
+  <span class="top-spacer"></span>
+  <span id="desktopClock" class="statusbar-clock mono"></span>
+  <span class="muted statusbar-brand">Mission Control · P1</span>
+</footer>
+</div>
+
+<div id="modelAddOverlay" class="overlay" hidden>
+<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="modelAddTitle">
+<div class="dialog-head"><h2 id="modelAddTitle">Добавить модель</h2><button type="button" id="modelAddClose" class="mini">закрыть</button></div>
+<div class="dialog-body">
+  <div class="model-tabs" role="tablist" aria-label="Тип модели">
+    <button type="button" role="tab" data-model-kind="local" class="is-active" aria-selected="true">Локальная из /models</button>
+    <button type="button" role="tab" data-model-kind="dmr" aria-selected="false">Docker Model Runner (DMR)</button>
+    <button type="button" role="tab" data-model-kind="profile" aria-selected="false">Провайдер / облако</button>
+  </div>
+  <form id="localModelForm" class="model-form">
+    <p class="muted">GGUF-файл уже должен лежать в <code>/models</code>. Выбор активирует его как локальную модель (llama-server).</p>
+    <label>Файл модели<select id="localModelSelect"></select></label>
+    <button type="submit" class="btn primary">Использовать локальную</button>
+  </form>
+  <form id="dmrModelForm" class="model-form" hidden>
+    <p class="muted">Docker Model Runner на macOS-хосте использует Metal и отдаёт OpenAI-совместимый API. Модель должна быть загружена через <code>docker model pull</code>.</p>
+    <div class="model-grid">
+      <label>Имя профиля<input id="dmrName" required pattern="[A-Za-z0-9_.-]+" maxlength="64" placeholder="dmr-smollm2"></label>
+      <label>URL DMR<input id="dmrUrl" type="url" required maxlength="512" value="http://10.0.2.2:12434" placeholder="http://10.0.2.2:12434"></label>
+      <label>Model ID DMR<input id="dmrModelId" required maxlength="200" placeholder="ai/smollm2"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="dmrUse" checked> сделать системной после добавления</label>
+    <button type="submit" class="btn primary">Добавить DMR</button>
+  </form>
+  <form id="providerModelForm" class="model-form" hidden>
+    <div class="model-grid">
+      <label>Имя профиля<input id="modelName" required pattern="[A-Za-z0-9_.-]+" maxlength="64" placeholder="my-cloud"></label>
+      <label>Protocol<select id="modelProtocol"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option><option value="gemini">Gemini</option></select></label>
+      <label>Provider<input id="modelProvider" maxlength="80" placeholder="DeepSeek"></label>
+      <label>Base URL<input id="modelBaseUrl" required type="url" maxlength="512" placeholder="https://api.example.com/v1"></label>
+      <label>Model ID<input id="modelId" required maxlength="200" placeholder="model-name"></label>
+      <label>API key<input id="modelApiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="sk-…"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="modelEgress"> разрешить egress (облако)</label>
+    <label class="check"><input type="checkbox" id="modelUse" checked> сделать системной после добавления</label>
+    <button type="submit" class="btn primary">Добавить профиль</button>
+  </form>
+  <div id="modelAddStatus" class="muted small" role="status"></div>
+</div></div></div>
+
+<div id="modelEditOverlay" class="overlay" hidden>
+<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="modelEditTitle">
+<div class="dialog-head"><h2 id="modelEditTitle">Настроить модель</h2><button type="button" id="modelEditClose" class="mini">закрыть</button></div>
+<div class="dialog-body">
+  <p id="modelEditMeta" class="muted small"></p>
+  <form id="modelEditForm" class="model-form">
+    <div class="model-grid" id="modelEditCloudFields">
+      <label>Provider<input id="modelEditProvider" maxlength="80" placeholder="DeepSeek"></label>
+      <label>Protocol<select id="modelEditProtocol"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option><option value="gemini">Gemini</option></select></label>
+      <label>Base URL<input id="modelEditBaseUrl" type="url" maxlength="512" placeholder="https://api.example.com/v1"></label>
+      <label>Model ID<input id="modelEditModelId" maxlength="200" placeholder="model-name"></label>
+      <label>API key<input id="modelEditApiKey" type="password" autocomplete="new-password" maxlength="8192" placeholder="оставить текущий"></label>
+      <label>Timeout, s<input id="modelEditTimeout" type="number" min="1" max="600"></label>
+      <label>Retries<input id="modelEditRetries" type="number" min="0" max="5"></label>
+      <label>Thinking<select id="modelEditThinking"><option value="default">по умолчанию</option><option value="enabled">включён</option><option value="disabled">выключен</option></select></label>
+      <label>Доп. параметры провайдера (JSON)<textarea id="modelEditOptions" rows="2" spellcheck="false" placeholder='{"temperature":0.2,"top_p":0.9}'></textarea></label>
+    </div>
+    <div class="model-grid" id="modelEditDmrFields" hidden>
+      <label>Provider<input id="modelEditDmrProvider" maxlength="80" placeholder="Docker Model Runner"></label>
+      <label>URL DMR<input id="modelEditDmrUrl" type="url" maxlength="512" placeholder="http://10.0.2.2:12434"></label>
+      <label>Model ID DMR<input id="modelEditDmrModel" maxlength="200" placeholder="ai/smollm2"></label>
+      <label>Timeout, s<input id="modelEditDmrTimeout" type="number" min="1" max="600"></label>
+      <label>Retries<input id="modelEditDmrRetries" type="number" min="0" max="5"></label>
+      <label>Thinking<select id="modelEditDmrThinking"><option value="default">по умолчанию</option><option value="enabled">включён</option><option value="disabled">выключен</option></select></label>
+    </div>
+    <div class="model-grid" id="modelEditLocalFields" hidden>
+      <label>Хост llama-server (URL)<input id="modelEditLocalUrl" type="url" maxlength="512" placeholder="http://127.0.0.1:8081"></label>
+      <label class="check"><input type="checkbox" id="modelEditExternal"> внешний сервер (не запускать локальный llama-server)</label>
+      <label>Файл модели<select id="modelEditFile"></select></label>
+      <label>Контекст (ctx)<input id="modelEditCtx" type="number" min="512" max="32768" step="512"></label>
+      <label>Потоки (threads)<input id="modelEditThreads" type="number" min="1" max="64"></label>
+      <label>Память, MB<input id="modelEditMem" type="number" min="256" max="16384" step="256"></label>
+      <label>Режим мышления<select id="modelEditLocalThinking"><option value="disabled">выключен</option><option value="enabled">включён</option></select></label>
+      <label>Температура<input id="modelEditTemperature" type="number" min="0" max="2" step="0.01"></label>
+      <label>Top P<input id="modelEditTopP" type="number" min="0" max="1" step="0.01"></label>
+      <label>Top K<input id="modelEditTopK" type="number" min="0" max="1000" step="1"></label>
+      <label>Штраф повторов<input id="modelEditRepeatPenalty" type="number" min="0" max="2" step="0.01"></label>
+      <label>Повторять последние N<input id="modelEditRepeatLastN" type="number" min="0" max="2048" step="1"></label>
+      <label>Seed<input id="modelEditSeed" type="number" min="-1" max="2147483647" step="1"></label>
+      <label>Размер батча<input id="modelEditBatch" type="number" min="1" max="8192" step="1"></label>
+      <label>Микробатч<input id="modelEditUbatch" type="number" min="1" max="2048" step="1"></label>
+      <label>Параллельные слоты<input id="modelEditParallel" type="number" min="1" max="16" step="1"></label>
+      <label>Потоки батча<input id="modelEditThreadsBatch" type="number" min="0" max="64" step="1"></label>
+      <label>Flash attention<select id="modelEditFlashAttn"><option value="auto">auto</option><option value="on">on</option><option value="off">off</option></select></label>
+      <label>Режим загрузки<select id="modelEditLoadMode"><option value="auto">auto</option><option value="none">none</option><option value="mmap">mmap</option><option value="mlock">mlock</option><option value="mmap+mlock">mmap+mlock</option><option value="dio">dio</option></select></label>
+    </div>
+    <label class="check"><input type="checkbox" id="modelEditEgress"> разрешить egress (облако)</label>
+    <div class="filters"><button type="submit" class="btn primary">сохранить</button><span id="modelEditStatus" class="muted small" role="status"></span></div>
+  </form>
+</div></div></div>
+
+<div id="settingsOverlay" class="overlay" hidden>
+<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+<div class="dialog-head"><h2 id="settingsTitle">Настройки моделей</h2><button type="button" id="settingsClose" class="mini">закрыть</button></div>
+<div class="dialog-body">
+<section class="settings-section"><h3>Системная модель</h3><div id="systemModels"><div class="muted">loading…</div></div><p class="muted small">Модель для первичной привязки предустановленных агентов при первом запуске и для новых установок. Смена не меняет уже настроенных агентов и их открытые сессии.</p></section>
+<section class="settings-section"><h3>Агенты</h3><div id="agentModels"><div class="muted">loading…</div></div><p class="muted small">Модель по умолчанию хранится в <code>/var/lib/harness/agent-model/&lt;id&gt;</code> и подставляется в новые чаты. Выбор модели в чате хранится в сессии и не меняет паспорт агента. Смена по умолчанию не перезапускает агента и не меняет уже открытые сессии. Уровень thinking задаётся в подписанном манифесте и здесь только отображается.</p></section>
+</div></div></div>
+<div id="agentCreateOverlay" class="overlay" hidden>
+<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="agentCreateTitle">
+<div class="dialog-head"><h2 id="agentCreateTitle">Создать агента</h2><button type="button" id="agentCreateClose" class="mini">закрыть</button></div>
+<div class="dialog-body">
+  <form id="agentCreateForm" class="model-form">
+    <div class="model-grid">
+      <label>Имя<input id="agentName" required pattern="[a-z][a-z0-9-]{1,30}" maxlength="31" placeholder="xlsx-worker"></label>
+      <label>Доступ<select id="agentExposure"><option value="none">скрытый — только по задаче (none)</option><option value="user">основной агент чата (user)</option></select></label>
+      <label>Время жизни<select id="agentLifecycle"><option value="ephemeral">одноразовый (ephemeral)</option><option value="persistent">постоянный (persistent)</option></select></label>
+      <label>Модель<select id="agentModel"></select></label>
+    </div>
+    <label>Цель<textarea id="agentGoal" required minlength="8" maxlength="1024" rows="3" placeholder="Convert XLSX in /work/in to CSV per sheet in /work/out"></textarea></label>
+    <label>Пути (через запятую)<input id="agentPaths" value="/work" maxlength="256"></label>
+    <div><h3>Инструменты</h3><div id="agentToolList" class="model-grid"></div></div>
+    <div><h3>Интерфейс</h3>
+      <div class="model-grid">
+        <label>Режим<select id="agentUiMode"><option value="none">нет</option><option value="a2ui">A2UI 1.0</option></select></label>
+        <label>Шаблон<select id="agentUiTemplate"><option value="blank">пустой</option><option value="form">форма</option><option value="dashboard">дашборд</option></select></label>
+      </div>
+      <textarea id="agentUiJson" rows="6" spellcheck="false" placeholder='{ "protocol": "a2ui/1.0", ... }' aria-label="A2UI JSON"></textarea>
+      <div class="filters"><button type="button" id="agentUiValidate" class="mini">проверить</button><span id="agentUiStatus" class="muted small" role="status"></span></div>
+    </div>
+    <p class="muted small">Права ограничиваются политикой ОС: <code>/etc</code>, <code>/boot</code>, <code>/dev</code>, <code>/var/lib/harness</code> недоступны. Манифест подписывается локальным T3-ключом ОС.</p>
+    <button type="submit" class="btn primary">Создать и подписать</button>
+  </form>
+  <div id="agentCreateStatus" class="muted small" role="status"></div>
+</div></div></div>
+<div id="appBuilderOverlay" class="overlay" hidden>
+<div class="dialog builder-dialog" role="dialog" aria-modal="true" aria-labelledby="appBuilderTitle">
+<div class="dialog-head"><h2 id="appBuilderTitle">Конструктор приложения</h2><button type="button" id="appBuilderClose" class="mini">закрыть</button></div>
+<div class="dialog-body model-form">
+  <div class="model-grid builder-meta">
+    <label>Приложение<select id="appBuilderApp"><option value="">Новое приложение</option></select></label>
+    <label>Имя<input id="appBuilderName" pattern="[a-z][a-z0-9-]{1,30}" maxlength="31" placeholder="notes-board"></label>
+  </div>
+  <label>Цель<textarea id="appBuilderGoal" rows="4" maxlength="1024" placeholder="Что должно делать приложение"></textarea></label>
+  <label>Дополнительный контекст для app-manager (необязательно)<textarea id="appBuilderDescription" rows="2" maxlength="4000" placeholder="Дополнительные пожелания/контекст для создания или редактирования приложения; это не промпт модели приложения"></textarea></label>
+  <div class="builder-window-flags">
+    <span class="muted small">Окно:</span>
+    <label class="check"><input id="appBuilderChat" type="checkbox"><span>Чат</span></label>
+    <label class="check"><input id="appBuilderSidebar" type="checkbox"><span>Боковая панель</span></label>
+    <span class="muted small">Заголовок и область приложения обязательны</span>
+  </div>
+  <div class="builder-target">
+    <span class="muted small">Уровень доступа приложения:</span>
+    <select id="appBuilderAccess">
+      <option value="read-only">Только чтение</option>
+      <option value="workspace">Запись в рабочей области</option>
+      <option value="full">Полный доступ</option>
+    </select>
+  </div>
+  <div class="builder-target">
+    <span class="muted small">Модель приложения:</span>
+    <select id="appBuilderModel"></select>
+  </div>
+  <div class="builder-target">
+    <span class="muted small">Редактировать:</span>
+    <button type="button" id="appBuilderTargetApp" class="mini">Приложение</button>
+    <button type="button" id="appBuilderTargetSidebar" class="mini">Боковая панель</button>
+    <button type="button" id="appBuilderTargetWidget" class="mini">Виджет правого дока</button>
+  </div>
+  <div class="builder-layout">
+    <section class="builder-pane builder-palette-pane"><h3>Блоки</h3><div id="appBuilderPalette" class="builder-palette"></div></section>
+    <section class="builder-pane builder-center">
+      <h3>Собранное окно</h3>
+      <div id="appBuilderBlocks" class="builder-blocks"></div>
+      <h3>Превью</h3>
+      <div class="builder-preview-shell">
+        <div class="builder-preview-titlebar"><span id="appBuilderPreviewTitle">Приложение</span></div>
+        <div class="builder-preview-window">
+          <aside id="appBuilderPreviewSidebar" class="builder-preview-sidebar" hidden><div class="builder-preview-caption">Боковая панель</div><div id="appBuilderPreviewSidebarBody"></div></aside>
+          <div id="appBuilderPreview" class="builder-preview"></div>
+          <section id="appBuilderPreviewChat" class="builder-preview-chat" hidden><div class="builder-preview-caption">Чат</div><div class="muted small">Диалог с агентом</div></section>
+          <aside id="appBuilderPreviewWidget" class="builder-preview-sidebar" hidden><div class="builder-preview-caption">Виджет</div><div id="appBuilderPreviewWidgetBody"></div></aside>
+        </div>
+      </div>
+    </section>
+    <section class="builder-pane builder-inspector-pane"><h3>Свойства</h3><div id="appBuilderInspector"></div><div id="appBuilderSummary" class="muted small builder-summary"></div></section>
+  </div>
+  <div class="filters">
+    <button type="button" id="appBuilderCreate" class="btn primary">Создать через app-manager</button>
+    <button type="button" id="appBuilderCancel" class="btn ghost">отмена</button>
+    <span id="appBuilderStatus" class="muted small" role="status"></span>
+  </div>
+  <p class="muted small">Конструктор собирает A2UI-блоки и передаёт черновик app-manager. Устанавливает приложение только app-manager после проверки и подтверждения.</p>
+</div></div></div>
+<div id="agentEditOverlay" class="overlay" hidden>
+<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="agentEditTitle">
+<div class="dialog-head"><h2 id="agentEditTitle">Настроить агента</h2><button type="button" id="agentEditClose" class="mini">закрыть</button></div>
+<div class="dialog-body">
+  <p id="agentEditMeta" class="muted small"></p>
+  <p id="agentEditReadonly" class="muted small" hidden>Встроенный или пакетный агент подписан release-ключом. Его манифест доступен только для чтения; модель по умолчанию при этом можно менять отдельно.</p>
+  <form id="agentEditForm" class="model-form">
+    <div class="model-grid">
+      <label>Модель по умолчанию<select id="agentEditModel"></select></label>
+      <label>Max tokens<input id="agentEditMaxTokens" type="number" min="1" max="131072"></label>
+      <label>Доступ<select id="agentEditExposure"><option value="none">скрытый (none)</option><option value="user">основной агент (user)</option><option value="ipc">IPC</option></select></label>
+      <label>Время жизни<select id="agentEditLifecycle"><option value="ephemeral">одноразовый (ephemeral)</option><option value="persistent">постоянный (persistent)</option></select></label>
+      <label>Thinking<select id="agentEditThinking"><option value="default">по умолчанию</option><option value="enabled">включён</option><option value="disabled">выключен</option></select></label>
+    </div>
+    <label>Цель<textarea id="agentEditGoal" required minlength="8" maxlength="1024" rows="3"></textarea></label>
+    <label>Уровень доступа<select id="agentEditAccess">
+      <option value="">по умолчанию</option>
+      <option value="read-only">Только чтение</option>
+      <option value="workspace">Запись в рабочей области</option>
+      <option value="full">Полный доступ</option>
+    </select></label>
+    <div class="builder-window-flags">
+      <span class="muted small">Окно:</span>
+      <label class="check"><input type="checkbox" id="agentEditChat"> чат</label>
+      <label class="check"><input type="checkbox" id="agentEditSidebar"> боковая панель</label>
+    </div>
+    <label>Пути (через запятую)<input id="agentEditPaths" maxlength="512" placeholder="/work"></label>
+    <div><h3>Инструменты</h3>
+      <div class="filters">
+        <button type="button" id="agentEditToolsAll" class="mini">отметить все</button>
+        <button type="button" id="agentEditToolsNone" class="mini">снять все</button>
+      </div>
+      <div id="agentEditToolList" class="model-grid"></div>
+    </div>
+    <div><h3>Лимиты</h3>
+      <div class="model-grid">
+        <label>CPU, ms<input id="agentEditCpu" type="number" min="1"></label>
+        <label>Память, MB<input id="agentEditMem" type="number" min="1"></label>
+        <label>PID<input id="agentEditPids" type="number" min="1"></label>
+        <label>Токены in<input id="agentEditTokensIn" type="number" min="1"></label>
+        <label>Токены out<input id="agentEditTokensOut" type="number" min="1"></label>
+        <label>Wall, ms<input id="agentEditWall" type="number" min="1"></label>
+        <label>Вызовы tools<input id="agentEditToolCalls" type="number" min="1"></label>
+      </div>
+    </div>
+    <p class="muted small">Сохранение пересобирает манифест, пересчитывает digest, подписывает его локальным T3-ключом и автоматически перезапускает запущенного агента. Для встроенных и пакетных агентов обычные инструменты редактируются, критические остаются под подписью манифеста.</p>
+    <div class="filters"><button type="submit" id="agentEditSave" class="btn primary">сохранить</button><span id="agentEditStatus" class="muted small" role="status"></span></div>
+  </form>
+</div></div></div>
+<script src="/i18n.js"></script>
+<script src="/a2ui.js"></script>
+<script src="/app.js"></script></body></html>

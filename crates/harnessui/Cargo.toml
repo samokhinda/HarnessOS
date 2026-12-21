@@ -1,0 +1,16 @@
+[package]
+name = "harnessos-harnessui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Unprivileged loopback harnessui for HarnessOS (P1 read-only)"
+
+[[bin]]
+name = "harnessui"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+serde_json.workspace = true
+harnessos-agent-ui = { path = "../agent-ui" }

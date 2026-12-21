@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/schemas/session-event.schema.json",
+  "title": "HarnessOS session event (append-only JSONL transcript)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seq", "ts", "session", "type", "data"],
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "strictly increasing per-session sequence, starts at 1"
+    },
+    "ts": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "unix epoch milliseconds (UTC)"
+    },
+    "session": {
+      "type": "string",
+      "pattern": "^s-[a-z0-9]+$"
+    },
+    "type": {
+      "enum": [
+        "session.start",
+        "session.final",
+        "user.message",
+        "model.request",
+        "model.response",
+        "assistant.message",
+        "tool.call",
+        "tool.result",
+        "approval.request",
+        "approval.granted",
+        "approval.denied",
+        "budget.exceeded",
+        "compaction.start",
+        "compaction.summary",
+        "compaction.end",
+        "error"
+      ]
+    },
+    "data": {
+      "type": "object",
+      "description": "lossless event payload; never store API keys or passphrases. compaction.summary carries either {policy:'summary', summary, covered_events, tokens_in, tokens_out} — the runtime replaced the first covered_events derived messages with the summary — or {policy:'truncate', omitted} — deterministic truncation fallback when summarization is disabled or fails"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+name = "net.ping"
+version = "0.1.0"
+description = "TCP-ping an allowlisted host:port and report latency"
+exec = "/usr/lib/harness/tools/net.ping/net-ping"
+transport = "stdio"
+schema = "/usr/lib/harness/tools/net.ping/args.schema.json"
+
+[permissions]
+read = ["/etc/resolv.conf", "/etc/hosts"]
+write = []
+net = true
+
+[limits]
+mem_mb = 32
+cpu_ms = 5000
+pids = 3
+fsize_mb = 1

@@ -1,0 +1,14 @@
+[package]
+name = "harnessos-agent-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HarnessOS thin agent-runtime binary over the shared runtime library"
+
+[[bin]]
+name = "agent-runtime"
+path = "src/main.rs"
+
+[dependencies]
+harnessos-agentd = { path = "../agentd" }

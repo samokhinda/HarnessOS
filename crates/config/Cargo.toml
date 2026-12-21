@@ -1,0 +1,9 @@
+[package]
+name = "harnessos-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "harness.toml model and parser for HarnessOS"
+
+[dependencies]

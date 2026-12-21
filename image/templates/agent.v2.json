@@ -1,0 +1,116 @@
+{
+  "apiVersion": "harness/v2",
+  "kind": "Agent",
+  "metadata": {
+    "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "name": "example-agent",
+    "vendor": "local",
+    "version": "0.1.0"
+  },
+  "spec": {
+    "capabilities": [
+      {
+        "path": "/work",
+        "rights": {
+          "execute": false,
+          "read": true,
+          "write": true
+        },
+        "type": "path"
+      },
+      {
+        "name": "fs.read",
+        "type": "tool"
+      },
+      {
+        "name": "fs.write",
+        "type": "tool"
+      },
+      {
+        "name": "fs.edit",
+        "type": "tool"
+      },
+      {
+        "name": "glob",
+        "type": "tool"
+      },
+      {
+        "name": "grep",
+        "type": "tool"
+      },
+      {
+        "name": "bash",
+        "type": "tool"
+      },
+      {
+        "name": "calc",
+        "type": "tool"
+      },
+      {
+        "max_tokens": 8192,
+        "profile": "local",
+        "type": "model"
+      }
+    ],
+    "dependencies": [],
+    "entrypoint": "/usr/lib/harness/agentd",
+    "exposure": "none",
+    "goal": "Describe in one or two sentences what this agent does, where it reads input and where it writes output.",
+    "image": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "kind": "app",
+    "lifecycle": "ephemeral",
+    "model": {
+      "max_tokens": 8192,
+      "mode": "auto",
+      "profile": "local"
+    },
+    "network": [],
+    "orchestration": {
+      "max_children": 0,
+      "max_depth": 0
+    },
+    "paths": [
+      {
+        "execute": false,
+        "path": "/work",
+        "read": true,
+        "write": true
+      }
+    ],
+    "resources": {
+      "cpu_ms": 120000,
+      "mem_mb": 512,
+      "pids": 64,
+      "tokens_in": 200000,
+      "tokens_out": 20000,
+      "tool_calls": 50,
+      "wall_ms": 600000
+    },
+    "runtimes": [],
+    "schedule": [],
+    "security": {
+      "egress": "none",
+      "secret_scope": "none"
+    },
+    "services": [],
+    "supervision": {
+      "restart": {
+        "kind": "never"
+      }
+    },
+    "tools": [
+      "fs.read",
+      "fs.write",
+      "fs.edit",
+      "glob",
+      "grep",
+      "bash",
+      "calc"
+    ],
+    "triggers": [
+      "ipc",
+      "demand"
+    ],
+    "trust": "T3"
+  }
+}

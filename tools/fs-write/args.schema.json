@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "fs.write arguments",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["path", "content"],
+  "properties": {
+    "path": { "type": "string", "pattern": "^/work(/.*)?$" },
+    "content": { "type": "string", "maxLength": 1048576 }
+  }
+}

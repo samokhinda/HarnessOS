@@ -1,0 +1,93 @@
+# HarnessOS configuration (default profile)
+# Schema: schemas/harness.schema.json
+# Validate: make validate
+
+[system]
+hostname = "harnessos"
+autonomy = "L1"                 # L0 | L1 | L2 | L3 | L4
+console = "ttyS0"
+watchdog_s = 300                # heartbeat timeout from agentd
+
+[ui]
+default_agent = "a-assistant"
+
+[model]
+name = "qwen3-0.6b-local"
+path = "/models/model.gguf"
+ctx = 8192
+threads = 4
+socket = "/run/harness/llm.sock"
+local_url = "http://127.0.0.1:8081"  # llama-server upstream (host Metal: http://10.0.2.2:8081)
+external = false             # true = do not launch the in-guest llama-server
+mem_budget_mb = 3072
+batch_size = 2048
+ubatch_size = 512
+parallel = 4               # слоты; ctx общий (--kv-unified)
+threads_batch = 0          # 0 = как threads
+flash_attn = "auto"        # auto | on | off
+load_mode = "auto"         # auto | none | mmap | mlock | mmap+mlock | dio
+seed = -1                  # -1 = случайный
+temperature = 0.0
+top_p = 0.95
+top_k = 40
+repeat_penalty = 1.1
+repeat_last_n = 128
+
+[agent]
+max_steps = 1000
+max_tool_calls = 1000
+session_ttl_s = 86400
+context_policy = "truncate+summarize"   # truncate | truncate+summarize
+
+[memory]
+enabled = true
+mode = "window"                 # full-replay (P1 fallback) | window (P2)
+l1_tokens = 8000
+l2_tokens = 24000
+artifact_inline_bytes = 4000
+recall_top_k = 8
+eviction = "lru+score"         # lru | lru+score | none
+embedding = "local"            # local | chat-model | none
+embedding_path = "/models/embedding.gguf"
+embedding_url = "http://127.0.0.1:8082"
+embedding_ctx = 512
+embedding_threads = 2
+embedding_mem_mb = 512
+team_enabled = false
+compaction_enabled = true          # token-pressure compaction of the live window
+compaction_pressure_percent = 80   # trigger at 80% of the usable context window
+compaction_retain_percent = 16     # keep the newest 16% of usable tokens verbatim
+compaction_reserve_tokens = 0      # 0 = reserve one model step (512 tokens)
+context_window_tokens = 0          # 0 = local model ctx; cloud defaults to 128k
+tool_result_threshold_chars = 8192 # prune middle of larger tool results
+tool_result_head_chars = 4096
+tool_result_tail_chars = 1024
+
+[budget.default]
+# Task budgets for one agent run. These are cumulative counters, not context
+# sizes: tokens_in sums the prompt tokens across every step, so long tool
+# loops burn it fast. There is no "unlimited" sentinel; these values are high
+# enough to be effectively unlimited for normal tasks. Changes are read when
+# agentd starts (restart agents or reboot after editing /etc/harness.toml).
+tokens_in = 9000000000000000
+tokens_out = 9000000000000000
+wall_ms = 9000000000000000
+cpu_ms = 9000000000000000
+tool_calls = 1000000000
+
+[tools]
+# enabled = ["fs.read", "fs.write", "fs.edit", "fs.list", "fs.mkdir", "fs.delete", "fs.move", "apply_patch", "ask_user", "todo_write", "ui.update, "session.search", "memory.read", "memory.write", "memory.search", "memory.recall", "skill.list", "skill", "team.read", "team.write", "schedule.create", "schedule.list", "schedule.delete", "storage.status", "storage.list", "storage.checkpoint", "storage.cleanup", "storage.restore", "audit.verify", "audit.tail", "audit.rotate", "audit.export", "security.status", "security.freeze", "security.resume", "security.revoke", "update.status", "update.list", "update.verify", "goal.set", "goal.status", "goal.clear", "glob", "grep", "bash", "job_output", "job_list", "job_kill", "shell_close", "shell_list", "shell_signal", "shell_resize", "calc", "http.fetch", "http.download", "git.fetch", "web.search", "tool.search", "tool.load", "net.ping", "pkg.list", "pkg.install", "agent.list", "agent.wait", "agent.interrupt", "agent.spawn", "agent.call", "agent.stop", "agent.define", "agent.catalog", "app.list", "app.search", "app.show", "app.check-updates", "app.verify", "app.pack", "app.install", "app.update", "app.rollback", "app.remove", "app.promote"]
+# require_approval = ["fs.write", "fs.edit", "fs.mkdir", "fs.delete", "fs.move", "apply_patch", "bash", "http.fetch", "http.download", "git.fetch", "web.search", "agent.define", "app.pack", "app.install", "app.update", "app.rollback", "app.remove", "app.promote", "storage.cleanup", "storage.restore", "audit.rotate", "security.freeze", "security.resume", "security.revoke", "pkg.install"]
+enabled = ["*"]
+require_approval = []
+
+
+[policies]
+deny_paths = ["/etc", "/boot", "/var/lib/harness", "/dev"]
+# LLM egress is pinned per model profile in /etc/llmgw.json (allow_host), not
+# here: this list governs sandboxed tools (http.fetch), so it carries only DNS.
+# "*" opens outbound TCP (through toold's CONNECT proxy) for every
+# net-enabled tool. This is an explicit operator choice: any agent with a
+# network tool can reach any host. For a closed OS use exact host:port entries.
+allow_net = ["*"]
+allow_bash = ["*"]

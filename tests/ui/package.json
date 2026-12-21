@@ -1,0 +1,8 @@
+{
+  "name": "harnessos-ui-p1-tests",
+  "private": true,
+  "devDependencies": {
+    "axe-core": "^4.10.0",
+    "playwright": "^1.65.0"
+  }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "harnessos-installer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HarnessOS x86-64/ARM64 installer (auto mode)"
+
+[[bin]]
+name = "harness-install"
+path = "src/main.rs"
+
+[dependencies]
+harnessos-secret = { path = "../crates/secret" }
+harnessos-llm-config = { path = "../crates/llm-config" }
+serde_json.workspace = true

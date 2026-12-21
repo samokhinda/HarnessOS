@@ -1,0 +1,17 @@
+name = "calc"
+version = "0.1.0"
+description = "Evaluate an arithmetic expression (+, -, *, /, %, parentheses)"
+exec = "/usr/lib/harness/tools/calc/calc"
+transport = "stdio"
+schema = "/usr/lib/harness/tools/calc/args.schema.json"
+
+[permissions]
+read = []
+write = []
+net = false
+
+[limits]
+mem_mb = 32
+cpu_ms = 1000
+pids = 2
+fsize_mb = 1

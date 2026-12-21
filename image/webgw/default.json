@@ -1,0 +1,14 @@
+{
+  "default": "deepseek",
+  "profiles": {
+    "deepseek": {
+      "provider": "DeepSeek Search",
+      "base_url": "https://api.deepseek.com/v1/tools",
+      "key_file": "/var/lib/harness/llm/deepseek.key",
+      "allow_host": "api.deepseek.com:443",
+      "timeout_s": 60,
+      "search_requests_per_second": 5,
+      "data_egress": true
+    }
+  }
+}

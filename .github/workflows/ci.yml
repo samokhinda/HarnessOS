@@ -1,0 +1,111 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint + unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Config and manifest validation
+        run: |
+          python3 -m pip install --quiet jsonschema tomli
+          python3 scripts/validate-config.py --self-test
+          python3 scripts/validate-config.py
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace
+
+      - name: Build example tool
+        run: cargo build --release --manifest-path tools/example-fs-read/Cargo.toml
+
+      - name: Tool crate tests
+        run: |
+          cargo test --manifest-path tools/calc/Cargo.toml
+          cargo test --manifest-path tools/fs-write/Cargo.toml
+          cargo test --manifest-path tools/example-fs-read/Cargo.toml
+
+  core-gates:
+    name: build image + core QEMU gates
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build environment
+        run: make bootstrap
+
+      - name: Build kernel, llama.cpp, model, rootfs, disk
+        run: make docker-build
+
+      - name: Build A/B slots and shared state
+        run: make docker-slots
+
+      - name: Smoke slot A
+        run: SLOT=a make docker-smoke
+
+      - name: Sandbox gate (landlock)
+        run: make docker-sandbox
+
+      - name: Audit gate
+        run: make docker-audit-test
+
+      - name: Agent audit + direct-call approval gate
+        run: make docker-agent-audit-test
+
+      - name: Headless run + transcript gate
+        run: make docker-headless-test
+
+      - name: Agent sandbox gate (mount ns, cgroup, Landlock)
+        run: make docker-agent-sandbox-test
+
+      - name: UI P1-A gate (broker + unprivileged harnessui)
+        run: make docker-ui-p1-test
+
+      - name: Agent CLI gate
+        run: make docker-agent-cli-test
+
+      - name: Agent Forge gate (define -> sign -> spawn)
+        run: make docker-agent-forge-test
+
+      - name: App manager package gate
+        run: make docker-app-manager-test
+
+      - name: Model switch/doctor gate
+        run: make docker-model-switch-test
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harnessos-core-logs
+          path: |
+            image/out/smoke.log
+          if-no-files-found: warn
+
+# The full gate matrix (installer, ISO/USB/VBox, OTA, system agents, soak,
+# release bundles, ...) runs nightly and on demand in full.yml, not on every PR.

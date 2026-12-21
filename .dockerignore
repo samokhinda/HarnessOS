@@ -1,0 +1,9 @@
+.git
+target
+build
+image/out
+models
+*.img
+*.log
+.DS_Store
+.env

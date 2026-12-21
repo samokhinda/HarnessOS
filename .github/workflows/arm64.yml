@@ -1,0 +1,61 @@
+name: arm64
+
+on:
+  workflow_dispatch:
+    inputs:
+      gates:
+        description: "Run self-hosted KVM gate job (needs an arm64 runner with /dev/kvm)"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-smoke:
+    name: ARM64 build + UEFI smoke (TCG)
+    # Native ARM64 runner (GitHub-hosted or self-hosted with the same label).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unit tests (native arm64)
+        run: cargo test --workspace
+
+      - name: Build image
+        run: docker build --platform linux/arm64 -t harnessos-build-arm64 -f Dockerfile.build.arm64 .
+
+      - name: Kernel + userland + llama.cpp + Rust
+        run: make arm64-stage1
+
+      - name: Boot manager + rootfs + GPT + smoke
+        # Hosted runners expose no /dev/kvm: TCG is slower but deterministic.
+        run: make ACCEL=tcg SMOKE_TIMEOUT=900 arm64-stage2
+
+      - name: Console gate (TCG)
+        run: ACCEL=tcg python3 tests/arm64/console_check.py
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harnessos-arm64-logs
+          path: |
+            image/out-arm64/smoke.log
+            image/out-arm64/console-check.log
+          if-no-files-found: warn
+
+  gates:
+    name: ARM64 QEMU gates (self-hosted KVM)
+    # Requires a self-hosted Linux ARM64 runner with /dev/kvm; manual only.
+    if: github.event_name == 'workflow_dispatch' && inputs.gates
+    runs-on: [self-hosted, linux, arm64]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: A/B rollback + agent gates
+        run: make arm64-rollback-test arm64-gates

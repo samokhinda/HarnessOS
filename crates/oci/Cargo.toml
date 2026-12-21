@@ -1,0 +1,15 @@
+[package]
+name = "harnessos-oci"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Local OCI agent package layout, digest and signature"
+
+[dependencies]
+harnessos-agent-core = { path = "../agent-core" }
+harnessos-packages = { path = "../packages" }
+serde_json.workspace = true
+sha2 = "0.10"
+ed25519-compact = { version = "2.6", default-features = false, features = ["std"] }
+tar = "0.4"

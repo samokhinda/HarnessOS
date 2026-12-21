@@ -1,0 +1,16 @@
+name = "mcp-echo"
+version = "0.1.0"
+description = "Minimal MCP echo server for the HarnessOS adapter gate"
+exec = "/usr/lib/harness/tools/mcp-echo/mcp-echo"
+transport = "mcp"
+
+[permissions]
+read = []
+write = []
+net = false
+
+[limits]
+mem_mb = 64
+cpu_ms = 2000
+pids = 8
+fsize_mb = 8

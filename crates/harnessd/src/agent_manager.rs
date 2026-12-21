@@ -1,0 +1,4940 @@
+//! Unified agent lifecycle: every agent is an ACB + manifest + process.
+//!
+//! The registry is authoritative for identity/state; this module owns the
+//! process/cgroup/socket side. Assistant, worker and future agents use the
+//! same `AgentProcess` map and the same lifecycle methods.
+
+use crate::services::{AGENTD_BIN, AGENT_RUNTIME_BIN};
+use harnessos_agent_core::{
+    app_manager_manifest, assistant_manifest, worker_coder_manifest, AgentControlBlock, AgentId,
+    AgentManifest, AgentState, Capability, CapabilitySet, Digest, Exposure, Lifecycle, ModelMode,
+    Origin, RestartPolicy, TrustTier,
+};
+use harnessos_agent_registry::{prepare_assistant_record, AgentRecord, AgentRegistry};
+use harnessos_audit::AuditLog;
+use harnessos_cap_token::{mint, now_ms, CapabilityToken};
+use harnessos_observability::{trace_id_for_agent, SpanWriter};
+use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const CGROUP_ROOT: &str = "/sys/fs/cgroup/harness/agents";
+/// The built-in user-facing agent id.
+///
+/// Compat layer (U1): this is only the *default* id, not a special agent type.
+/// Installed `exposure=user` manifests replace it through `use_agent`.
+const DEFAULT_AGENT: &str = "a-assistant";
+/// Compat layer (U1): legacy alias that `harnessctl ask/chat`, the UI broker
+/// and the QEMU agent gates connect to. It is a symlink to
+/// `/run/harness/agents/a-assistant.sock`, maintained only for the built-in
+/// assistant; removing it needs those clients migrated first.
+const COMPAT_SOCKET: &str = "/run/harness/agent.sock";
+const CAP_KEY_PATH: &str = "/run/harness/cap.key";
+const AGENT_UID: u32 = 60_042;
+const AGENT_GID: u32 = 60_042;
+const MAX_RESTART_BACKOFF: Duration = Duration::from_secs(30);
+/// OS-local T3 provisioning key. Created on first boot; never leaves the OS.
+const LOCAL_KEY_PATH: &str = "/var/lib/harness/trust/agent-local.key";
+const LOCAL_PUB_PATH: &str = "/var/lib/harness/trust/agent-local.pub";
+const SPAWN_GRANTS_FILE: &str = "spawn-grants.json";
+const SPAWN_GRANT_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+const MAX_SPAWN_GRANT_TTL_MS: u64 = 72 * 60 * 60 * 1000;
+const MAX_LOCAL_AGENTS: usize = 32;
+const MAX_INSTALLED_AGENTS: usize = 32;
+
+/// Is `id` the built-in assistant? The only agent that keeps the legacy
+/// compat socket, the `assistant` role label and the pre-P1.5 state migration.
+fn is_builtin_assistant(id: &AgentId) -> bool {
+    id.as_str() == DEFAULT_AGENT
+}
+
+fn agent_socket_path(id: &AgentId) -> PathBuf {
+    PathBuf::from(format!("/run/harness/agents/{id}.sock"))
+}
+
+fn agent_state_dir_path(id: &AgentId) -> PathBuf {
+    PathBuf::from(format!("/var/lib/harness/agents/{id}"))
+}
+
+struct AgentProcess {
+    child: Child,
+    cgroup: PathBuf,
+    socket: PathBuf,
+    state_dir: PathBuf,
+    manifest: AgentManifest,
+    role_label: String,
+    intentional_stop: bool,
+}
+
+/// Restart bookkeeping for one agent.
+///
+/// Kept outside `AgentProcess` so it survives the crash reaping (the process
+/// is removed from the map before the restart timer fires) and so every agent
+/// computes its own backoff instead of sharing one global counter (U1).
+#[derive(Debug, Default)]
+struct RestartState {
+    attempts: u32,
+    next_restart: Option<Instant>,
+}
+
+pub enum UiActionTarget {
+    Tool {
+        socket: PathBuf,
+        action: String,
+        tool: String,
+        requires_approval: bool,
+    },
+    Source {
+        socket: PathBuf,
+        action: String,
+        name: String,
+        source: Value,
+        requires_approval: bool,
+    },
+}
+
+pub struct AgentManager {
+    registry: AgentRegistry,
+    processes: BTreeMap<AgentId, AgentProcess>,
+    default_agent: AgentId,
+    cgroup_root: PathBuf,
+    binary: Option<PathBuf>,
+    audit: Option<AuditLog>,
+    log_dir: PathBuf,
+    state_dir: PathBuf,
+    catalog_dir: PathBuf,
+    cap_key: Vec<u8>,
+    obs: Option<SpanWriter>,
+    /// Model profile each agent was launched with, and why it was chosen.
+    model_resolutions: BTreeMap<AgentId, Value>,
+    /// Per-agent restart counters and pending backoff timers.
+    restarts: BTreeMap<AgentId, RestartState>,
+    /// Manager-level stop switch: no restarts are scheduled while set.
+    intentional_stop: bool,
+    /// Local T3 signing key (Ed25519 seed) for operator-created agents.
+    local_signer: Option<LocalSigner>,
+    /// Spawn grants issued when an agent-defined child asked for `spawn: true`.
+    spawn_grants: Vec<SpawnGrant>,
+}
+
+struct LocalSigner {
+    seed: [u8; 32],
+    public_hex: String,
+}
+
+impl LocalSigner {
+    fn sign(&self, bytes: &[u8]) -> String {
+        let key = ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new(self.seed));
+        let signature = key.sk.sign(bytes, None);
+        hex_lower(signature.as_ref())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SpawnGrant {
+    parent: AgentId,
+    digest: Digest,
+    name: String,
+    granted_ms: u64,
+    expires_ms: u64,
+    approval: String,
+}
+
+impl SpawnGrant {
+    fn to_json(&self) -> Value {
+        json!({
+            "parent": self.parent.as_str(),
+            "digest": self.digest.as_str(),
+            "name": self.name,
+            "granted_ms": self.granted_ms,
+            "expires_ms": self.expires_ms,
+            "approval": self.approval,
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            parent: AgentId::parse(value.get("parent")?.as_str()?).ok()?,
+            digest: Digest::parse(value.get("digest")?.as_str()?).ok()?,
+            name: value.get("name")?.as_str()?.to_string(),
+            granted_ms: value.get("granted_ms")?.as_u64()?,
+            expires_ms: value.get("expires_ms")?.as_u64()?,
+            approval: value
+                .get("approval")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        })
+    }
+}
+
+fn load_or_create_local_signer() -> Result<LocalSigner, String> {
+    let seed = match std::fs::read_to_string(LOCAL_KEY_PATH) {
+        Ok(text) => harnessos_oci::seed_from_hex(text.trim())
+            .map_err(|err| format!("{LOCAL_KEY_PATH}: {err}"))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut seed = [0u8; 32];
+            {
+                use std::io::Read as _;
+                let mut urandom = fs::File::open("/dev/urandom")
+                    .map_err(|err| format!("open /dev/urandom: {err}"))?;
+                urandom
+                    .read_exact(&mut seed)
+                    .map_err(|err| format!("read /dev/urandom: {err}"))?;
+            }
+            if let Some(parent) = Path::new(LOCAL_KEY_PATH).parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("create {}: {err}", parent.display()))?;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
+            fs::write(LOCAL_KEY_PATH, format!("{}\n", hex_lower(&seed)))
+                .map_err(|err| format!("write {LOCAL_KEY_PATH}: {err}"))?;
+            let _ = fs::set_permissions(LOCAL_KEY_PATH, fs::Permissions::from_mode(0o600));
+            seed
+        }
+        Err(err) => return Err(format!("read {LOCAL_KEY_PATH}: {err}")),
+    };
+    let public_hex = hex_lower(&harnessos_oci::public_key_from_seed(&seed));
+    // The public key file is written before any local manifest can be loaded;
+    // agent-core fails closed if it is missing or malformed.
+    if fs::read_to_string(LOCAL_PUB_PATH).ok().as_deref() != Some(public_hex.as_str()) {
+        fs::write(LOCAL_PUB_PATH, format!("{public_hex}\n"))
+            .map_err(|err| format!("write {LOCAL_PUB_PATH}: {err}"))?;
+        let _ = fs::set_permissions(LOCAL_PUB_PATH, fs::Permissions::from_mode(0o644));
+    }
+    Ok(LocalSigner { seed, public_hex })
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex_lower(&Sha256::digest(bytes))
+}
+
+fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
+    let text = text.trim();
+    if text.len() % 2 != 0 {
+        return Err("odd hex length".to_string());
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks(2) {
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .ok_or_else(|| "invalid hex".to_string())?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .ok_or_else(|| "invalid hex".to_string())?;
+        out.push((hi * 16 + lo) as u8);
+    }
+    Ok(out)
+}
+
+fn file_sha256(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    Ok(format!("sha256:{}", sha256_hex(&bytes)))
+}
+
+/// Copy a directory tree for an app bundle. Symlinks and special files are
+/// rejected so a bundle cannot smuggle links outside its root.
+fn copy_tree_checked(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|err| format!("create {}: {err}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|err| format!("list {}: {err}", src.display()))? {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let ty = entry.file_type().map_err(|err| err.to_string())?;
+        let target = dst.join(entry.file_name());
+        if ty.is_symlink() {
+            return Err(format!(
+                "symlink not allowed in app bundle: {}",
+                entry.path().display()
+            ));
+        }
+        if ty.is_dir() {
+            copy_tree_checked(&entry.path(), &target)?;
+        } else if ty.is_file() {
+            fs::copy(entry.path(), &target)
+                .map_err(|err| format!("copy {}: {err}", entry.path().display()))?;
+        } else {
+            return Err(format!(
+                "special file not allowed in app bundle: {}",
+                entry.path().display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn collect_bundle_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|err| format!("list {}: {err}", dir.display()))? {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let ty = entry.file_type().map_err(|err| err.to_string())?;
+        let path = entry.path();
+        if ty.is_symlink() {
+            return Err(format!(
+                "symlink not allowed in app bundle: {}",
+                path.display()
+            ));
+        }
+        if ty.is_dir() {
+            collect_bundle_files(root, &path, out)?;
+        } else if ty.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|err| err.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.insert(rel, file_sha256(&path)?);
+        } else {
+            return Err(format!(
+                "special file not allowed in app bundle: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_bundle_signature(
+    public_hex: &str,
+    bytes: &[u8],
+    signature_hex: &str,
+) -> Result<(), String> {
+    let pub_bytes = hex_decode(public_hex)?;
+    if pub_bytes.len() != 32 {
+        return Err("local public key must be 32 bytes".to_string());
+    }
+    let public = ed25519_compact::PublicKey::from_slice(&pub_bytes)
+        .map_err(|err| format!("invalid local public key: {err:?}"))?;
+    let sig_bytes = hex_decode(signature_hex)?;
+    let signature = ed25519_compact::Signature::from_slice(&sig_bytes)
+        .map_err(|err| format!("invalid bundle signature: {err:?}"))?;
+    public
+        .verify(bytes, &signature)
+        .map_err(|_| "bundle signature rejected".to_string())
+}
+
+fn manifest_window(manifest: &AgentManifest) -> Value {
+    let has_ui = manifest.spec.ui.is_some();
+    let (chat, sidebar) = manifest
+        .spec
+        .window
+        .as_ref()
+        .map(|window| window.effective(has_ui))
+        .unwrap_or((!has_ui, !has_ui));
+    json!({"chat": chat, "sidebar": sidebar})
+}
+
+fn manifest_summary(manifest: &AgentManifest) -> Value {
+    let caps = manifest.spec.capabilities.as_slice();
+    let tools: Vec<Value> = caps
+        .iter()
+        .filter_map(|cap| match cap {
+            Capability::Tool { name } => Some(json!(name)),
+            _ => None,
+        })
+        .collect();
+    let paths: Vec<Value> = caps
+        .iter()
+        .filter_map(|cap| match cap {
+            Capability::Path { path, rights } => {
+                Some(json!({"path": path, "rights": rights.to_json()}))
+            }
+            _ => None,
+        })
+        .collect();
+    let ui_protocol = manifest.spec.ui.as_ref().map(|ui| match ui {
+        harnessos_agent_ui::UiSpec::A2ui(_) => "a2ui/1.0",
+        harnessos_agent_ui::UiSpec::McpApp(_) => "mcp-app/1",
+    });
+    json!({
+        "id": format!("a-{}", manifest.metadata.name),
+        "name": manifest.metadata.name,
+        "version": manifest.metadata.version,
+        "vendor": manifest.metadata.vendor,
+        "digest": manifest.metadata.digest.to_string(),
+        "origin": manifest.metadata.origin.as_str(),
+        "trust": manifest.spec.trust.as_str(),
+        "kind": manifest.spec.kind.as_str(),
+        "exposure": manifest.spec.exposure.as_str(),
+        "lifecycle": manifest.spec.lifecycle.as_str(),
+        "goal": manifest.spec.goal,
+        "tools": tools,
+        "paths": paths,
+        "manage_apps": caps.iter().any(|cap| matches!(cap, Capability::ManageApps)),
+        "has_ui": manifest.spec.ui.is_some(),
+        "ui_protocol": ui_protocol,
+        "access": manifest.spec.access,
+        "window": manifest_window(manifest),
+        "icon": manifest.icon().cloned().unwrap_or(Value::Null),
+    })
+}
+
+fn ensure_agent_work_path(value: &str) -> Result<PathBuf, String> {
+    if !value.starts_with('/') {
+        return Err(format!("path '{value}' must be absolute"));
+    }
+    let path = PathBuf::from(value);
+    if !(path == Path::new("/work") || path.starts_with("/work")) {
+        return Err(format!("path '{value}' must be under /work"));
+    }
+    if value.split('/').any(|part| part == ".." || part == ".") {
+        return Err(format!("path '{value}' contains . or .."));
+    }
+    if value.len() > 1 && value.ends_with('/') {
+        return Err(format!("path '{value}' has a trailing slash"));
+    }
+    Ok(path)
+}
+
+fn ensure_apps_out_path(value: &str) -> Result<PathBuf, String> {
+    let path = ensure_agent_work_path(value)?;
+    if !path.starts_with("/work/apps") || path == Path::new("/work/apps") {
+        return Err("app output must be under /work/apps/<name>".to_string());
+    }
+    Ok(path)
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn packages_dir() -> PathBuf {
+    std::env::var("HARNESSOS_PACKAGE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            harnessos_packages::PackageStore::new("/var/lib/harness")
+                .kind_dir(harnessos_packages::PackageKind::Agent)
+        })
+}
+
+fn valid_package_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && !name.starts_with('.')
+        && name.ends_with(".oci")
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-' || byte == b'_'
+        })
+}
+
+fn package_path_for_name(name: &str) -> Result<PathBuf, String> {
+    let base = name.strip_suffix(".oci").unwrap_or(name);
+    if base.is_empty()
+        || base.len() > 80
+        || base
+            .bytes()
+            .any(|byte| !(byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'))
+    {
+        return Err(format!("invalid package name '{name}'"));
+    }
+    let path = packages_dir().join(format!("{base}.oci"));
+    if !path.is_dir() {
+        return Err(format!(
+            "package '{base}' is not in {}",
+            packages_dir().display()
+        ));
+    }
+    Ok(path)
+}
+
+fn directory_size(path: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let child = entry.path();
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_dir() {
+                    total = total.saturating_add(directory_size(&child));
+                } else {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    total
+}
+
+fn version_parts(value: &str) -> Vec<u64> {
+    value
+        .trim_start_matches('v')
+        .split(['.', '-', '+'])
+        .map_while(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+fn version_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut a = version_parts(left);
+    let mut b = version_parts(right);
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    for (x, y) in a.iter().zip(b.iter()) {
+        match x.cmp(y) {
+            Ordering::Equal => {}
+            other => return other,
+        }
+    }
+    left.cmp(right)
+}
+
+fn package_entry(manifest: &AgentManifest) -> Value {
+    let mut value = manifest_summary(manifest);
+    value["description"] = json!(manifest.spec.goal);
+    value["file"] = json!(format!("{}.oci", manifest.metadata.name));
+    value["valid"] = json!(true);
+    value
+}
+impl AgentManager {
+    pub fn new_with_default(
+        state_dir: &Path,
+        log_dir: &Path,
+        default_agent: &str,
+    ) -> Result<Self, String> {
+        let mut registry = AgentRegistry::open(state_dir.join("agents"))?;
+        if registry.skipped_lines() > 0 {
+            // A power loss can truncate the append-only journal; the loader
+            // keeps every intact record and rewrites the file.
+            let skipped = registry.skipped_lines();
+            crate::say_err(format_args!(
+                "harnessd: registry recovered, dropped {skipped} torn line(s)\n"
+            ));
+            if let Ok(audit) = AuditLog::open(&state_dir.join("audit.jsonl")) {
+                let _ = audit.append(
+                    "registry",
+                    "registry.recovered",
+                    serde_json::json!({"skipped_lines": skipped}),
+                );
+            }
+        }
+        registry.mark_stale_failed()?;
+        let audit = AuditLog::open(&state_dir.join("audit.jsonl")).ok();
+        let cap_key = load_or_create_cap_key()?;
+        let local_signer = load_or_create_local_signer().ok();
+        let spawn_grants = load_spawn_grants(state_dir);
+        if local_signer.is_none() {
+            crate::say_err(format_args!(
+                "harnessd: local agent signer unavailable; locally created agents are disabled\n"
+            ));
+        }
+        let obs = SpanWriter::open(state_dir.join("otel-lifecycle.jsonl")).ok();
+        let active = std::fs::read_to_string(state_dir.join("default-agent"))
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let default_agent = active.as_deref().unwrap_or(default_agent);
+        let binary = if Path::new(AGENT_RUNTIME_BIN).is_file() {
+            Some(PathBuf::from(AGENT_RUNTIME_BIN))
+        } else if Path::new(AGENTD_BIN).is_file() {
+            Some(PathBuf::from(AGENTD_BIN))
+        } else {
+            None
+        };
+        Ok(Self {
+            registry,
+            processes: BTreeMap::new(),
+            default_agent: AgentId::parse(default_agent).map_err(|err| err.to_string())?,
+            cgroup_root: PathBuf::from(CGROUP_ROOT),
+            binary,
+            audit,
+            log_dir: log_dir.to_path_buf(),
+            state_dir: state_dir.to_path_buf(),
+            catalog_dir: state_dir.join("manifests"),
+            cap_key,
+            obs,
+            model_resolutions: BTreeMap::new(),
+            restarts: BTreeMap::new(),
+            intentional_stop: false,
+            local_signer,
+            spawn_grants,
+        })
+    }
+
+    pub fn in_memory() -> Self {
+        Self {
+            registry: AgentRegistry::new(),
+            processes: BTreeMap::new(),
+            default_agent: AgentId::parse(DEFAULT_AGENT).unwrap_or_else(|_| unreachable!()),
+            cgroup_root: PathBuf::new(),
+            binary: None,
+            audit: None,
+            log_dir: PathBuf::from("/var/log/harness"),
+            state_dir: PathBuf::new(),
+            catalog_dir: PathBuf::new(),
+            cap_key: Vec::new(),
+            obs: None,
+            model_resolutions: BTreeMap::new(),
+            restarts: BTreeMap::new(),
+            intentional_stop: true,
+            local_signer: None,
+            spawn_grants: Vec::new(),
+        }
+    }
+
+    pub fn default_agent(&self) -> &AgentId {
+        &self.default_agent
+    }
+
+    /// Effective model for the default agent, as resolved at launch.
+    pub fn model_resolution(&self) -> Value {
+        self.model_resolutions
+            .get(&self.default_agent)
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    /// Effective model for every launched agent.
+    pub fn model_resolutions(&self) -> Value {
+        Value::Array(self.model_resolutions.values().cloned().collect())
+    }
+
+    /// Default model (and selectable set) for every installed agent, even if
+    /// it has not been launched yet. The UI uses this for settings dialogs.
+    pub fn agent_models_json(&self) -> Value {
+        let mut ids: Vec<AgentId> = vec![self.default_agent.clone()];
+        if let Ok(app_manager) = AgentId::parse("a-app-manager") {
+            ids.push(app_manager);
+        }
+        if let Ok(entries) = fs::read_dir(&self.catalog_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                    if let Ok(id) = AgentId::parse(stem) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        let mut items = Vec::new();
+        for id in ids {
+            let Ok(Some(manifest)) = self.manifest_for(&id) else {
+                continue;
+            };
+            if manifest.spec.model.mode == ModelMode::None {
+                continue;
+            }
+            let configured = self.agent_model_profile(&id);
+            items.push(json!({
+                "agent": id.as_str(),
+                "default_model": configured,
+                "manifest_profile": manifest.spec.model.profile,
+                "allowed_profiles": self.allowed_model_profiles(&id, &manifest),
+            }));
+        }
+        Value::Array(items)
+    }
+
+    pub fn list_json(&self) -> Value {
+        self.registry.to_json()
+    }
+
+    pub fn inspect_json(&self, id: &AgentId) -> Result<Value, String> {
+        self.registry
+            .get(id)
+            .map(AgentRecord::to_json)
+            .ok_or_else(|| format!("unknown agent {id}"))
+    }
+
+    /// Installed UI contract for the GUI. Only public manifest fields are
+    /// exposed: no capabilities, security scopes, paths or environment.
+    pub fn ui_json(&self, id: &AgentId) -> Result<Value, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        let digest = manifest.metadata.digest.to_string();
+        let asset_base = format!("/api/ui/app/{}", digest.trim_start_matches("sha256:"));
+        Ok(json!({
+            "id": id.as_str(),
+            "digest": digest,
+            "name": manifest.metadata.name,
+            "running": self.registry.get(id).is_some(),
+            "ui": manifest.spec.ui.as_ref().map(|ui| ui.to_json()),
+            "ui_protocol": manifest.spec.ui.as_ref().map(|ui| match ui {
+                harnessos_agent_ui::UiSpec::A2ui(_) => "a2ui/1.0",
+                harnessos_agent_ui::UiSpec::McpApp(_) => "mcp-app/1",
+            }),
+            "asset_base": asset_base,
+        }))
+    }
+
+    /// Validate a direct MCP Apps tool call against the manifest capabilities.
+    pub fn ui_tool_target(&self, id: &AgentId, tool: &str) -> Result<PathBuf, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        let allowed = manifest
+            .spec
+            .capabilities
+            .as_slice()
+            .iter()
+            .any(|cap| matches!(cap, harnessos_agent_core::cap::Capability::Tool { name } if name == tool));
+        if !allowed {
+            return Err(format!(
+                "tool '{tool}' is outside the manifest capabilities"
+            ));
+        }
+        Ok(agent_socket_path(id))
+    }
+
+    /// Validate an action name against the installed UI contract. A target is
+    /// either a tool call or a declarative `ui.sources` fetch; the caller drops
+    /// the manager lock before the blocking agent RPC.
+    pub fn ui_action_target(&self, id: &AgentId, action: &str) -> Result<UiActionTarget, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        let ui = manifest
+            .spec
+            .ui
+            .as_ref()
+            .ok_or_else(|| format!("agent {id} has no ui"))?;
+        let harnessos_agent_ui::UiSpec::A2ui(a2ui) = ui else {
+            return Err("mcp app widgets do not expose ui actions".to_string());
+        };
+        let target = a2ui
+            .actions
+            .get(action)
+            .ok_or_else(|| format!("unknown ui action '{action}'"))?;
+        if let Some(source_name) = &target.source {
+            let source = a2ui
+                .sources
+                .get(source_name)
+                .ok_or_else(|| format!("ui action '{action}' references unknown source"))?;
+            return Ok(UiActionTarget::Source {
+                socket: agent_socket_path(id),
+                action: action.to_string(),
+                name: source_name.clone(),
+                source: source.to_json(),
+                requires_approval: target.requires_approval,
+            });
+        }
+        let allowed = manifest
+            .spec
+            .capabilities
+            .as_slice()
+            .iter()
+            .any(|cap| matches!(cap, harnessos_agent_core::cap::Capability::Tool { name } if name == &target.tool));
+        if !allowed {
+            return Err(format!(
+                "ui action '{action}' references a tool outside the manifest capabilities"
+            ));
+        }
+        Ok(UiActionTarget::Tool {
+            socket: agent_socket_path(id),
+            action: action.to_string(),
+            tool: target.tool.clone(),
+            requires_approval: target.requires_approval,
+        })
+    }
+
+    pub fn start(&mut self) -> Result<(), String> {
+        if self.processes.contains_key(&self.default_agent) {
+            return Ok(());
+        }
+        let id = self.default_agent.clone();
+        if let Some(state) = self.restarts.get_mut(&id) {
+            state.next_restart = None;
+        }
+        // Starting re-enables supervision: a previous `stop` must not keep
+        // crash restarts disabled for the rest of the daemon lifetime.
+        self.intentional_stop = false;
+        let manifest = self
+            .manifest_for(&id)?
+            .ok_or_else(|| format!("default agent {id} is not installed"))?;
+        self.start_agent(&id, manifest)
+    }
+
+    /// Manifest for `id`: the catalog copy for installed agents, or the
+    /// built-in assistant manifest (compat: `a-assistant` has no catalog file
+    /// because it ships with the image).
+    fn manifest_for(&self, id: &AgentId) -> Result<Option<AgentManifest>, String> {
+        // Ephemeral child workers are not installed manifests; their running
+        // process owns the manifest. This is needed by agent.call, which
+        // resolves the child's default model before RPCing it.
+        if let Some(process) = self.processes.get(id) {
+            return Ok(Some(process.manifest.clone()));
+        }
+        if is_builtin_assistant(id) {
+            let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
+            let manifest = assistant_manifest(&worker).map_err(|err| err.to_string())?;
+            return Ok(Some(manifest));
+        }
+        // Built-in app-manager is shipped in the image and must stay
+        // resolvable even when its catalog copy is absent or the agent is
+        // stopped (its settings/default-model controls still operate on it).
+        if id.as_str() == "a-app-manager" {
+            let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
+            let manifest = app_manager_manifest(&worker).map_err(|err| err.to_string())?;
+            return Ok(Some(manifest));
+        }
+        self.load_installed(id)
+    }
+
+    pub fn install_oci(&mut self, package: &str) -> Result<AgentId, String> {
+        let key_path = oci_trust_path();
+        let key = harnessos_oci::read_public_key(&key_path)
+            .map_err(|err| format!("trust key {}: {err}", key_path.display()))?;
+        let manifest = harnessos_oci::verify(Path::new(package), &key)?;
+        let id = AgentId::parse(format!("a-{}", manifest.metadata.name))
+            .map_err(|err| err.to_string())?;
+        let rootfs = self.state_dir.join("oci").join("rootfs").join(id.as_str());
+        let staging = rootfs.with_extension("staging");
+        let _ = fs::remove_dir_all(&staging);
+        harnessos_oci::extract_rootfs(Path::new(package), &staging)?;
+        let _ = fs::remove_dir_all(&rootfs);
+        fs::rename(&staging, &rootfs)
+            .map_err(|err| format!("install rootfs {}: {err}", rootfs.display()))?;
+        let id = self.install_manifest(manifest)?;
+        let packages = self.state_dir.join("oci").join("packages");
+        let target = packages.join(id.as_str());
+        let _ = fs::remove_dir_all(&target);
+        let _ = copy_dir_all(Path::new(package), &target);
+        self.audit(
+            "agent",
+            "agent.install_oci",
+            json!({"id": id.as_str(), "package": package}),
+        );
+        Ok(id)
+    }
+
+    pub fn update_oci(&mut self, package: &str) -> Result<AgentId, String> {
+        let key_path = oci_trust_path();
+        let key = harnessos_oci::read_public_key(&key_path)
+            .map_err(|err| format!("trust key {}: {err}", key_path.display()))?;
+        let manifest = harnessos_oci::verify(Path::new(package), &key)?;
+        let id = AgentId::parse(format!("a-{}", manifest.metadata.name))
+            .map_err(|err| err.to_string())?;
+        self.save_history(&id)?;
+        self.install_oci(package)
+    }
+
+    pub fn rollback_oci(&mut self, id: &AgentId) -> Result<AgentId, String> {
+        let history = self.state_dir.join("oci").join("history").join(id.as_str());
+        let mut files: Vec<PathBuf> = fs::read_dir(&history)
+            .map_err(|err| format!("history {}: {err}", history.display()))?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+            .collect();
+        files.sort();
+        let path = files
+            .pop()
+            .ok_or_else(|| format!("no previous version for {id}"))?;
+        let value: Value = serde_json::from_slice(
+            &fs::read(&path).map_err(|err| format!("read {}: {err}", path.display()))?,
+        )
+        .map_err(|err| format!("parse {}: {err}", path.display()))?;
+        let manifest = AgentManifest::from_json(&value).map_err(|err| err.to_string())?;
+        let new_id = self.install_manifest(manifest)?;
+        let rootfs_backup = path.with_extension("rootfs");
+        if rootfs_backup.is_dir() {
+            let dst = self
+                .state_dir
+                .join("oci")
+                .join("rootfs")
+                .join(new_id.as_str());
+            let staging = dst.with_extension("staging");
+            let _ = fs::remove_dir_all(&staging);
+            if copy_tree_checked(&rootfs_backup, &staging).is_ok() {
+                let _ = fs::remove_dir_all(&dst);
+                let _ = fs::rename(&staging, &dst);
+            }
+            let _ = fs::remove_dir_all(&rootfs_backup);
+        }
+        let _ = fs::remove_file(path);
+        self.audit(
+            "agent",
+            "agent.rollback_oci",
+            json!({"id": new_id.as_str()}),
+        );
+        Ok(new_id)
+    }
+
+    fn save_history(&self, id: &AgentId) -> Result<(), String> {
+        let history = self.state_dir.join("oci").join("history").join(id.as_str());
+        fs::create_dir_all(&history)
+            .map_err(|err| format!("create {}: {err}", history.display()))?;
+        let value = self
+            .load_installed(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?
+            .to_json();
+        let stamp = harnessos_observability::now_unix_nano();
+        let path = history.join(format!("{stamp}.json"));
+        fs::write(
+            &path,
+            serde_json::to_vec_pretty(&value).map_err(|err| err.to_string())?,
+        )
+        .map_err(|err| format!("write {}: {err}", path.display()))?;
+        let rootfs = self.state_dir.join("oci").join("rootfs").join(id.as_str());
+        if rootfs.is_dir() {
+            let backup = history.join(format!("{stamp}.rootfs"));
+            if let Err(err) = copy_tree_checked(&rootfs, &backup) {
+                crate::say_err(format_args!("harnessd: history rootfs {id}: {err}\n"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn install_manifest(&mut self, manifest: AgentManifest) -> Result<AgentId, String> {
+        manifest.validate().map_err(|err| err.to_string())?;
+        let name = manifest.metadata.name.trim().to_ascii_lowercase();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err("manifest name must be a simple slug".to_string());
+        }
+        let id = AgentId::parse(format!("a-{name}")).map_err(|err| err.to_string())?;
+        if id.as_str() == DEFAULT_AGENT {
+            return Err("a-assistant is built-in and cannot be replaced".to_string());
+        }
+        fs::create_dir_all(&self.catalog_dir)
+            .map_err(|err| format!("create {}: {err}", self.catalog_dir.display()))?;
+        let path = self.catalog_dir.join(format!("{id}.json"));
+        let tmp = self.catalog_dir.join(format!(".{id}.json.tmp"));
+        let body = serde_json::to_vec_pretty(&manifest.to_json())
+            .map_err(|err| format!("serialize manifest: {err}"))?;
+        fs::write(&tmp, body).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))
+            .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
+        fs::rename(&tmp, &path).map_err(|err| format!("install {}: {err}", path.display()))?;
+        if let Some(harnessos_agent_ui::UiSpec::McpApp(app)) = &manifest.spec.ui {
+            install_mcp_assets(manifest.metadata.digest.as_ref(), app)?;
+        }
+        self.audit(
+            "agent",
+            "agent.install",
+            json!({"id": id.as_str(), "name": manifest.metadata.name, "digest": manifest.metadata.digest.to_string()}),
+        );
+        Ok(id)
+    }
+
+    pub fn catalog_json(&self) -> Value {
+        let mut items = Vec::new();
+        if let Ok(entries) = fs::read_dir(&self.catalog_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                    continue;
+                };
+                if let Ok(Some(manifest)) = self.load_installed_str(stem) {
+                    let running = AgentId::parse(stem)
+                        .map(|id| self.processes.contains_key(&id))
+                        .unwrap_or(false);
+                    items.push(json!({
+                        "id": stem,
+                        "name": manifest.metadata.name,
+                        "version": manifest.metadata.version,
+                        "vendor": manifest.metadata.vendor,
+                        "digest": manifest.metadata.digest.to_string(),
+                        "origin": manifest.metadata.origin.as_str(),
+                        "trust": manifest.spec.trust.as_str(),
+                        "exposure": manifest.spec.exposure.as_str(),
+                        "lifecycle": manifest.spec.lifecycle.as_str(),
+                        "goal": manifest.spec.goal,
+                        "running": running,
+                        "default": stem == self.default_agent.as_str(),
+                        "has_ui": manifest.spec.ui.is_some(),
+                        "ui_protocol": manifest.spec.ui.as_ref().map(|ui| match ui {
+                            harnessos_agent_ui::UiSpec::A2ui(_) => "a2ui/1.0",
+                            harnessos_agent_ui::UiSpec::McpApp(_) => "mcp-app/1",
+                        }),
+                        "window": manifest_window(&manifest),
+                        "icon": manifest.icon().cloned().unwrap_or(Value::Null),
+                    }));
+                }
+            }
+        }
+        // The built-in assistant has no catalog file (it ships in the image),
+        // but the GUI still needs its UI card. Expose it like an installed
+        // manifest without letting a local file shadow it.
+        if !items.iter().any(|item| item["id"] == "a-assistant") {
+            let builtin_id = AgentId::parse("a-assistant");
+            let builtin_manifest = builtin_id
+                .as_ref()
+                .ok()
+                .and_then(|id| self.manifest_for(id).ok().flatten());
+            if let (Ok(id), Some(manifest)) = (builtin_id, builtin_manifest) {
+                items.push(json!({
+                    "id": id.as_str(),
+                    "name": manifest.metadata.name,
+                    "version": manifest.metadata.version,
+                    "vendor": manifest.metadata.vendor,
+                    "digest": manifest.metadata.digest.to_string(),
+                    "origin": manifest.metadata.origin.as_str(),
+                    "trust": manifest.spec.trust.as_str(),
+                    "exposure": manifest.spec.exposure.as_str(),
+                    "lifecycle": manifest.spec.lifecycle.as_str(),
+                    "goal": manifest.spec.goal,
+                    "running": self.processes.contains_key(&id),
+                    "default": id == self.default_agent,
+                    "has_ui": manifest.spec.ui.is_some(),
+                    "ui_protocol": manifest.spec.ui.as_ref().map(|ui| match ui {
+                        harnessos_agent_ui::UiSpec::A2ui(_) => "a2ui/1.0",
+                        harnessos_agent_ui::UiSpec::McpApp(_) => "mcp-app/1",
+                    }),
+                    "window": manifest_window(&manifest),
+                    "icon": manifest.icon().cloned().unwrap_or(Value::Null),
+                }));
+            }
+        }
+        json!(items)
+    }
+
+    pub fn use_agent(&mut self, id: &AgentId) -> Result<(), String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?;
+        if manifest.spec.exposure != harnessos_agent_core::Exposure::User {
+            return Err("only exposure=user manifests can be the default agent".to_string());
+        }
+        if self.processes.contains_key(&self.default_agent) {
+            self.stop_agent(&self.default_agent.clone())?;
+        }
+        // A top-level spawn may already run the target under its stable id; it
+        // has to be restarted so `launch()` repoints the compat socket and the
+        // chat UI really talks to the new default agent.
+        if self.processes.contains_key(id) {
+            self.stop_agent(id)?;
+        }
+        self.default_agent = id.clone();
+        let active = self.state_dir.join("default-agent");
+        fs::write(&active, format!("{id}\n"))
+            .map_err(|err| format!("write {}: {err}", active.display()))?;
+        self.start()?;
+        self.audit("agent", "agent.use", json!({"id": id.as_str()}));
+        Ok(())
+    }
+
+    /// Public half of the local T3 key, for diagnostics and the UI.
+    pub fn local_public_key(&self) -> Option<&str> {
+        self.local_signer
+            .as_ref()
+            .map(|signer| signer.public_hex.as_str())
+    }
+
+    fn sign_local(&self, manifest: &mut AgentManifest) -> Result<(), String> {
+        let signer = self
+            .local_signer
+            .as_ref()
+            .ok_or_else(|| "local agent signer is unavailable".to_string())?;
+        manifest.metadata.origin = Origin::Local;
+        manifest.spec.trust = TrustTier::T3;
+        manifest
+            .sign_with_seed(&signer.seed)
+            .map_err(|err| format!("sign local manifest: {err}"))
+    }
+
+    fn ensure_local_quota(&self, name: &str) -> Result<(), String> {
+        let mut local = 0usize;
+        let mut total = 0usize;
+        if let Ok(entries) = fs::read_dir(&self.catalog_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                total += 1;
+                if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                    if let Ok(Some(manifest)) = self.load_installed_str(stem) {
+                        if manifest.metadata.origin == Origin::Local {
+                            local += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if total >= MAX_INSTALLED_AGENTS
+            && !self.catalog_dir.join(format!("a-{name}.json")).is_file()
+        {
+            return Err(format!(
+                "quota exceeded: at most {MAX_INSTALLED_AGENTS} installed agents"
+            ));
+        }
+        if local >= MAX_LOCAL_AGENTS && !self.catalog_dir.join(format!("a-{name}.json")).is_file() {
+            return Err(format!(
+                "quota exceeded: at most {MAX_LOCAL_AGENTS} locally created agents"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The installed `origin=package` manifest owns this name; a local draft
+    /// must not overwrite a release-signed agent.
+    fn ensure_local_name_free(&self, name: &str) -> Result<(), String> {
+        let id = format!("a-{name}");
+        if let Some(manifest) = self.load_installed_str(&id)? {
+            if manifest.metadata.origin == Origin::Package {
+                return Err(format!(
+                    "agent name '{name}' is owned by a signed package; choose another name"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn install_local(&mut self, mut manifest: AgentManifest) -> Result<AgentId, String> {
+        self.ensure_local_quota(&manifest.metadata.name)?;
+        self.ensure_local_name_free(&manifest.metadata.name)?;
+        self.sign_local(&mut manifest)?;
+        self.install_manifest(manifest)
+    }
+
+    /// Root/console path: compile a draft and install it as a local T3 agent.
+    pub fn create_local_draft(&mut self, draft: &Value, activate: bool) -> Result<Value, String> {
+        let compiled = crate::agent_forge::compile(
+            draft,
+            &crate::agent_forge::Principal::Root,
+            None,
+            &gateway_model_catalog(),
+        )?;
+        let exposure = compiled.manifest.spec.exposure;
+        let digest = compiled.manifest.metadata.digest.to_string();
+        let name = compiled.manifest.metadata.name.clone();
+        let id = self.install_local(compiled.manifest)?;
+        self.audit(
+            "agent",
+            "agent.create",
+            json!({"id": id.as_str(), "name": name, "digest": digest, "actor": "root"}),
+        );
+        if activate && exposure == Exposure::User {
+            self.use_agent(&id)?;
+        }
+        Ok(
+            json!({"id": id.as_str(), "digest": digest, "name": name, "exposure": exposure.as_str()}),
+        )
+    }
+
+    /// Root/console path with an explicit manifest body (advanced users).
+    pub fn create_local_manifest(
+        &mut self,
+        value: &Value,
+        activate: bool,
+    ) -> Result<Value, String> {
+        let mut manifest =
+            AgentManifest::from_json_unverified(value).map_err(|err| format!("manifest: {err}"))?;
+        manifest.metadata.origin = Origin::Local;
+        manifest.spec.trust = TrustTier::T3;
+        // An explicit local manifest is root-authored; keep its egress in sync
+        // with the gateway profile so a cloud profile cannot be pinned with
+        // egress=none (and a local profile cannot claim egress it does not need).
+        let catalog = gateway_model_catalog();
+        if let Some(profile) = manifest.spec.model.profile.as_deref() {
+            match catalog.get(profile) {
+                Some(true) => {
+                    manifest.spec.security.egress = "allowlist".to_string();
+                    manifest.spec.security.secret_scope = "llm".to_string();
+                }
+                Some(false) => {
+                    manifest.spec.security.egress = "none".to_string();
+                    manifest.spec.security.secret_scope = "none".to_string();
+                }
+                None => {}
+            }
+        }
+        manifest.clear_signature();
+        let digest = manifest
+            .compute_digest()
+            .map_err(|err| format!("digest: {err}"))?;
+        manifest.metadata.digest = digest.clone();
+        let exposure = manifest.spec.exposure;
+        let name = manifest.metadata.name.clone();
+        let id = self.install_local(manifest)?;
+        self.audit(
+            "agent",
+            "agent.create",
+            json!({"id": id.as_str(), "name": name, "digest": digest.to_string(), "actor": "root", "mode": "manifest"}),
+        );
+        if activate && exposure == Exposure::User {
+            self.use_agent(&id)?;
+        }
+        Ok(
+            json!({"id": id.as_str(), "digest": digest.to_string(), "name": name, "exposure": exposure.as_str()}),
+        )
+    }
+
+    /// Agent path: compile a draft against the caller's own capabilities.
+    pub fn define_from_agent(&mut self, caller: &AgentId, draft: &Value) -> Result<Value, String> {
+        let parent = self
+            .processes
+            .get(caller)
+            .map(|process| process.manifest.clone())
+            .or(self.manifest_for(caller)?)
+            .ok_or_else(|| format!("caller {caller} manifest is not available"))?;
+        let compiled = crate::agent_forge::compile(
+            draft,
+            &crate::agent_forge::Principal::Agent {
+                id: caller,
+                caps: &parent.spec.capabilities,
+            },
+            Some(&parent),
+            &gateway_model_catalog(),
+        )?;
+        let spawn_grant = compiled.spawn_grant;
+        let compiled_digest = compiled.manifest.metadata.digest.clone();
+        let name = compiled.manifest.metadata.name.clone();
+        let id = self.install_local(compiled.manifest)?;
+        // Use the digest of the manifest that was actually installed: signing
+        // recomputes it, and a spawn grant must match the catalog entry byte
+        // for byte.
+        let digest = self
+            .load_installed(&id)?
+            .map(|manifest| manifest.metadata.digest)
+            .unwrap_or(compiled_digest);
+        if spawn_grant {
+            self.add_spawn_grant(caller, &digest, &name, "");
+        }
+        self.audit(
+            "agent",
+            "agent.define",
+            json!({
+                "id": id.as_str(),
+                "caller": caller.as_str(),
+                "name": name,
+                "digest": digest.to_string(),
+                "spawn_grant": spawn_grant
+            }),
+        );
+        crate::say_err(format_args!(
+            "forge: defined {id} for {caller} (digest {digest}, spawnable {spawn_grant})\n"
+        ));
+        Ok(json!({
+            "id": id.as_str(),
+            "name": name,
+            "digest": digest.to_string(),
+            "spawnable": spawn_grant,
+        }))
+    }
+
+    /// Re-sign a locally created agent with a new exposure. Package agents
+    /// keep the exposure their author signed.
+    pub fn promote_local(&mut self, id: &AgentId, exposure_text: &str) -> Result<Value, String> {
+        let exposure = Exposure::parse(exposure_text).map_err(|err| err.to_string())?;
+        let mut manifest = self
+            .load_installed(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?;
+        if manifest.metadata.origin != Origin::Local {
+            return Err("only locally created agents can be promoted".to_string());
+        }
+        if id == &self.default_agent && exposure != Exposure::User {
+            return Err("the default agent must keep exposure=user".to_string());
+        }
+        manifest.spec.exposure = exposure;
+        manifest.clear_signature();
+        self.sign_local(&mut manifest)?;
+        let digest = manifest.metadata.digest.to_string();
+        self.install_manifest(manifest)?;
+        self.audit(
+            "agent",
+            "agent.promote",
+            json!({"id": id.as_str(), "exposure": exposure.as_str(), "digest": digest}),
+        );
+        Ok(json!({"id": id.as_str(), "digest": digest, "exposure": exposure.as_str()}))
+    }
+
+    /// Full manifest view for the operator settings dialog. Built-in and
+    /// package agents are returned for reading but marked not editable.
+    pub fn settings_json(&self, id: &AgentId) -> Result<Value, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        let editable = manifest.metadata.origin == Origin::Local;
+        let dynamic = manifest.metadata.origin == Origin::Package
+            && dynamic_tool_role(manifest.metadata.name.as_str()).is_some();
+        let tools_editable = editable || dynamic;
+        let default_model = self.agent_model_profile(id);
+        let mut display = manifest.clone();
+        if dynamic {
+            let signed: Vec<String> = manifest
+                .spec
+                .capabilities
+                .as_slice()
+                .iter()
+                .filter_map(|cap| match cap {
+                    Capability::Tool { name } => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            let role = dynamic_tool_role(manifest.metadata.name.as_str()).expect("checked");
+            let selected = read_regular_override(id);
+            let effective = dynamic_tools_for(role, &signed, selected.as_deref());
+            let mut caps: Vec<Capability> = manifest
+                .spec
+                .capabilities
+                .as_slice()
+                .iter()
+                .filter(|cap| !matches!(cap, Capability::Tool { .. }))
+                .cloned()
+                .collect();
+            for name in effective {
+                let _ = &caps;
+                caps.push(Capability::Tool { name });
+            }
+            display.spec.capabilities = CapabilitySet::new(caps);
+        }
+        Ok(json!({
+            "id": id.as_str(),
+            "editable": editable,
+            "tools_editable": tools_editable,
+            "running": self.processes.contains_key(id),
+            "default_model": default_model,
+            "available_models": self.allowed_model_profiles(id, &manifest),
+            "manifest": display.to_json(),
+        }))
+    }
+
+    /// Package assistants/app-manager keep a signed identity and critical
+    /// tool core, but ordinary tools can be toggled by the operator through a
+    /// root-owned override. Critical tools are never accepted here.
+    fn update_package_tools(
+        &mut self,
+        id: &AgentId,
+        settings: &Value,
+        manifest: &AgentManifest,
+    ) -> Result<Value, String> {
+        let requested = settings
+            .get("tools")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "settings.tools is required".to_string())?;
+        let mut regular = Vec::new();
+        for item in requested {
+            let name = item
+                .as_str()
+                .ok_or_else(|| "tool names must be strings".to_string())?
+                .trim()
+                .to_string();
+            if name.is_empty() || harnessos_toolhub::is_critical(&name) {
+                continue;
+            }
+            let known = name == "mcp.*"
+                || harnessos_toolhub::names()
+                    .iter()
+                    .any(|known| *known == name);
+            if !known {
+                return Err(format!("unknown regular tool '{name}'"));
+            }
+            if !regular.iter().any(|existing| existing == &name) {
+                regular.push(name);
+            }
+        }
+        let path = tools_override_path(id);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+        }
+        let body = serde_json::to_vec(&json!({"tools": regular}))
+            .map_err(|err| format!("encode tools override: {err}"))?;
+        fs::write(&path, body).map_err(|err| format!("write {}: {err}", path.display()))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .map_err(|err| format!("chmod {}: {err}", path.display()))?;
+        let restarted = self.processes.contains_key(id);
+        if restarted {
+            self.stop_agent(id)?;
+            self.start_agent(id, manifest.clone())?;
+        }
+        self.audit(
+            "agent",
+            "agent.update",
+            json!({
+                "id": id.as_str(),
+                "name": manifest.metadata.name,
+                "digest": manifest.metadata.digest.to_string(),
+                "restarted": restarted,
+                "actor": "root",
+                "tools_override": regular,
+            }),
+        );
+        Ok(json!({
+            "id": id.as_str(),
+            "restarted": restarted,
+            "regular_tools": regular,
+        }))
+    }
+
+    /// Update a local T3 agent from the operator UI. The manifest is rebuilt
+    /// with the existing identity, re-signed locally, installed and (when it
+    /// was running) restarted. Package/built-in manifests are immutable.
+    pub fn update_local_agent(&mut self, id: &AgentId, settings: &Value) -> Result<Value, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?;
+        if manifest.metadata.origin != Origin::Local {
+            if dynamic_tool_role(id.as_str()).is_none()
+                && dynamic_tool_role(manifest.metadata.name.as_str()).is_none()
+            {
+                return Err("only local T3 agents can be edited from the UI".to_string());
+            }
+            return self.update_package_tools(id, settings, &manifest);
+        }
+        let model_setting_changed = settings.get("model").is_some();
+        let mut updated = crate::agent_forge::apply_local_settings(
+            &manifest,
+            settings,
+            &gateway_model_catalog(),
+        )?;
+        if id == &self.default_agent && updated.spec.exposure != Exposure::User {
+            return Err("the default agent must keep exposure=user".to_string());
+        }
+        let parent = self
+            .registry
+            .get(id)
+            .and_then(|record| record.acb.parent.clone());
+        if let Some(parent) = &parent {
+            let parent_record = self
+                .registry
+                .get(parent)
+                .ok_or_else(|| format!("parent {parent} is not registered"))?;
+            if !updated
+                .spec
+                .capabilities
+                .is_subset_of(&parent_record.acb.caps)
+            {
+                return Err("updated capabilities exceed the parent agent capabilities".to_string());
+            }
+        }
+        self.sign_local(&mut updated)?;
+        let digest = updated.metadata.digest.to_string();
+        if model_setting_changed {
+            if let Some(profile) = updated.spec.model.profile.as_deref() {
+                harnessos_llm_config::write_agent_default_profile(
+                    &self.state_dir,
+                    id.as_str(),
+                    profile,
+                )?;
+            }
+        }
+        let was_running = self.processes.contains_key(id);
+        let name = updated.metadata.name.clone();
+        self.install_manifest(updated.clone())?;
+        if was_running {
+            if id == &self.default_agent {
+                self.restart()?;
+            } else {
+                let old = self.registry.get(id).cloned();
+                let record = old.ok_or_else(|| format!("agent {id} is not registered"))?;
+                let parent = record.acb.parent.clone();
+                self.stop_agent(id)?;
+                let next_generation = record.acb.generation.get().saturating_add(1);
+                let trace = harnessos_agent_core::TraceId::parse(format!(
+                    "t-{}-{next_generation}",
+                    id.as_str()
+                ))
+                .map_err(|err| err.to_string())?;
+                let mut acb = updated
+                    .to_acb(id.clone(), record.acb.context.clone(), trace)
+                    .map_err(|err| err.to_string())?;
+                acb.parent = parent.clone();
+                acb.generation = harnessos_agent_core::Generation::new(next_generation);
+                acb.restart = updated.spec.restart;
+                if let Some(parent) = &parent {
+                    self.add_spawn_grant(parent, &updated.metadata.digest, &name, "update");
+                }
+                self.registry.upsert(AgentRecord::new(acb.clone()))?;
+                let allowed_tools = allowed_tools_for(&updated);
+                let socket = agent_socket_path(id);
+                let state_dir = agent_state_dir_path(id);
+                let binary = self
+                    .binary
+                    .clone()
+                    .ok_or_else(|| "agentd binary missing".to_string())?;
+                let role_label = if parent.is_some() { "worker" } else { "user" };
+                self.launch(
+                    &binary,
+                    acb,
+                    updated.clone(),
+                    role_label,
+                    allowed_tools,
+                    &socket,
+                    &state_dir,
+                    false,
+                )?;
+            }
+        }
+        self.audit(
+            "agent",
+            "agent.update",
+            json!({
+                "id": id.as_str(),
+                "name": name,
+                "digest": digest,
+                "restarted": was_running,
+                "actor": "root",
+            }),
+        );
+        Ok(json!({
+            "id": id.as_str(),
+            "name": name,
+            "digest": digest,
+            "restarted": was_running,
+        }))
+    }
+
+    /// Root-launched agent: no parent, no capability borrow, stable id.
+    pub fn spawn_top_level(&mut self, name: &str) -> Result<AgentId, String> {
+        let manifest = self.resolve_installed(name)?;
+        let id = AgentId::parse(format!("a-{}", manifest.metadata.name))
+            .map_err(|err| err.to_string())?;
+        if self.processes.contains_key(&id) {
+            return Err(format!("agent {id} is already running; use agent.call"));
+        }
+        let generation = self
+            .registry
+            .get(&id)
+            .map(|record| record.acb.generation.get().saturating_add(1))
+            .unwrap_or(1);
+        let context = harnessos_agent_core::ContextId::parse(format!("ctx-{id}"))
+            .map_err(|err| err.to_string())?;
+        let trace = harnessos_agent_core::TraceId::parse(format!("t-{id}-{generation}"))
+            .map_err(|err| err.to_string())?;
+        let mut acb = manifest
+            .to_acb(id.clone(), context, trace)
+            .map_err(|err| err.to_string())?;
+        acb.parent = None;
+        acb.generation = harnessos_agent_core::Generation::new(generation);
+        acb.restart = manifest.spec.restart;
+        self.registry.upsert(AgentRecord::new(acb))?;
+        let allowed_tools = allowed_tools_for(&manifest);
+        let socket = agent_socket_path(&id);
+        let state_dir = agent_state_dir_path(&id);
+        let binary = self
+            .binary
+            .clone()
+            .ok_or_else(|| "agentd binary missing".to_string())?;
+        let acb = self
+            .registry
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| "agent record missing after upsert".to_string())?
+            .acb;
+        self.launch(
+            &binary,
+            acb,
+            manifest,
+            "user",
+            allowed_tools,
+            &socket,
+            &state_dir,
+            false,
+        )?;
+        self.audit(
+            "agent",
+            "agent.spawn",
+            json!({"id": id.as_str(), "parent": Value::Null, "actor": "root"}),
+        );
+        Ok(id)
+    }
+
+    /// Install the built-in T2 app-manager manifest once (idempotent). The
+    /// manifest is signed offline with the release key and verified on load.
+    pub fn ensure_system_manifests(&mut self) -> Result<(), String> {
+        let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
+        let manager = app_manager_manifest(&worker).map_err(|err| err.to_string())?;
+        let id = AgentId::parse("a-app-manager").map_err(|err| err.to_string())?;
+        match self.load_installed(&id)? {
+            Some(existing) if existing.metadata.digest == manager.metadata.digest => Ok(()),
+            _ => {
+                self.install_manifest(manager)?;
+                crate::say_err(format_args!(
+                    "harnessd: installed built-in app-manager (T2)\n"
+                ));
+                Ok(())
+            }
+        }
+    }
+
+    /// Dry-run a draft for the app-manager: compile and validate without
+    /// signing or installing. Returns the same summary as app.verify.
+    pub fn verify_draft(&self, caller: &AgentId, draft: &Value) -> Result<Value, String> {
+        let parent = self
+            .processes
+            .get(caller)
+            .map(|process| process.manifest.clone())
+            .or(self.manifest_for(caller)?)
+            .ok_or_else(|| format!("caller {caller} manifest is not available"))?;
+        let compiled = crate::agent_forge::compile(
+            draft,
+            &crate::agent_forge::Principal::Agent {
+                id: caller,
+                caps: &parent.spec.capabilities,
+            },
+            Some(&parent),
+            &gateway_model_catalog(),
+        )?;
+        Ok(manifest_summary(&compiled.manifest))
+    }
+
+    pub fn verify_draft_root(&self, draft: &Value) -> Result<Value, String> {
+        let compiled = crate::agent_forge::compile(
+            draft,
+            &crate::agent_forge::Principal::Root,
+            None,
+            &gateway_model_catalog(),
+        )?;
+        Ok(manifest_summary(&compiled.manifest))
+    }
+
+    pub fn verify_installed(&self, id: &AgentId) -> Result<Value, String> {
+        let manifest = self
+            .load_installed(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?;
+        Ok(manifest_summary(&manifest))
+    }
+
+    fn verify_oci_path(&self, path: &Path) -> Result<Value, String> {
+        let key_path = oci_trust_path();
+        let key = harnessos_oci::read_public_key(&key_path)
+            .map_err(|err| format!("trust key {}: {err}", key_path.display()))?;
+        let manifest =
+            harnessos_oci::verify(path, &key).map_err(|err| format!("package verify: {err}"))?;
+        Ok(manifest_summary(&manifest))
+    }
+
+    pub fn verify_oci_package(&self, path: &str) -> Result<Value, String> {
+        let path = ensure_agent_work_path(path)?;
+        self.verify_oci_path(&path)
+    }
+
+    pub fn verify_package_name(&self, name: &str) -> Result<Value, String> {
+        let path = package_path_for_name(name)?;
+        let mut value = self.verify_oci_path(&path)?;
+        value["format"] = json!("oci");
+        value["file"] = json!(path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string()));
+        Ok(value)
+    }
+
+    fn verify_local_bundle(&self, dir: &Path) -> Result<AgentManifest, String> {
+        let bundle_path = dir.join("bundle.json");
+        let sig_path = dir.join("bundle.sig");
+        let bytes = fs::read(&bundle_path)
+            .map_err(|err| format!("read {}: {err}", bundle_path.display()))?;
+        let signature = fs::read_to_string(&sig_path)
+            .map_err(|err| format!("read {}: {err}", sig_path.display()))?;
+        let public = self
+            .local_public_key()
+            .ok_or_else(|| "local agent signer is unavailable".to_string())?;
+        verify_bundle_signature(public, &bytes, &signature)?;
+        let bundle: Value =
+            serde_json::from_slice(&bytes).map_err(|err| format!("parse bundle: {err}"))?;
+        if bundle.get("format").and_then(Value::as_str) != Some("harness-app-bundle/1") {
+            return Err("unsupported app bundle format".to_string());
+        }
+        let manifest_path = dir.join("manifest.json");
+        let manifest_value: Value = serde_json::from_slice(
+            &fs::read(&manifest_path).map_err(|err| format!("read manifest: {err}"))?,
+        )
+        .map_err(|err| format!("parse manifest: {err}"))?;
+        let manifest = AgentManifest::from_json(&manifest_value).map_err(|err| err.to_string())?;
+        if manifest.metadata.origin != Origin::Local || manifest.spec.trust != TrustTier::T3 {
+            return Err("local bundle must contain a local T3 manifest".to_string());
+        }
+        if bundle.get("manifest_digest").and_then(Value::as_str)
+            != Some(manifest.metadata.digest.as_str())
+        {
+            return Err("bundle manifest digest mismatch".to_string());
+        }
+        let files = bundle
+            .get("files")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "bundle has no file map".to_string())?;
+        for (rel, digest) in files {
+            if rel.starts_with('/') || rel.split('/').any(|part| part == ".." || part == ".") {
+                return Err(format!("unsafe path in bundle: {rel}"));
+            }
+            let path = dir.join(rel);
+            let actual = file_sha256(&path)?;
+            if digest.as_str() != Some(actual.as_str()) {
+                return Err(format!("bundle file digest mismatch: {rel}"));
+            }
+        }
+        Ok(manifest)
+    }
+
+    pub fn verify_package(&self, path: &str) -> Result<Value, String> {
+        let path = ensure_agent_work_path(path)?;
+        if path.join("bundle.json").is_file() {
+            let manifest = self.verify_local_bundle(&path)?;
+            let mut value = manifest_summary(&manifest);
+            value["format"] = json!("local-bundle");
+            return Ok(value);
+        }
+        if path.join("index.json").is_file() {
+            let mut value = self.verify_oci_package(path.to_string_lossy().as_ref())?;
+            value["format"] = json!("oci");
+            return Ok(value);
+        }
+        Err("path is neither a local app bundle nor an OCI package".to_string())
+    }
+
+    pub fn package_catalog(&self) -> Result<Value, String> {
+        let installed = self.catalog_json();
+        let mut installed_rows = Vec::new();
+        if let Some(array) = installed.as_array() {
+            installed_rows = array.clone();
+        }
+        let key_path = oci_trust_path();
+        let key = harnessos_oci::read_public_key(&key_path).ok();
+        let mut packages = Vec::new();
+        let dir = packages_dir();
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let file = entry.file_name().to_string_lossy().into_owned();
+                if !valid_package_file_name(&file) {
+                    continue;
+                }
+                let path = entry.path();
+                let path_is_dir = entry.file_type().map(|ty| ty.is_dir()).unwrap_or(false);
+                if !path_is_dir {
+                    continue;
+                }
+                let meta = match entry.metadata() {
+                    Ok(meta) if meta.is_dir() => meta,
+                    _ => continue,
+                };
+                let bytes = directory_size(&path);
+                let updated_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|delta| delta.as_millis() as u64)
+                    .unwrap_or(0);
+                let base = file.trim_end_matches(".oci").to_string();
+                let mut entry = json!({
+                    "file": file,
+                    "name": base,
+                    "agent": base,
+                    "bytes": bytes,
+                    "updated_ms": updated_ms,
+                });
+                match key.as_ref().map(|key| harnessos_oci::verify(&path, key)) {
+                    Some(Ok(manifest)) => {
+                        let mut value = package_entry(&manifest);
+                        value["file"] = json!(file);
+                        value["bytes"] = json!(bytes);
+                        value["updated_ms"] = json!(updated_ms);
+                        let installed_row = installed_rows.iter().find(|row| {
+                            row.get("name").and_then(Value::as_str)
+                                == Some(manifest.metadata.name.as_str())
+                        });
+                        value["installed"] = json!(installed_row.is_some());
+                        if let Some(row) = installed_row {
+                            let installed_version =
+                                row.get("version").and_then(Value::as_str).unwrap_or("");
+                            let installed_digest =
+                                row.get("digest").and_then(Value::as_str).unwrap_or("");
+                            value["installed_version"] = json!(installed_version);
+                            value["installed_digest"] = json!(installed_digest);
+                            let cmp = version_cmp(&manifest.metadata.version, installed_version);
+                            value["update_available"] = json!(
+                                cmp == std::cmp::Ordering::Greater
+                                    || (cmp == std::cmp::Ordering::Equal
+                                        && installed_digest != manifest.metadata.digest.as_str())
+                            );
+                        } else {
+                            value["installed_version"] = Value::Null;
+                            value["installed_digest"] = Value::Null;
+                            value["update_available"] = json!(false);
+                        }
+                        entry = value;
+                    }
+                    Some(Err(err)) => {
+                        entry["valid"] = json!(false);
+                        entry["error"] = json!(err);
+                    }
+                    None => {
+                        entry["valid"] = json!(false);
+                        entry["error"] = json!("package trust key is unavailable");
+                    }
+                }
+                packages.push(entry);
+            }
+        }
+        packages.sort_by(|left, right| {
+            left.get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .cmp(right.get("name").and_then(Value::as_str).unwrap_or(""))
+        });
+        let updates: Vec<Value> = packages
+            .iter()
+            .filter(|entry| entry.get("update_available").and_then(Value::as_bool) == Some(true))
+            .cloned()
+            .collect();
+        let trust_key = [
+            PathBuf::from("/etc/harness/trust/oci.pub"),
+            PathBuf::from("/etc/harness/trust/agent.pub"),
+        ]
+        .into_iter()
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().to_string());
+        Ok(json!({
+            "installed": installed_rows,
+            "packages": packages,
+            "updates": updates,
+            "package_dir": dir.to_string_lossy(),
+            "trust_key": trust_key,
+        }))
+    }
+
+    pub fn search_packages(&self, query: &str) -> Result<Value, String> {
+        let catalog = self.package_catalog()?;
+        let needle = query.trim().to_ascii_lowercase();
+        let mut filtered = Vec::new();
+        if let Some(packages) = catalog.get("packages").and_then(Value::as_array) {
+            for package in packages {
+                let haystack = format!(
+                    "{} {} {} {}",
+                    package.get("name").and_then(Value::as_str).unwrap_or(""),
+                    package.get("version").and_then(Value::as_str).unwrap_or(""),
+                    package.get("vendor").and_then(Value::as_str).unwrap_or(""),
+                    package
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                )
+                .to_ascii_lowercase();
+                if needle.is_empty() || haystack.contains(&needle) {
+                    filtered.push(package.clone());
+                }
+            }
+        }
+        Ok(json!({"query": query, "packages": filtered}))
+    }
+
+    pub fn check_updates(&self) -> Result<Value, String> {
+        let catalog = self.package_catalog()?;
+        Ok(json!({"updates": catalog.get("updates").cloned().unwrap_or_else(|| json!([]))}))
+    }
+
+    pub fn show_package(&self, query: &str) -> Result<Value, String> {
+        let catalog = self.package_catalog()?;
+        let id = query.strip_prefix("a-").unwrap_or(query);
+        let mut installed = Value::Null;
+        if let Some(rows) = catalog.get("installed").and_then(Value::as_array) {
+            if let Some(row) = rows.iter().find(|row| {
+                row.get("name").and_then(Value::as_str) == Some(id)
+                    || row.get("id").and_then(Value::as_str) == Some(query)
+            }) {
+                installed = row.clone();
+            }
+        }
+        let mut package = Value::Null;
+        if let Some(rows) = catalog.get("packages").and_then(Value::as_array) {
+            if let Some(row) = rows.iter().find(|row| {
+                row.get("name").and_then(Value::as_str) == Some(id)
+                    || row.get("file").and_then(Value::as_str) == Some(query)
+            }) {
+                package = row.clone();
+            }
+        }
+        if installed.is_null() && package.is_null() {
+            return Err(format!("package or app '{query}' was not found"));
+        }
+        Ok(json!({"query": query, "installed": installed, "package": package}))
+    }
+
+    fn write_app_bundle(
+        &mut self,
+        manifest: &AgentManifest,
+        out: &Path,
+        rootfs: Option<&Path>,
+    ) -> Result<Value, String> {
+        let signer = self
+            .local_signer
+            .as_ref()
+            .ok_or_else(|| "local agent signer is unavailable".to_string())?;
+        if out.exists() {
+            fs::remove_dir_all(out).map_err(|err| format!("remove {}: {err}", out.display()))?;
+        }
+        fs::create_dir_all(out.join("rootfs"))
+            .map_err(|err| format!("create {}: {err}", out.display()))?;
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest.to_json())
+            .map_err(|err| format!("serialize manifest: {err}"))?;
+        fs::write(out.join("manifest.json"), &manifest_bytes)
+            .map_err(|err| format!("write manifest: {err}"))?;
+        if let Some(src) = rootfs {
+            copy_tree_checked(src, &out.join("rootfs"))?;
+        } else {
+            let installed = self
+                .state_dir
+                .join("apps")
+                .join("rootfs")
+                .join(format!("a-{}", manifest.metadata.name));
+            let oci_installed = self
+                .state_dir
+                .join("oci")
+                .join("rootfs")
+                .join(format!("a-{}", manifest.metadata.name));
+            if installed.is_dir() {
+                copy_tree_checked(&installed, &out.join("rootfs"))?;
+            } else if oci_installed.is_dir() {
+                copy_tree_checked(&oci_installed, &out.join("rootfs"))?;
+            }
+        }
+        let mut files = BTreeMap::new();
+        files.insert(
+            "manifest.json".to_string(),
+            file_sha256(&out.join("manifest.json"))?,
+        );
+        collect_bundle_files(out, &out.join("rootfs"), &mut files)?;
+        let bundle = json!({
+            "format": "harness-app-bundle/1",
+            "id": format!("a-{}", manifest.metadata.name),
+            "name": manifest.metadata.name,
+            "version": manifest.metadata.version,
+            "manifest_digest": manifest.metadata.digest.to_string(),
+            "created_ms": now_unix_ms(),
+            "files": files,
+        });
+        let bytes = serde_json::to_vec_pretty(&bundle).map_err(|err| err.to_string())?;
+        fs::write(out.join("bundle.json"), &bytes)
+            .map_err(|err| format!("write bundle.json: {err}"))?;
+        fs::write(out.join("bundle.sig"), format!("{}\n", signer.sign(&bytes)))
+            .map_err(|err| format!("write bundle.sig: {err}"))?;
+        Ok(json!({
+            "format": "local",
+            "out": out.to_string_lossy(),
+            "manifest_digest": manifest.metadata.digest.to_string(),
+            "files": bundle["files"],
+        }))
+    }
+
+    fn write_portable_staging(
+        &self,
+        manifest: &AgentManifest,
+        out: &Path,
+    ) -> Result<Value, String> {
+        if out.exists() {
+            fs::remove_dir_all(out).map_err(|err| format!("remove {}: {err}", out.display()))?;
+        }
+        fs::create_dir_all(out.join("rootfs"))
+            .map_err(|err| format!("create {}: {err}", out.display()))?;
+        let mut unsigned = manifest.to_json();
+        if let Some(object) = unsigned.as_object_mut() {
+            object.remove("signature");
+        }
+        let unsigned_bytes = serde_json::to_vec_pretty(&unsigned)
+            .map_err(|err| format!("serialize manifest: {err}"))?;
+        fs::write(out.join("manifest.json"), &unsigned_bytes)
+            .map_err(|err| format!("write manifest: {err}"))?;
+        if manifest.signature.is_some() {
+            fs::write(
+                out.join("manifest.signed.json"),
+                serde_json::to_vec_pretty(&manifest.to_json()).map_err(|err| err.to_string())?,
+            )
+            .map_err(|err| format!("write signed manifest: {err}"))?;
+        }
+        let installed = self
+            .state_dir
+            .join("apps")
+            .join("rootfs")
+            .join(format!("a-{}", manifest.metadata.name));
+        let oci_installed = self
+            .state_dir
+            .join("oci")
+            .join("rootfs")
+            .join(format!("a-{}", manifest.metadata.name));
+        if installed.is_dir() {
+            copy_tree_checked(&installed, &out.join("rootfs"))?;
+        } else if oci_installed.is_dir() {
+            copy_tree_checked(&oci_installed, &out.join("rootfs"))?;
+        }
+        let readme = "Portable app staging.\n\n1. Sign manifest.json with the offline release seed:\n   harnessctl manifest sign manifest.json --seed <hex>\n2. Build the package (same seed):\n   harnessctl agent package manifest.json rootfs <out-oci> --seed <hex>\n3. Install:\n   harnessctl agent install oci:<out-oci>\n\nFor a local (same-OS) bundle use app.pack format=local.\n";
+        fs::write(out.join("README.txt"), readme).map_err(|err| format!("write README: {err}"))?;
+        Ok(json!({
+            "format": "portable",
+            "out": out.to_string_lossy(),
+            "manifest_digest": manifest.metadata.digest.to_string(),
+            "note": "unsigned staging; sign offline with the release seed",
+        }))
+    }
+
+    pub fn pack_app(
+        &mut self,
+        id: &AgentId,
+        format: &str,
+        out: Option<&str>,
+        rootfs: Option<&str>,
+    ) -> Result<Value, String> {
+        let manifest = self
+            .load_installed(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?;
+        let rootfs_path = match rootfs {
+            Some(value) => Some(ensure_agent_work_path(value)?),
+            None => None,
+        };
+        let out_was_default = out.is_none();
+        let default_out = format!(
+            "/work/apps/{}-{}",
+            manifest.metadata.name, manifest.metadata.version
+        );
+        let out = match out {
+            Some(value) => value.to_string(),
+            None => default_out,
+        };
+        match format {
+            "local" => {
+                if manifest.metadata.origin != Origin::Local || manifest.spec.trust != TrustTier::T3
+                {
+                    return Err(
+                        "local pack requires a local T3 app; use format=portable for T2 packages"
+                            .to_string(),
+                    );
+                }
+                let out = ensure_apps_out_path(&out)?;
+                self.write_app_bundle(&manifest, &out, rootfs_path.as_deref())
+            }
+            "portable" => {
+                let portable_out = match out_was_default {
+                    true => format!("{out}-portable"),
+                    false => out,
+                };
+                let out = ensure_apps_out_path(&portable_out)?;
+                self.write_portable_staging(&manifest, &out)
+            }
+            other => Err(format!(
+                "unsupported pack format '{other}' (local|portable)"
+            )),
+        }
+    }
+
+    fn save_local_history(&self, manifest: &AgentManifest) -> Result<(), String> {
+        let id = format!("a-{}", manifest.metadata.name);
+        let base = self.state_dir.join("apps").join("history").join(&id);
+        let stamp = harnessos_observability::now_unix_nano();
+        let dir = base.join(stamp.to_string());
+        fs::create_dir_all(&dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest.to_json()).map_err(|err| err.to_string())?,
+        )
+        .map_err(|err| format!("write history manifest: {err}"))?;
+        let rootfs = self.state_dir.join("apps").join("rootfs").join(id.as_str());
+        if rootfs.is_dir() {
+            copy_tree_checked(&rootfs, &dir.join("rootfs"))?;
+        }
+        Ok(())
+    }
+
+    fn install_local_manifest(
+        &mut self,
+        manifest: AgentManifest,
+        rootfs_src: Option<&Path>,
+        history: bool,
+    ) -> Result<AgentId, String> {
+        let id = AgentId::parse(format!("a-{}", manifest.metadata.name))
+            .map_err(|err| err.to_string())?;
+        if history {
+            if let Some(existing) = self.load_installed(&id)? {
+                self.save_local_history(&existing)?;
+            }
+        }
+        if manifest.metadata.origin != Origin::Local || manifest.spec.trust != TrustTier::T3 {
+            return Err("local install requires a local T3 manifest".to_string());
+        }
+        if id != self.default_agent && !self.catalog_dir.join(format!("{id}.json")).is_file() {
+            self.ensure_local_quota(&manifest.metadata.name)?;
+        }
+        self.install_manifest(manifest)?;
+        if let Some(src) = rootfs_src {
+            let dst = self.state_dir.join("apps").join("rootfs").join(id.as_str());
+            let staging = dst.with_extension("staging");
+            let _ = fs::remove_dir_all(&staging);
+            fs::create_dir_all(&staging)
+                .map_err(|err| format!("create {}: {err}", staging.display()))?;
+            copy_tree_checked(src, &staging)?;
+            let _ = fs::remove_dir_all(&dst);
+            fs::rename(&staging, &dst)
+                .map_err(|err| format!("install rootfs {}: {err}", dst.display()))?;
+        }
+        Ok(id)
+    }
+
+    pub fn install_app(&mut self, path: &str, update: bool) -> Result<Value, String> {
+        let path = ensure_agent_work_path(path)?;
+        self.install_app_path(&path, update)
+    }
+
+    pub fn install_package(&mut self, name: &str, update: bool) -> Result<Value, String> {
+        let path = package_path_for_name(name)?;
+        self.install_app_path(&path, update)
+    }
+
+    pub fn install_request(
+        &mut self,
+        name: Option<&str>,
+        path: Option<&str>,
+        update: bool,
+    ) -> Result<Value, String> {
+        match (name, path) {
+            (Some(name), None) => self.install_package(name, update),
+            (None, Some(path)) => self.install_app(path, update),
+            (Some(name), Some(_)) => {
+                Err(format!("pass either name or path, not both (name={name})"))
+            }
+            (None, None) => Err("app install requires name or path".to_string()),
+        }
+    }
+
+    fn install_app_path(&mut self, path: &Path, update: bool) -> Result<Value, String> {
+        if path.join("bundle.json").is_file() {
+            let manifest = self.verify_local_bundle(path)?;
+            let id = AgentId::parse(format!("a-{}", manifest.metadata.name))
+                .map_err(|err| err.to_string())?;
+            let exists = self.load_installed(&id)?.is_some();
+            if exists && !update {
+                return Err(format!("app {id} is already installed; use app.update"));
+            }
+            if !exists && update {
+                return Err(format!("app {id} is not installed; use app.install"));
+            }
+            let rootfs = path.join("rootfs");
+            let digest = manifest.metadata.digest.to_string();
+            let installed = self.install_local_manifest(manifest, Some(&rootfs), update)?;
+            self.audit(
+                "app",
+                if update { "app.update" } else { "app.install" },
+                json!({"id": installed.as_str(), "digest": digest, "format": "local"}),
+            );
+            let mut value = self.verify_installed(&installed)?;
+            value["installed"] = json!(true);
+            return Ok(value);
+        }
+        if path.join("index.json").is_file() {
+            let key_path = oci_trust_path();
+            let key = harnessos_oci::read_public_key(&key_path)
+                .map_err(|err| format!("trust key {}: {err}", key_path.display()))?;
+            let manifest = harnessos_oci::verify(path, &key)
+                .map_err(|err| format!("package verify: {err}"))?;
+            let id = AgentId::parse(format!("a-{}", manifest.metadata.name))
+                .map_err(|err| err.to_string())?;
+            let exists = self.load_installed(&id)?.is_some();
+            if exists && !update {
+                return Err(format!("app {id} is already installed; use app.update"));
+            }
+            if !exists && update {
+                return Err(format!("app {id} is not installed; use app.install"));
+            }
+            let path_text = path.to_string_lossy().to_string();
+            let installed = if update {
+                self.update_oci(&path_text)?
+            } else {
+                self.install_oci(&path_text)?
+            };
+            self.audit(
+                "app",
+                if update { "app.update" } else { "app.install" },
+                json!({"id": installed.as_str(), "format": "oci"}),
+            );
+            let mut value = self.verify_installed(&installed)?;
+            value["installed"] = json!(true);
+            return Ok(value);
+        }
+        Err("path is neither a local app bundle nor an OCI package".to_string())
+    }
+
+    pub fn rollback_app(&mut self, id: &AgentId) -> Result<Value, String> {
+        let oci_hist = self.state_dir.join("oci").join("history").join(id.as_str());
+        let has_oci = fs::read_dir(&oci_hist)
+            .map(|mut entries| {
+                entries.any(|entry| {
+                    entry
+                        .ok()
+                        .and_then(|entry| entry.path().extension().map(|ext| ext == "json"))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if has_oci {
+            let new_id = self.rollback_oci(id)?;
+            self.audit(
+                "app",
+                "app.rollback",
+                json!({"id": new_id.as_str(), "format": "oci"}),
+            );
+            let mut value = self.verify_installed(&new_id)?;
+            value["rolled_back"] = json!(true);
+            return Ok(value);
+        }
+        let hist = self
+            .state_dir
+            .join("apps")
+            .join("history")
+            .join(id.as_str());
+        let mut dirs: Vec<PathBuf> = fs::read_dir(&hist)
+            .map_err(|_| format!("no previous version for {id}"))?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.is_dir())
+            .collect();
+        dirs.sort();
+        let dir = dirs
+            .pop()
+            .ok_or_else(|| format!("no previous version for {id}"))?;
+        let manifest_path = dir.join("manifest.json");
+        let value: Value = serde_json::from_slice(
+            &fs::read(&manifest_path)
+                .map_err(|err| format!("read {}: {err}", manifest_path.display()))?,
+        )
+        .map_err(|err| format!("parse history manifest: {err}"))?;
+        let manifest = AgentManifest::from_json(&value).map_err(|err| err.to_string())?;
+        let rootfs = dir.join("rootfs");
+        let rootfs_src = rootfs.is_dir().then_some(rootfs.as_path());
+        let new_id = self.install_local_manifest(manifest, rootfs_src, false)?;
+        let _ = fs::remove_dir_all(&dir);
+        self.audit(
+            "app",
+            "app.rollback",
+            json!({"id": new_id.as_str(), "format": "local"}),
+        );
+        let mut summary = self.verify_installed(&new_id)?;
+        summary["rolled_back"] = json!(true);
+        Ok(summary)
+    }
+
+    pub fn remove_app(&mut self, id: &AgentId) -> Result<Value, String> {
+        if id.as_str() == "a-assistant"
+            || id.as_str() == "a-app-manager"
+            || id == &self.default_agent
+        {
+            return Err(format!("app {id} is protected"));
+        }
+        let manifest = self
+            .load_installed(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?;
+        if matches!(
+            manifest.spec.kind,
+            harnessos_agent_core::AgentKind::System | harnessos_agent_core::AgentKind::Guardian
+        ) {
+            return Err(format!(
+                "system agent {id} cannot be removed with app.remove"
+            ));
+        }
+        self.remove_agent(id)?;
+        for path in [
+            self.state_dir.join("apps").join("rootfs").join(id.as_str()),
+            self.state_dir
+                .join("apps")
+                .join("history")
+                .join(id.as_str()),
+            self.state_dir.join("oci").join("rootfs").join(id.as_str()),
+            self.state_dir
+                .join("oci")
+                .join("packages")
+                .join(id.as_str()),
+            self.state_dir.join("oci").join("history").join(id.as_str()),
+        ] {
+            let _ = fs::remove_dir_all(&path);
+            let _ = fs::remove_file(&path);
+        }
+        self.audit("app", "app.remove", json!({"id": id.as_str()}));
+        Ok(json!({"id": id.as_str(), "removed": true}))
+    }
+
+    pub fn promote_app(&mut self, id: &AgentId) -> Result<Value, String> {
+        let manifest = self
+            .load_installed(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?;
+        if manifest.metadata.origin != Origin::Local {
+            return Err("only locally created (T3) apps can be promoted; T2 package exposure is fixed by its author".to_string());
+        }
+        let value = self.promote_local(id, "user")?;
+        self.audit("app", "app.promote", json!({"id": id.as_str()}));
+        Ok(value)
+    }
+
+    pub fn remove_agent(&mut self, id: &AgentId) -> Result<(), String> {
+        // Built-in system agents ship with the OS: the assistant is the
+        // out-of-box default chat agent and the app-manager owns the
+        // ManageApps privilege. Neither can be uninstalled from the UI/API.
+        if matches!(id.as_str(), "a-assistant" | "a-app-manager") {
+            return Err(format!(
+                "{id} is a built-in system agent and cannot be removed"
+            ));
+        }
+        if id == &self.default_agent {
+            return Err("cannot remove the default agent".to_string());
+        }
+        if self.processes.contains_key(id) {
+            self.stop_agent(id)?;
+        }
+        let path = self.catalog_dir.join(format!("{id}.json"));
+        if path.is_file() {
+            fs::remove_file(&path).map_err(|err| format!("remove {}: {err}", path.display()))?;
+        }
+        if self.registry.get(id).is_some() {
+            let _ = self.registry.transition(id, AgentState::Terminated);
+        }
+        self.audit("agent", "agent.remove", json!({"id": id.as_str()}));
+        Ok(())
+    }
+
+    pub fn has_spawn_grant(&self, parent: &AgentId, digest: &Digest) -> bool {
+        let now = now_ms();
+        self.spawn_grants.iter().any(|grant| {
+            &grant.parent == parent && &grant.digest == digest && grant.expires_ms > now
+        })
+    }
+
+    pub(crate) fn add_spawn_grant(
+        &mut self,
+        parent: &AgentId,
+        digest: &Digest,
+        name: &str,
+        approval: &str,
+    ) {
+        let now = now_ms();
+        self.spawn_grants.retain(|grant| {
+            !(grant.parent == *parent && grant.digest == *digest) && grant.expires_ms > now
+        });
+        self.spawn_grants.push(SpawnGrant {
+            parent: parent.clone(),
+            digest: digest.clone(),
+            name: name.to_string(),
+            granted_ms: now,
+            expires_ms: now + SPAWN_GRANT_TTL_MS.min(MAX_SPAWN_GRANT_TTL_MS),
+            approval: approval.to_string(),
+        });
+        self.save_spawn_grants();
+    }
+
+    pub fn spawn_grants_json(&self, parent: Option<&str>) -> Value {
+        let now = now_ms();
+        Value::Array(
+            self.spawn_grants
+                .iter()
+                .filter(|grant| grant.expires_ms > now)
+                .filter(|grant| parent.map(|id| grant.parent.as_str() == id).unwrap_or(true))
+                .map(SpawnGrant::to_json)
+                .collect(),
+        )
+    }
+
+    pub fn revoke_spawn_grants(&mut self, parent: Option<&str>, digest: Option<&str>) -> usize {
+        let before = self.spawn_grants.len();
+        self.spawn_grants.retain(|grant| {
+            let parent_matches = parent.map(|id| grant.parent.as_str() == id).unwrap_or(true);
+            let digest_matches = digest
+                .map(|value| grant.digest.as_str() == value)
+                .unwrap_or(true);
+            !(parent_matches && digest_matches)
+        });
+        let removed = before - self.spawn_grants.len();
+        if removed > 0 {
+            self.save_spawn_grants();
+        }
+        removed
+    }
+
+    fn save_spawn_grants(&self) {
+        if self.state_dir.as_os_str().is_empty() {
+            return;
+        }
+        let path = self.state_dir.join(SPAWN_GRANTS_FILE);
+        let body = serde_json::to_vec_pretty(&self.spawn_grants_json(None))
+            .unwrap_or_else(|_| b"[]".to_vec());
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, body).is_err() {
+            return;
+        }
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        let _ = fs::rename(&tmp, &path);
+    }
+
+    /// Start one agent from its manifest. The only agent-specific behaviour is
+    /// the explicit U1 compat layer for the built-in assistant.
+    fn start_agent(&mut self, id: &AgentId, manifest: AgentManifest) -> Result<(), String> {
+        let Some(binary) = self.binary.clone() else {
+            let _ = self
+                .registry
+                .set_error(id, format!("agentd binary missing: {AGENTD_BIN}"));
+            return Err(format!("agentd binary missing: {AGENTD_BIN}"));
+        };
+        let socket = agent_socket_path(id);
+        let state_dir = agent_state_dir_path(id);
+
+        if is_builtin_assistant(id) {
+            // Compat layer (U1): the built-in assistant keeps its legacy
+            // identity and wire contract — role label `assistant` (agentd then
+            // keeps the harness.toml tool allowlist instead of the manifest
+            // subset), the `ctx-assistant`/`t-assistant` ACB fixup, a one-time
+            // migration of the pre-P1.5 shared state, and the
+            // `/run/harness/agent.sock` symlink. Every other agent uses the
+            // generic path below.
+            prepare_assistant_state(&self.state_dir, &state_dir)?;
+            let record = prepare_assistant_record(&mut self.registry)?;
+            let allowed_tools = allowed_tools_for(&manifest);
+            return self.launch(
+                &binary,
+                record.acb,
+                manifest,
+                "assistant",
+                allowed_tools,
+                &socket,
+                &state_dir,
+                true,
+            );
+        }
+
+        let old = self.registry.get(id).cloned();
+        let generation = old
+            .as_ref()
+            .map(|record| record.acb.generation.get().saturating_add(1))
+            .unwrap_or(1);
+        let context = old
+            .as_ref()
+            .map(|record| record.acb.context.clone())
+            .unwrap_or_else(|| {
+                harnessos_agent_core::ContextId::parse(format!("ctx-{id}")).unwrap_or_else(|_| {
+                    harnessos_agent_core::ContextId::parse("ctx-default").unwrap()
+                })
+            });
+        let trace = harnessos_agent_core::TraceId::parse(format!("t-{id}-{generation}"))
+            .map_err(|err| err.to_string())?;
+        let mut acb = manifest
+            .to_acb(id.clone(), context, trace)
+            .map_err(|err| err.to_string())?;
+        acb.generation = harnessos_agent_core::Generation::new(generation);
+        acb.restart = manifest.spec.restart;
+        self.registry.upsert(AgentRecord::new(acb.clone()))?;
+        let allowed_tools = allowed_tools_for(&manifest);
+        self.launch(
+            &binary,
+            acb,
+            manifest,
+            "user",
+            allowed_tools,
+            &socket,
+            &state_dir,
+            true,
+        )
+    }
+
+    fn load_installed(&self, id: &AgentId) -> Result<Option<AgentManifest>, String> {
+        self.load_installed_str(id.as_str())
+    }
+
+    fn load_installed_str(&self, stem: &str) -> Result<Option<AgentManifest>, String> {
+        let path = self.catalog_dir.join(format!("{stem}.json"));
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let text =
+            fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|err| format!("parse {}: {err}", path.display()))?;
+        let manifest = AgentManifest::from_json(&value).map_err(|err| err.to_string())?;
+        Ok(Some(manifest))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        &mut self,
+        binary: &Path,
+        acb: AgentControlBlock,
+        manifest: AgentManifest,
+        role_label: &str,
+        allowed_tools: Vec<String>,
+        socket: &Path,
+        state_dir: &Path,
+        compat_symlink: bool,
+    ) -> Result<(), String> {
+        let id = acb.id.clone();
+        let origin = manifest.metadata.origin;
+        let trace_id = trace_id_for_agent(id.as_str());
+        let mut spawn_span = self.obs.as_ref().map(|obs| {
+            let mut attrs = serde_json::Map::new();
+            attrs.insert("harness.agent.id".to_string(), json!(id.as_str()));
+            attrs.insert("harness.agent.role".to_string(), json!(role_label));
+            attrs.insert(
+                "harness.agent.manifest".to_string(),
+                json!(manifest.metadata.name),
+            );
+            obs.start(&trace_id, None, "agent.spawn", attrs)
+        });
+        let cgroup = self.cgroup_root.join(id.as_str());
+        crate::say_err(format_args!(
+            "agent launch: {} role={} cgroup={}\n",
+            id,
+            role_label,
+            cgroup.display()
+        ));
+        create_cgroup(&cgroup)?;
+        let cgroup_id = cgroup_inode(&cgroup)?;
+        fs::create_dir_all(state_dir)
+            .map_err(|err| format!("create {}: {err}", state_dir.display()))?;
+        if let Some(parent) = socket.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("create {}: {err}", parent.display()))?;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o755))
+                .map_err(|err| format!("chmod {}: {err}", parent.display()))?;
+            set_owner(parent, AGENT_UID, AGENT_GID)?;
+        }
+        set_owner(state_dir, AGENT_UID, AGENT_GID)?;
+        // The agent's default model comes only from its root-owned passport
+        // setting. System bootstrap is applied before start by
+        // `seed_agent_default_models`; newly installed agents fall back to
+        // their signed factory profile once and persist it.
+        let manifest_profile = manifest.spec.model.profile.clone().unwrap_or_default();
+        let (profiles, _) = gateway_model_state();
+        let model_profile = if manifest.spec.model.mode == ModelMode::None {
+            String::new()
+        } else {
+            let selected = self.ensure_agent_default_profile(&id, &manifest)?;
+            self.allowed_profile_value(&id, &manifest, &selected)?;
+            selected
+        };
+        let allowed_profiles = if manifest.spec.model.mode == ModelMode::None {
+            Vec::new()
+        } else {
+            let allowed = self.allowed_model_profiles(&id, &manifest);
+            if allowed.is_empty() {
+                let reason = format!("agent {id} has no installed model profile allowed by policy");
+                let _ = self.registry.set_error(&id, reason.clone());
+                return Err(reason);
+            }
+            allowed
+        };
+        // Remember the decision so status/UI can report the model the agent
+        // actually uses by default, plus the full selectable set.
+        self.model_resolutions.insert(
+            id.clone(),
+            json!({
+                "agent": id.as_str(),
+                "manifest_profile": manifest_profile,
+                "profile": model_profile,
+                "default_profile": model_profile,
+                "source": if manifest.spec.model.mode == ModelMode::None { "none" } else { "agent_default" },
+                "allowed_profiles": allowed_profiles,
+                "known": profiles.contains_key(&model_profile),
+                "kind": profiles.get(&model_profile).and_then(|p| p.get("kind")).cloned(),
+                "model": profiles.get(&model_profile).and_then(|p| p.get("model")).cloned(),
+                "data_egress": profiles
+                    .get(&model_profile)
+                    .and_then(|p| p.get("data_egress"))
+                    .cloned(),
+                "thinking": profiles.get(&model_profile).and_then(|p| p.get("thinking")).cloned(),
+            }),
+        );
+        let mut token_acb = acb.clone();
+        if manifest.spec.model.mode != ModelMode::None {
+            token_acb.caps = caps_with_model_access(&acb.caps);
+            self.audit(
+                "model",
+                "agent.model_profile",
+                json!({
+                    "id": id.as_str(),
+                    "manifest_profile": manifest_profile,
+                    "profile": model_profile,
+                    "source": "agent_default",
+                    "allowed_profiles": allowed_profiles,
+                }),
+            );
+        }
+        let token_path = write_agent_token(state_dir, &token_acb, &self.cap_key, origin)?;
+        self.registry.attach_cgroup(&id, cgroup_id)?;
+        self.registry.transition(&id, AgentState::Admitted)?;
+        self.registry.transition(&id, AgentState::Ready)?;
+
+        let log_path = self.log_dir.join(format!("{id}.log"));
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .ok();
+        let (stdout, stderr) = match log {
+            Some(file) => match file.try_clone() {
+                Ok(clone) => (Stdio::from(clone), Stdio::from(file)),
+                Err(_) => (Stdio::null(), Stdio::null()),
+            },
+            None => (Stdio::null(), Stdio::null()),
+        };
+        let mut command = Command::new(binary);
+        command
+            .arg("--socket")
+            .arg(socket)
+            .arg("--state-dir")
+            .arg(state_dir)
+            .arg("--agent-id")
+            .arg(id.as_str())
+            .arg("--role")
+            .arg(role_label);
+        // An empty list means "no tools", not "the global harness.toml list":
+        // only the built-in assistant inherits the global allowlist. Without
+        // this, a manifest with zero Tool caps would silently receive every
+        // enabled tool.
+        if !allowed_tools.is_empty() || role_label != "assistant" {
+            command.arg("--allowed-tools").arg(allowed_tools.join(","));
+        }
+        // SAFETY: the closure only calls async-signal-safe libc namespace
+        // primitives in the forked child.
+        unsafe {
+            command.pre_exec(prepare_child);
+        }
+        let mut child = command
+            .env("HARNESS_AGENT_ID", id.as_str())
+            .env("HARNESS_AGENT_ROLE", role_label)
+            .env("HARNESS_AGENT_CGROUP", &cgroup)
+            .env("HARNESS_AGENT_STATE_DIR", state_dir)
+            .env("HARNESS_OTEL_LOG", state_dir.join("otel.jsonl"))
+            .env("HARNESS_AGENT_MODEL_PROFILE", model_profile.clone())
+            .env("HARNESS_AGENT_GOAL", &manifest.spec.goal)
+            .env(
+                "HARNESS_AGENT_THINKING",
+                manifest
+                    .spec
+                    .thinking
+                    .map(|value| if value { "enabled" } else { "disabled" })
+                    .unwrap_or(""),
+            )
+            .env("HARNESSOS_AGENT_ID", id.as_str())
+            .env("HARNESSOS_AUDIT_LOG", "ipc")
+            .env("HARNESS_AGENT_TOKEN_FILE", &token_path)
+            .env("HARNESS_AGENT_IPC", "/run/harness/ipc.sock")
+            .env(
+                "HARNESS_AGENT_ACCESS",
+                manifest.spec.access.as_deref().unwrap_or(""),
+            )
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(stderr)
+            .current_dir("/")
+            .spawn()
+            .map_err(|err| format!("spawn {role_label} {id}: {err}"))?;
+        let pid = child.id();
+        crate::say_err(format_args!("agent launch: {} spawned pid={}\n", id, pid));
+        if let Err(err) = fs::write(cgroup.join("cgroup.procs"), pid.to_string()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = self
+                .registry
+                .set_error(&id, format!("cgroup attach: {err}"));
+            return Err(format!("cgroup attach: {err}"));
+        }
+        if let Err(err) = self.registry.attach_pid(&id, pid) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+        if compat_symlink {
+            let _ = fs::remove_file(COMPAT_SOCKET);
+            std::os::unix::fs::symlink(socket, COMPAT_SOCKET)
+                .map_err(|err| format!("compat socket: {err}"))?;
+        }
+        if let Err(err) = self.registry.transition(&id, AgentState::Running) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+        self.processes.insert(
+            id.clone(),
+            AgentProcess {
+                child,
+                cgroup,
+                socket: socket.to_path_buf(),
+                state_dir: state_dir.to_path_buf(),
+                manifest,
+                role_label: role_label.to_string(),
+                intentional_stop: false,
+            },
+        );
+        if let Some(span) = spawn_span.take() {
+            span.end_with([
+                ("harness.agent.pid".to_string(), json!(pid)),
+                ("harness.cgroup.id".to_string(), json!(cgroup_id)),
+            ]);
+        }
+        self.audit(
+            "agent",
+            "agent.spawn",
+            json!({"id": id.as_str(), "role": role_label, "pid": pid, "cgroup_id": cgroup_id}),
+        );
+        Ok(())
+    }
+
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.intentional_stop = true;
+        self.stop_agent(&self.default_agent.clone())
+    }
+
+    pub fn restart(&mut self) -> Result<(), String> {
+        self.stop()?;
+        self.intentional_stop = false;
+        self.start()
+    }
+
+    /// Resolve an installed manifest by name (`xlsx-worker`), id
+    /// (`a-xlsx-worker`) or digest (`sha256:…`). Built-in system agents
+    /// (worker-coder, assistant, app-manager) have no catalog file and are
+    /// always resolvable.
+    pub fn resolve_installed(&self, name: &str) -> Result<AgentManifest, String> {
+        if name == "worker-coder" {
+            return worker_coder_manifest().map_err(|err| err.to_string());
+        }
+        if matches!(name, "assistant" | "a-assistant") {
+            let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
+            return assistant_manifest(&worker).map_err(|err| err.to_string());
+        }
+        if matches!(name, "app-manager" | "a-app-manager") {
+            let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
+            return app_manager_manifest(&worker).map_err(|err| err.to_string());
+        }
+        if name.starts_with("sha256:") {
+            if let Ok(entries) = fs::read_dir(&self.catalog_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                        continue;
+                    }
+                    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                        continue;
+                    };
+                    if let Some(manifest) = self.load_installed_str(stem)? {
+                        if manifest.metadata.digest.as_str() == name {
+                            return Ok(manifest);
+                        }
+                    }
+                }
+            }
+            return Err(format!("manifest '{name}' is not installed"));
+        }
+        let bare = name.strip_prefix("a-").unwrap_or(name);
+        self.load_installed_str(bare)?
+            .or_else(|| self.load_installed_str(name).ok().flatten())
+            .or_else(|| self.load_installed_str(&format!("a-{bare}")).ok().flatten())
+            .ok_or_else(|| format!("manifest '{name}' is not installed"))
+    }
+
+    fn agent_depth(&self, id: &AgentId) -> usize {
+        let mut depth = 0usize;
+        let mut current = id.clone();
+        for _ in 0..16 {
+            let Some(record) = self.registry.get(&current) else {
+                break;
+            };
+            let Some(parent) = record.acb.parent.clone() else {
+                break;
+            };
+            depth += 1;
+            current = parent;
+        }
+        depth
+    }
+
+    pub fn spawn_manifest(
+        &mut self,
+        manifest: AgentManifest,
+        parent: AgentId,
+    ) -> Result<AgentId, String> {
+        let parent_record = self
+            .registry
+            .get(&parent)
+            .cloned()
+            .ok_or_else(|| format!("parent {parent} is not registered"))?;
+        if !manifest
+            .spec
+            .capabilities
+            .is_subset_of(&parent_record.acb.caps)
+        {
+            return Err("child caps are not a subset of parent caps".to_string());
+        }
+        let spawn_ok = parent_record
+            .acb
+            .caps
+            .as_slice()
+            .iter()
+            .any(|cap| match cap {
+                Capability::Spawn { manifest_digest } => {
+                    manifest_digest == &manifest.metadata.digest
+                }
+                _ => false,
+            });
+        // A 24h operator-approved spawn grant for the exact digest is an
+        // alternative to a capability baked into the parent manifest. The
+        // grant is issued only by agent.define after root approval.
+        if !spawn_ok && !self.has_spawn_grant(&parent, &manifest.metadata.digest) {
+            return Err(
+                "parent lacks Cap::Spawn for manifest digest (no capability or active spawn grant)"
+                    .to_string(),
+            );
+        }
+        let child_count = self
+            .registry
+            .list()
+            .iter()
+            .filter(|record| record.acb.parent.as_ref() == Some(&parent))
+            .count();
+        let parent_manifest = self
+            .manifest_for(&parent)?
+            .ok_or_else(|| format!("parent {parent} manifest is not installed"))?;
+        let max_children = parent_manifest.spec.orchestration.max_children;
+        if child_count >= max_children as usize {
+            return Err("parent max_children exceeded".to_string());
+        }
+        let depth = self.agent_depth(&parent);
+        let max_depth = parent_manifest.spec.orchestration.max_depth as usize;
+        if depth + 1 > max_depth {
+            return Err(format!(
+                "parent max_depth exceeded (depth {} > max {})",
+                depth + 1,
+                max_depth
+            ));
+        }
+        let id = new_worker_id()?;
+        let context = harnessos_agent_core::ContextId::parse(format!("ctx-{id}"))
+            .map_err(|err| err.to_string())?;
+        let trace = harnessos_agent_core::TraceId::parse(format!("t-{id}"))
+            .map_err(|err| err.to_string())?;
+        let mut acb = manifest
+            .to_acb(id.clone(), context, trace)
+            .map_err(|err| err.to_string())?;
+        acb.parent = Some(parent);
+        let socket = agent_socket_path(&id);
+        let state_dir = agent_state_dir_path(&id);
+        let allowed_tools = allowed_tools_for(&manifest);
+        self.registry.insert(acb.clone())?;
+        self.launch(
+            self.binary
+                .clone()
+                .ok_or_else(|| "agentd binary missing".to_string())?
+                .as_path(),
+            acb,
+            manifest,
+            "worker",
+            allowed_tools,
+            &socket,
+            &state_dir,
+            false,
+        )?;
+        Ok(id)
+    }
+
+    /// Socket of a live agent process, for callers that must run the RPC
+    /// *without* holding the manager lock (the main loop heartbeat and other
+    /// control clients would otherwise stall for the whole LLM call).
+    /// The RPC itself is `rpc_chat`.
+    pub fn worker_socket(&self, id: &AgentId) -> Result<PathBuf, String> {
+        self.processes
+            .get(id)
+            .map(|process| process.socket.clone())
+            .ok_or_else(|| format!("unknown agent {id}"))
+    }
+
+    #[allow(dead_code)]
+    pub fn approve(
+        &self,
+        agent_id: &AgentId,
+        session: &str,
+        allow: bool,
+        state_digest: Option<&str>,
+        scope: Option<&str>,
+    ) -> Result<Value, String> {
+        let socket = self.approve_socket(agent_id)?;
+        Self::approve_at(&socket, session, allow, state_digest, scope)
+    }
+
+    /// Approval RPC on an already resolved socket.
+    ///
+    /// Callers must resolve the socket under a short manager lock and then drop
+    /// it: the decision resumes the agent's ReAct loop, and that loop may call
+    /// back into harnessd over IPC (`agent.define`, `agent.spawn`). Holding the
+    /// manager lock across the RPC deadlocks the whole control plane.
+    pub fn approve_at(
+        socket: &Path,
+        session: &str,
+        allow: bool,
+        state_digest: Option<&str>,
+        scope: Option<&str>,
+    ) -> Result<Value, String> {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "approve",
+            "params": {"session": session, "allow": allow, "state_digest": state_digest, "scope": scope}
+        });
+        rpc_socket_indefinite(socket, &request)
+    }
+
+    /// Pending approval view for one agent/session (read-only polling for UI).
+    pub fn pending_at(socket: &Path, session: Option<&str>) -> Result<Value, String> {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "pending",
+            "params": {"session": session}
+        });
+        rpc_socket(socket, &request)
+    }
+
+    /// Socket used for approvals of `agent_id` (running process or compat).
+    pub fn approve_socket_for(&self, agent_id: &AgentId) -> Result<PathBuf, String> {
+        self.approve_socket(agent_id)
+    }
+
+    /// Deliver a user's answer to a blocked `ask_user` on an already resolved
+    /// socket. The chat stream stays open while agentd waits for this file, so
+    /// the call must not hold the manager lock (same rule as approvals).
+    pub fn answer_at(socket: &Path, session: &str, answer: &str) -> Result<Value, String> {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "answer",
+            "params": {"session": session, "answer": answer}
+        });
+        rpc_socket(socket, &request)
+    }
+
+    /// Socket used for answers of `agent_id` (running process or compat).
+    pub fn answer_socket_for(&self, agent_id: &AgentId) -> Result<PathBuf, String> {
+        self.approve_socket(agent_id)
+    }
+
+    /// Session grants in force for one agent (read-only, no decision).
+    pub fn grants(&self, agent_id: &AgentId, session: Option<&str>) -> Result<Value, String> {
+        let socket = self.approve_socket(agent_id)?;
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "grants",
+            "params": {"session": session}
+        });
+        rpc_socket(&socket, &request)
+    }
+
+    /// Revoke session grants. `tool` selects one tool; `None` clears the
+    /// whole session. agentd enforces the root/console principal already.
+    pub fn revoke_grant(
+        &self,
+        agent_id: &AgentId,
+        session: &str,
+        tool: Option<&str>,
+    ) -> Result<Value, String> {
+        let socket = self.approve_socket(agent_id)?;
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "grants.revoke",
+            "params": {"session": session, "tool": tool}
+        });
+        rpc_socket(&socket, &request)
+    }
+
+    /// Socket an approval is delivered to: the live process socket, with the
+    /// legacy `/run/harness/agent.sock` as a fallback for the default agent
+    /// while it is not running (restart window).
+    fn approve_socket(&self, agent_id: &AgentId) -> Result<PathBuf, String> {
+        if let Some(process) = self.processes.get(agent_id) {
+            return Ok(process.socket.clone());
+        }
+        if agent_id == &self.default_agent {
+            return Ok(PathBuf::from(COMPAT_SOCKET));
+        }
+        Err(format!("agent {agent_id} is not running"))
+    }
+
+    /// Back-compat `grants` / `grants.revoke` wrappers for the default agent.
+    pub fn grants_assistant(&self, session: Option<&str>) -> Result<Value, String> {
+        let id = self.default_agent.clone();
+        self.grants(&id, session)
+    }
+
+    pub fn revoke_grant_assistant(
+        &self,
+        session: &str,
+        tool: Option<&str>,
+    ) -> Result<Value, String> {
+        let id = self.default_agent.clone();
+        self.revoke_grant(&id, session, tool)
+    }
+
+    /// Restart an agent at generation+1. Persistent agents use the default
+    /// start path; ephemeral workers are recreated with the same AgentId.
+    pub fn restart_agent(&mut self, id: &AgentId) -> Result<(), String> {
+        let trace_id = trace_id_for_agent(id.as_str());
+        let mut restart_span = self.obs.as_ref().map(|obs| {
+            let mut attrs = serde_json::Map::new();
+            attrs.insert("harness.agent.id".to_string(), json!(id.as_str()));
+            obs.start(&trace_id, None, "agent.restart", attrs)
+        });
+        if id == &self.default_agent {
+            return self.restart();
+        }
+        let record = self
+            .registry
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        let process = self
+            .processes
+            .get(id)
+            .ok_or_else(|| format!("agent {id} is not running"))?;
+        let manifest = process.manifest.clone();
+        let parent = record
+            .acb
+            .parent
+            .clone()
+            .ok_or_else(|| format!("agent {id} has no parent"))?;
+        let next_generation = record.acb.generation.get().saturating_add(1);
+        self.stop_agent(id)?;
+        let context = record.acb.context.clone();
+        let trace = harnessos_agent_core::TraceId::parse(format!("t-{id}-{next_generation}"))
+            .map_err(|err| err.to_string())?;
+        let mut acb = manifest
+            .to_acb(id.clone(), context, trace)
+            .map_err(|err| err.to_string())?;
+        acb.parent = Some(parent);
+        acb.generation = harnessos_agent_core::Generation::new(next_generation);
+        acb.restart = manifest.spec.restart;
+        self.registry.upsert(AgentRecord::new(acb.clone()))?;
+        let allowed_tools = allowed_tools_for(&manifest);
+        let socket = agent_socket_path(id);
+        let state_dir = agent_state_dir_path(id);
+        self.launch(
+            self.binary
+                .clone()
+                .ok_or_else(|| "agentd binary missing".to_string())?
+                .as_path(),
+            acb,
+            manifest,
+            "worker",
+            allowed_tools,
+            &socket,
+            &state_dir,
+            false,
+        )?;
+        self.audit(
+            "agent",
+            "agent.restart",
+            json!({"id": id.as_str(), "generation": next_generation}),
+        );
+        if let Some(span) = restart_span.take() {
+            span.end_with([(
+                "harness.agent.generation".to_string(),
+                json!(next_generation),
+            )]);
+        }
+        Ok(())
+    }
+
+    pub fn revoke_agent(&mut self, id: &AgentId) -> Result<(), String> {
+        self.stop_agent(id)?;
+        if let Some(record) = self.registry.get(id).cloned() {
+            if !record.acb.state.is_terminal() {
+                let _ = self.registry.transition(id, AgentState::Terminated);
+            }
+        }
+        self.audit("security", "agent.revoke", json!({"id": id.as_str()}));
+        Ok(())
+    }
+
+    pub fn stop_agent(&mut self, id: &AgentId) -> Result<(), String> {
+        let trace_id = trace_id_for_agent(id.as_str());
+        let mut stop_span = self.obs.as_ref().map(|obs| {
+            let mut attrs = serde_json::Map::new();
+            attrs.insert("harness.agent.id".to_string(), json!(id.as_str()));
+            obs.start(&trace_id, None, "agent.stop", attrs)
+        });
+        let Some(mut process) = self.processes.remove(id) else {
+            return Ok(());
+        };
+        process.intentional_stop = true;
+        let _ = process.child.kill();
+        let _ = process.child.wait();
+        let _ = fs::write(process.cgroup.join("cgroup.kill"), "1");
+        let _ = fs::remove_dir(&process.cgroup);
+        let _ = fs::remove_file(&process.socket);
+        // Ephemeral agents have no state worth keeping; persistent agents keep
+        // their sessions across restarts.
+        if process.manifest.spec.lifecycle == Lifecycle::Ephemeral {
+            let _ = fs::remove_dir_all(&process.state_dir);
+        }
+        if is_builtin_assistant(id) {
+            // Compat layer (U1): the legacy alias belongs to the built-in
+            // assistant only.
+            let _ = fs::remove_file(COMPAT_SOCKET);
+        }
+        self.restarts.remove(id);
+        if let Some(record) = self.registry.get(id).cloned() {
+            if !record.acb.state.is_terminal() {
+                let _ = self.registry.transition(id, AgentState::Terminated);
+            }
+        }
+        if let Some(span) = stop_span.take() {
+            span.end_with([("harness.agent.role".to_string(), json!(process.role_label))]);
+        }
+        self.audit(
+            "agent",
+            "agent.stop",
+            json!({"id": id.as_str(), "role": process.role_label}),
+        );
+        Ok(())
+    }
+
+    pub fn freeze_agent(&mut self, id: &AgentId) -> Result<(), String> {
+        let process = self
+            .processes
+            .get(id)
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        fs::write(process.cgroup.join("cgroup.freeze"), "1")
+            .map_err(|err| format!("freeze {}: {err}", process.cgroup.display()))?;
+        self.registry.transition(id, AgentState::Suspended)?;
+        self.audit("agent", "agent.freeze", json!({"id": id.as_str()}));
+        Ok(())
+    }
+
+    pub fn resume_agent(&mut self, id: &AgentId) -> Result<(), String> {
+        let process = self
+            .processes
+            .get(id)
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        fs::write(process.cgroup.join("cgroup.freeze"), "0")
+            .map_err(|err| format!("resume {}: {err}", process.cgroup.display()))?;
+        self.registry.transition(id, AgentState::Ready)?;
+        self.registry.transition(id, AgentState::Running)?;
+        self.audit("agent", "agent.resume", json!({"id": id.as_str()}));
+        Ok(())
+    }
+
+    pub fn tick(&mut self) {
+        let mut dead = Vec::new();
+        for (id, process) in self.processes.iter_mut() {
+            if let Ok(Some(status)) = process.child.try_wait() {
+                crate::say_err(format_args!("agent exit: {} status={status}\n", id));
+                dead.push(id.clone());
+            }
+        }
+        for id in dead {
+            let Some(process) = self.processes.remove(&id) else {
+                continue;
+            };
+            let _ = fs::remove_file(&process.socket);
+            let _ = fs::remove_dir(&process.cgroup);
+            if let Some(record) = self.registry.get(&id).cloned() {
+                if !record.acb.state.is_terminal() {
+                    let _ = self.registry.transition(&id, AgentState::Failed);
+                }
+            }
+            self.audit(
+                "agent",
+                "agent.exit",
+                json!({"id": id.as_str(), "role": process.role_label}),
+            );
+            if !process.intentional_stop {
+                self.schedule_restart(&id);
+            }
+        }
+        // Fire the earliest due restart. A dead process is gone from the map,
+        // so this also covers agents that were reaped above.
+        let due = self
+            .restarts
+            .iter()
+            .find(|(id, state)| {
+                !self.processes.contains_key(*id)
+                    && state
+                        .next_restart
+                        .map(|at| Instant::now() >= at)
+                        .unwrap_or(false)
+            })
+            .map(|(id, _)| id.clone());
+        if let Some(id) = due {
+            if let Some(state) = self.restarts.get_mut(&id) {
+                state.next_restart = None;
+            }
+            // The default agent restarts through the normal start path; other
+            // agents go through generation+1 restart with their parent.
+            let result = if id == self.default_agent {
+                self.start()
+            } else {
+                self.restart_agent(&id)
+            };
+            if result.is_err() {
+                self.schedule_restart(&id);
+            }
+        }
+    }
+
+    /// Arm a restart for `id` according to its own policy and attempt count.
+    fn schedule_restart(&mut self, id: &AgentId) {
+        if self.intentional_stop {
+            return;
+        }
+        let Some(policy) = self.registry.get(id).map(|record| record.acb.restart) else {
+            return;
+        };
+        let attempts = self
+            .restarts
+            .get(id)
+            .map(|state| state.attempts)
+            .unwrap_or(0);
+        let allowed = match policy {
+            RestartPolicy::Never => false,
+            RestartPolicy::Once => attempts == 0,
+            RestartPolicy::NTimes { max_restarts }
+            | RestartPolicy::Exponential { max_restarts, .. } => attempts < max_restarts,
+        };
+        if !allowed {
+            return;
+        }
+        let base = match policy {
+            RestartPolicy::Exponential { base_ms, .. } => Duration::from_millis(base_ms),
+            _ => Duration::from_secs(1),
+        };
+        let shift = attempts.min(5);
+        let delay = (base * (1u32 << shift)).min(MAX_RESTART_BACKOFF);
+        let state = self.restarts.entry(id.clone()).or_default();
+        state.attempts = attempts.saturating_add(1);
+        state.next_restart = Some(Instant::now() + delay);
+    }
+
+    fn audit(&self, session: &str, event_type: &str, detail: Value) {
+        if let Some(audit) = self.audit.as_ref() {
+            if let Err(err) = audit.append(session, event_type, detail) {
+                crate::say_err(format_args!("harnessd: audit {event_type}: {err}\n"));
+            }
+        }
+    }
+
+    /// Append an agent-reported event to the trusted hash-chain. Used by the
+    /// `audit.append` IPC method; the caller identity is bound by the broker,
+    /// not by the payload.
+    pub fn audit_event(
+        &self,
+        session: &str,
+        event_type: &str,
+        detail: Value,
+    ) -> Result<Value, String> {
+        match self.audit.as_ref() {
+            Some(audit) => audit.append(session, event_type, detail),
+            None => Err("audit log unavailable".to_string()),
+        }
+    }
+
+    /// Per-agent default model from the root-owned state layer. Agent state
+    /// directories are writable by the agent itself, so this setting lives in
+    /// a separate root-only tree.
+    fn agent_model_profile(&self, id: &AgentId) -> Option<String> {
+        harnessos_llm_config::read_agent_default_profile(&self.state_dir, id.as_str())
+    }
+
+    /// Validate that a profile exists, is installed, and is allowed by the
+    /// signed agent's egress policy.
+    fn allowed_profile_value(
+        &self,
+        id: &AgentId,
+        manifest: &AgentManifest,
+        profile: &str,
+    ) -> Result<Value, String> {
+        let (profiles, _) = gateway_model_state();
+        let Some(value) = profiles.get(profile) else {
+            return Err(format!("unknown profile '{profile}'"));
+        };
+        let local_model = harnessos_llm_config::local_model_path();
+        if !harnessos_llm_config::is_installed(value, &local_model) {
+            return Err(format!(
+                "profile '{profile}' is not installed (model, key or egress missing)"
+            ));
+        }
+        if !harnessos_llm_config::profile_visible_to_agent(value, id.as_str()) {
+            return Err(format!(
+                "profile '{profile}' is not available to agent {id}"
+            ));
+        }
+        if value["data_egress"].as_bool().unwrap_or(false)
+            && manifest.spec.security.egress == "none"
+        {
+            return Err(format!(
+                "profile '{profile}' requires egress but agent egress is none"
+            ));
+        }
+        Ok(value.clone())
+    }
+
+    /// Installed profiles this agent may use, in deterministic order.
+    pub fn allowed_model_profiles(&self, id: &AgentId, manifest: &AgentManifest) -> Vec<String> {
+        let (profiles, _) = gateway_model_state();
+        let local_model = harnessos_llm_config::local_model_path();
+        let allow_egress = manifest.spec.security.egress != "none";
+        let mut names: Vec<String> = profiles
+            .iter()
+            .filter(|(_, value)| {
+                harnessos_llm_config::is_installed(value, &local_model)
+                    && harnessos_llm_config::profile_visible_to_agent(value, id.as_str())
+                    && (allow_egress || !value["data_egress"].as_bool().unwrap_or(false))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn ensure_agent_default_profile(
+        &mut self,
+        id: &AgentId,
+        manifest: &AgentManifest,
+    ) -> Result<String, String> {
+        if manifest.spec.model.mode == ModelMode::None {
+            return Err(format!("agent {id} has no model"));
+        }
+        if let Some(profile) = self.agent_model_profile(id) {
+            self.allowed_profile_value(id, manifest, &profile)?;
+            return Ok(profile);
+        }
+        let profile = manifest
+            .spec
+            .model
+            .profile
+            .as_deref()
+            .filter(|profile| !profile.trim().is_empty())
+            .ok_or_else(|| format!("agent {id} has no default model profile"))?
+            .to_string();
+        self.allowed_profile_value(id, manifest, &profile)?;
+        harnessos_llm_config::write_agent_default_profile(&self.state_dir, id.as_str(), &profile)?;
+        self.audit(
+            "agent",
+            "agent.model_default_seeded",
+            json!({
+                "id": id.as_str(),
+                "profile": profile,
+                "source": "manifest",
+            }),
+        );
+        Ok(profile)
+    }
+
+    /// Materialize the bootstrap model for installed agents that do not have a
+    /// default yet. This is the only place where `llm-active` is consulted:
+    /// after seeding, system-model changes never touch configured agents.
+    pub fn seed_agent_default_models(&mut self) -> Result<(), String> {
+        let (profiles, active) = gateway_model_state();
+        let local_model = harnessos_llm_config::local_model_path();
+        let mut ids: Vec<AgentId> = vec![self.default_agent.clone()];
+        if let Ok(app_manager) = AgentId::parse("a-app-manager") {
+            ids.push(app_manager);
+        }
+        if let Ok(entries) = fs::read_dir(&self.catalog_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                    if let Ok(id) = AgentId::parse(stem) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            let Ok(Some(manifest)) = self.manifest_for(&id) else {
+                continue;
+            };
+            if manifest.spec.model.mode == ModelMode::None
+                || self.agent_model_profile(&id).is_some()
+            {
+                continue;
+            }
+            let allow_egress = manifest.spec.security.egress != "none";
+            let candidates = [
+                active.as_deref().map(|value| (value, "system_bootstrap")),
+                manifest
+                    .spec
+                    .model
+                    .profile
+                    .as_deref()
+                    .map(|value| (value, "manifest")),
+            ];
+            let mut chosen: Option<(&str, &str)> = None;
+            for (candidate, source) in candidates.into_iter().flatten() {
+                let Some(value) = profiles.get(candidate) else {
+                    continue;
+                };
+                if !harnessos_llm_config::is_installed(value, &local_model) {
+                    continue;
+                }
+                if !allow_egress && value["data_egress"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                chosen = Some((candidate, source));
+                break;
+            }
+            let Some((profile, source)) = chosen else {
+                crate::say_err(format_args!(
+                    "harnessd: agent {} has no usable default model profile\n",
+                    id.as_str()
+                ));
+                continue;
+            };
+            if let Err(err) = harnessos_llm_config::write_agent_default_profile(
+                &self.state_dir,
+                id.as_str(),
+                profile,
+            ) {
+                crate::say_err(format_args!(
+                    "harnessd: cannot seed default model for {}: {err}\n",
+                    id.as_str()
+                ));
+                continue;
+            }
+            self.audit(
+                "agent",
+                "agent.model_default_seeded",
+                json!({"id": id.as_str(), "profile": profile, "source": source}),
+            );
+        }
+        Ok(())
+    }
+
+    /// Effective default profile for an agent; seeds from the manifest if the
+    /// operator setting was never created (newly installed agents).
+    pub fn agent_default_model(&mut self, id: &AgentId) -> Result<String, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?;
+        self.ensure_agent_default_profile(id, &manifest)
+    }
+
+    /// Change one agent's default model. Existing sessions keep their own
+    /// selection; new chats/sessions inherit this value.
+    pub fn set_agent_default_model(
+        &mut self,
+        id: &AgentId,
+        profile: &str,
+    ) -> Result<Value, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?;
+        if manifest.spec.model.mode == ModelMode::None {
+            return Err(format!("agent {id} has no model"));
+        }
+        self.allowed_profile_value(id, &manifest, profile)?;
+        let previous = self.agent_model_profile(id);
+        harnessos_llm_config::write_agent_default_profile(&self.state_dir, id.as_str(), profile)?;
+        self.audit(
+            "agent",
+            "agent.default_model_set",
+            json!({
+                "id": id.as_str(),
+                "profile": profile,
+                "previous": previous,
+            }),
+        );
+        let existing = self.model_resolutions.get(id).cloned();
+        let mut resolution = existing.unwrap_or_else(|| json!({}));
+        resolution["agent"] = json!(id.as_str());
+        resolution["profile"] = json!(profile);
+        resolution["source"] = json!("agent_default");
+        resolution["manifest_profile"] = manifest
+            .spec
+            .model
+            .profile
+            .clone()
+            .map_or(Value::Null, Value::String);
+        self.model_resolutions.insert(id.clone(), resolution);
+        Ok(json!({
+            "id": id.as_str(),
+            "profile": profile,
+            "previous": previous,
+            "source": "agent_default",
+            "restart_required": false,
+        }))
+    }
+
+    fn new_session_id(&self, id: &AgentId) -> String {
+        for attempt in 0..8u64 {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            let candidate = format!(
+                "s-{:x}",
+                nanos ^ (std::process::id() as u128) ^ ((attempt as u128) << 96)
+            );
+            if harnessos_llm_config::session_model_path(&self.state_dir, id.as_str(), &candidate)
+                .is_ok()
+            {
+                return candidate;
+            }
+        }
+        format!("s-{:x}", std::process::id())
+    }
+
+    /// Ensure the root-owned per-session model record exists and return its
+    /// effective profile. New sessions copy the agent's default.
+    pub fn create_session_model(
+        &mut self,
+        id: &AgentId,
+        requested_session: Option<&str>,
+    ) -> Result<Value, String> {
+        let session = match requested_session {
+            Some(session) => {
+                harnessos_llm_config::validate_session_id(session)?;
+                session.to_string()
+            }
+            None => self.new_session_id(id),
+        };
+        if let Some(existing) =
+            harnessos_llm_config::read_session_model(&self.state_dir, id.as_str(), &session)
+        {
+            return Ok(json!({
+                "agent": id.as_str(),
+                "session": session,
+                "profile": existing.profile,
+                "source": existing.source,
+            }));
+        }
+        let profile = self.agent_default_model(id)?;
+        harnessos_llm_config::write_session_model(
+            &self.state_dir,
+            id.as_str(),
+            &session,
+            &profile,
+            "agent_default",
+        )?;
+        self.audit(
+            "session",
+            "session.model_created",
+            json!({
+                "agent": id.as_str(),
+                "session": session,
+                "profile": profile,
+                "source": "agent_default",
+            }),
+        );
+        Ok(json!({
+            "agent": id.as_str(),
+            "session": session,
+            "profile": profile,
+            "source": "agent_default",
+        }))
+    }
+
+    pub fn session_model_get(&mut self, id: &AgentId, session: &str) -> Result<Value, String> {
+        self.create_session_model(id, Some(session))
+    }
+
+    /// Change the session's selected model. This never mutates the agent's
+    /// default model and does not restart the agent.
+    pub fn session_model_set(
+        &mut self,
+        id: &AgentId,
+        session: &str,
+        profile: &str,
+    ) -> Result<Value, String> {
+        harnessos_llm_config::validate_session_id(session)?;
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("agent {id} is not installed"))?;
+        self.allowed_profile_value(id, &manifest, profile)?;
+        let previous =
+            harnessos_llm_config::read_session_model(&self.state_dir, id.as_str(), session);
+        harnessos_llm_config::write_session_model(
+            &self.state_dir,
+            id.as_str(),
+            session,
+            profile,
+            "user",
+        )?;
+        self.audit(
+            "session",
+            "session.model_set",
+            json!({
+                "agent": id.as_str(),
+                "session": session,
+                "profile": profile,
+                "previous": previous.as_ref().map(|model| model.profile.clone()),
+            }),
+        );
+        Ok(json!({
+            "agent": id.as_str(),
+            "session": session,
+            "profile": profile,
+            "source": "user",
+            "previous": previous.map(|model| model.profile),
+        }))
+    }
+}
+
+/// Blocking chat RPC to an agent socket (read timeout 1800s). Callers must
+/// NOT hold the manager lock across this call: under TCG a single generation
+/// can outlast the pid1 heartbeat watchdog (300s).
+/// Root-originated chat with an already-created session selection. The
+/// session id and model are passed to agentd so direct CLI/IPC calls follow
+/// the same gateway authorization as UI sessions.
+pub fn rpc_chat_session(
+    socket: &Path,
+    message: &str,
+    traceparent: Option<&str>,
+    session: Option<&Value>,
+) -> Result<Value, String> {
+    let mut params = json!({"message": message});
+    if let Some(traceparent) = traceparent {
+        params["traceparent"] = json!(traceparent);
+    }
+    if let Some(session) = session {
+        params["session"] = session["session"].clone();
+        params["model"] = session["profile"].clone();
+        params["model_source"] = session["source"].clone();
+    }
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "chat",
+        "params": params
+    });
+    for _ in 0..40 {
+        match UnixStream::connect(socket) {
+            Ok(stream) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(1800)));
+                let mut writer = stream.try_clone().map_err(|err| err.to_string())?;
+                writer
+                    .write_all(format!("{request}\n").as_bytes())
+                    .map_err(|err| format!("write {socket:?}: {err}"))?;
+                writer.flush().ok();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader
+                    .read_line(&mut line)
+                    .map_err(|err| format!("read {socket:?}: {err}"))?;
+                let response: Value = serde_json::from_str(line.trim())
+                    .map_err(|err| format!("invalid agent response: {err}"))?;
+                if let Some(error) = response.get("error") {
+                    return Err(format!("agent error: {error}"));
+                }
+                return Ok(response["result"].clone());
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    Err(format!("agent {socket:?} is not reachable"))
+}
+
+/// Direct `call_tool` RPC to one agent socket. Used by UI actions; the
+/// agent's own approval policy still applies (an approval-required tool is
+/// never executed here).
+/// Execute an A2UI action through the agent runtime. The action may be
+/// deterministic (no LLM turn), but policy/approval/audit belong to agentd.
+#[allow(clippy::too_many_arguments)]
+pub fn rpc_ui_action(
+    socket: &Path,
+    session: &str,
+    action: &str,
+    target: &str,
+    tool: &str,
+    arguments: &Value,
+    context: &Value,
+    source: Option<&Value>,
+    requires_approval: bool,
+) -> Result<Value, String> {
+    let mut params = json!({
+        "session": session,
+        "action": action,
+        "target": target,
+        "tool": tool,
+        "arguments": arguments,
+        "context": context,
+        "requires_approval": requires_approval,
+    });
+    if let Some(source) = source {
+        params["source"] = source.clone();
+    }
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "ui_action",
+        "params": params
+    });
+    let stream = UnixStream::connect(socket)
+        .map_err(|err| format!("agent {socket:?} is not reachable: {err}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(180)));
+    let mut writer = stream.try_clone().map_err(|err| err.to_string())?;
+    writer
+        .write_all(format!("{request}\n").as_bytes())
+        .map_err(|err| format!("write {socket:?}: {err}"))?;
+    writer.flush().ok();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|err| format!("read {socket:?}: {err}"))?;
+    let response: Value =
+        serde_json::from_str(line.trim()).map_err(|err| format!("agent json: {err}"))?;
+    if let Some(error) = response.get("error") {
+        return Err(format!("agent error: {error}"));
+    }
+    Ok(response["result"].clone())
+}
+
+pub fn rpc_call_tool(
+    socket: &Path,
+    session: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "call_tool",
+        "params": {"session": session, "tool": tool, "arguments": arguments}
+    });
+    let stream = UnixStream::connect(socket)
+        .map_err(|err| format!("agent {socket:?} is not reachable: {err}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let mut writer = stream.try_clone().map_err(|err| err.to_string())?;
+    writer
+        .write_all(format!("{request}\n").as_bytes())
+        .map_err(|err| format!("write {socket:?}: {err}"))?;
+    writer.flush().ok();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|err| format!("read {socket:?}: {err}"))?;
+    let response: Value =
+        serde_json::from_str(line.trim()).map_err(|err| format!("agent json: {err}"))?;
+    if let Some(error) = response.get("error") {
+        return Err(format!("agent error: {error}"));
+    }
+    Ok(response["result"].clone())
+}
+
+/// Materialize MCP Apps assets from the signed manifest into an immutable
+/// content-addressed directory. The manifest digest binds every byte, so the
+/// host never serves mutable package content.
+fn install_mcp_assets(digest: &str, app: &harnessos_agent_ui::McpAppSpec) -> Result<(), String> {
+    let root = PathBuf::from("/var/lib/harness/ui").join(digest.trim_start_matches("sha256:"));
+    fs::create_dir_all(&root).map_err(|err| format!("create {}: {err}", root.display()))?;
+    for (relative, content) in &app.assets {
+        let target = root.join(relative);
+        let parent = target
+            .parent()
+            .ok_or_else(|| format!("invalid asset path '{relative}'"))?;
+        fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
+        fs::write(&target, content).map_err(|err| format!("write {}: {err}", target.display()))?;
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644))
+            .map_err(|err| format!("chmod {}: {err}", target.display()))?;
+    }
+    Ok(())
+}
+
+fn prepare_child() -> std::io::Result<()> {
+    isolate_mounts()?;
+    // SAFETY: called in the forked child before exec; drop supplementary
+    // groups and switch to the agent uid/gid after namespace setup.
+    unsafe {
+        if libc::setgroups(0, std::ptr::null()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::setgid(AGENT_GID) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::setuid(AGENT_UID) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn isolate_mounts() -> std::io::Result<()> {
+    // Private mount namespace: remount /etc read-only and keep the rest of the
+    // rootfs private to the agent. Landlock is the file-level ceiling.
+    // SAFETY: unshare/mount take integer/string arguments; called in the child
+    // before exec, while harnessd is still privileged.
+    unsafe {
+        if libc::unshare(libc::CLONE_NEWNS) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let root = std::ffi::CString::new("/").unwrap();
+        let none = std::ffi::CString::new("none").unwrap();
+        if libc::mount(
+            std::ptr::null(),
+            root.as_ptr(),
+            std::ptr::null(),
+            libc::MS_REC | libc::MS_PRIVATE,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let etc = std::ffi::CString::new("/etc").unwrap();
+        if libc::mount(
+            etc.as_ptr(),
+            etc.as_ptr(),
+            std::ptr::null(),
+            libc::MS_BIND | libc::MS_REC,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::mount(
+            none.as_ptr(),
+            etc.as_ptr(),
+            std::ptr::null(),
+            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY,
+            std::ptr::null(),
+        ) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+fn load_or_create_cap_key() -> Result<Vec<u8>, String> {
+    let path = Path::new(CAP_KEY_PATH);
+    if let Ok(key) = harnessos_cap_token::read_key(path) {
+        return Ok(key);
+    }
+    let mut key = [0u8; 32];
+    use std::io::Read;
+    let mut urandom =
+        fs::File::open("/dev/urandom").map_err(|err| format!("open /dev/urandom: {err}"))?;
+    urandom
+        .read_exact(&mut key)
+        .map_err(|err| format!("read /dev/urandom: {err}"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
+    }
+    fs::write(path, key).map_err(|err| format!("write {}: {err}", path.display()))?;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    Ok(key.to_vec())
+}
+
+fn load_spawn_grants(state_dir: &Path) -> Vec<SpawnGrant> {
+    let path = state_dir.join(SPAWN_GRANTS_FILE);
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    value
+        .as_array()
+        .map(|items| items.iter().filter_map(SpawnGrant::from_json).collect())
+        .unwrap_or_default()
+}
+
+/// Tool capabilities every agent token carries on top of the signed manifest.
+///
+/// MCP tools are discovered dynamically from toold and the read-only system
+/// tools are namespaced under their role agent; the signed built-in manifests
+/// do not enumerate them, so harnessd mints them into the token (which is what
+/// toold/system-agent actually verify). `system.netd` covers `net.status`
+/// (`system.<role>` = role-wide read access).
+const AGENT_EXTRA_TOOL_CAPS: &[&str] = &[
+    "fs.list",
+    "fs.mkdir",
+    "fs.delete",
+    "fs.move",
+    "apply_patch",
+    "ask_user",
+    "todo_write",
+    "session.search",
+    "memory.read",
+    "memory.write",
+    "memory.search",
+    "memory.recall",
+    "skill.list",
+    "skill",
+    "team.read",
+    "team.write",
+    "schedule.create",
+    "schedule.list",
+    "schedule.delete",
+    "storage.status",
+    "storage.list",
+    "storage.checkpoint",
+    "storage.cleanup",
+    "storage.restore",
+    "audit.verify",
+    "audit.tail",
+    "audit.rotate",
+    "audit.export",
+    "security.status",
+    "security.freeze",
+    "security.resume",
+    "security.revoke",
+    "update.status",
+    "update.list",
+    "update.verify",
+    "system.netd",
+    "goal.set",
+    "goal.status",
+    "goal.clear",
+    "mcp.*",
+    "ui.update",
+];
+
+/// Manifest caps plus the dynamic tool namespace above, in manifest order.
+fn dynamic_tool_role(name_or_id: &str) -> Option<&'static str> {
+    match name_or_id {
+        "a-assistant" | "assistant" => Some("assistant"),
+        "a-app-manager" | "app-manager" => Some("app-manager"),
+        _ => None,
+    }
+}
+
+fn regular_catalog_tools() -> Vec<String> {
+    let mut tools: Vec<String> = harnessos_toolhub::names()
+        .into_iter()
+        .filter(|name| !harnessos_toolhub::is_critical(name))
+        .map(ToString::to_string)
+        .collect();
+    if !tools.iter().any(|name| name == "mcp.*") {
+        tools.push("mcp.*".to_string());
+    }
+    tools
+}
+
+/// Tool grant for the two user-facing shipped agents. Identity, ManageApps,
+/// Spawn and critical tool caps still come from the signed manifest; ordinary
+/// tools come from the live catalog so new regular tools need no re-sign.
+fn tools_override_path(id: &AgentId) -> PathBuf {
+    agent_state_dir_path(id).join("tools.override.json")
+}
+
+fn read_regular_override(id: &AgentId) -> Option<Vec<String>> {
+    let text = fs::read_to_string(tools_override_path(id)).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let items = value.get("tools")?.as_array()?;
+    let mut out = Vec::new();
+    for item in items {
+        let Some(name) = item.as_str() else { continue };
+        if harnessos_toolhub::is_critical(name) {
+            continue;
+        }
+        if (name == "mcp.*" || harnessos_toolhub::names().contains(&name))
+            && !out.iter().any(|existing| existing == name)
+        {
+            out.push(name.to_string());
+        }
+    }
+    Some(out)
+}
+
+fn dynamic_tools_for(
+    role: &str,
+    signed_caps: &[String],
+    regular_override: Option<&[String]>,
+) -> Vec<String> {
+    let mut tools = match regular_override {
+        Some(selected) => selected.to_vec(),
+        None => regular_catalog_tools(),
+    };
+    for name in signed_caps {
+        if !harnessos_toolhub::is_critical(name) {
+            continue;
+        }
+        let allowed = match role {
+            "app-manager" => true,
+            "assistant" => matches!(
+                name.as_str(),
+                "agent.spawn" | "agent.call" | "agent.stop" | "agent.interrupt" | "agent.wait"
+            ),
+            _ => false,
+        };
+        if allowed && !tools.iter().any(|existing| existing == name) {
+            tools.push(name.clone());
+        }
+    }
+    tools
+}
+
+fn token_caps_for(acb: &harnessos_agent_core::AgentControlBlock, origin: Origin) -> CapabilitySet {
+    let mut items = acb.caps.as_slice().to_vec();
+    if origin == Origin::Package {
+        if let Some(role) = dynamic_tool_role(acb.id.as_str()) {
+            let signed: Vec<String> = acb
+                .caps
+                .as_slice()
+                .iter()
+                .filter_map(|cap| match cap {
+                    Capability::Tool { name } => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            items.retain(|cap| !matches!(cap, Capability::Tool { .. }));
+            for name in dynamic_tools_for(role, &signed, read_regular_override(&acb.id).as_deref())
+            {
+                items.push(Capability::Tool { name });
+            }
+            if !items
+                .iter()
+                .any(|cap| matches!(cap, Capability::Tool { name } if name == "system.netd"))
+            {
+                items.push(Capability::Tool {
+                    name: "system.netd".to_string(),
+                });
+            }
+            return CapabilitySet::new(items);
+        }
+        // Runtime-only tool caps exist for other signed package agents.
+        for name in AGENT_EXTRA_TOOL_CAPS {
+            if !items
+                .iter()
+                .any(|cap| matches!(cap, Capability::Tool { name: existing } if existing == name))
+            {
+                items.push(Capability::Tool {
+                    name: (*name).to_string(),
+                });
+            }
+        }
+    }
+    CapabilitySet::new(items)
+}
+
+fn write_agent_token(
+    state_dir: &Path,
+    acb: &harnessos_agent_core::AgentControlBlock,
+    key: &[u8],
+    origin: Origin,
+) -> Result<PathBuf, String> {
+    if key.len() != 32 {
+        return Err("cap key is not initialized".to_string());
+    }
+    let payload = CapabilityToken::new(
+        acb.id.as_str(),
+        acb.generation.get(),
+        now_ms() + 86_400_000,
+        token_caps_for(acb, origin),
+    )
+    .map_err(|err| err.to_string())?;
+    // HMAC-sign the final payload: the widened cap set is covered by the
+    // signature, so brokers accept it without trusting the file on disk.
+    let encoded = mint(key, &payload)?;
+    let path = state_dir.join("agent.token");
+    fs::write(&path, encoded).map_err(|err| format!("write {}: {err}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+        .map_err(|err| format!("chmod {}: {err}", path.display()))?;
+    set_owner(&path, AGENT_UID, AGENT_GID)?;
+    Ok(path)
+}
+
+fn prepare_assistant_state(base_state: &Path, dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+    // One-time migration from the pre-P1.5 shared state. New state wins.
+    let old_db = base_state.join("sessions.db");
+    let new_db = dir.join("sessions.db");
+    if !new_db.exists() && old_db.exists() {
+        let _ = fs::copy(&old_db, &new_db);
+    }
+    let old_transcripts = base_state.join("transcripts");
+    let new_transcripts = dir.join("transcripts");
+    if !new_transcripts.exists() && old_transcripts.is_dir() {
+        let _ = copy_dir(&old_transcripts, &new_transcripts);
+    }
+    chown_tree(dir, AGENT_UID, AGENT_GID)?;
+    Ok(())
+}
+
+fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn chown_tree(path: &Path, uid: u32, gid: u32) -> Result<(), String> {
+    set_owner(path, uid, gid)?;
+    if path.is_dir() {
+        for entry in fs::read_dir(path).map_err(|err| format!("read {}: {err}", path.display()))? {
+            let entry = entry.map_err(|err| err.to_string())?;
+            chown_tree(&entry.path(), uid, gid)?;
+        }
+    }
+    Ok(())
+}
+
+fn oci_trust_path() -> PathBuf {
+    let oci = PathBuf::from("/etc/harness/trust/oci.pub");
+    if oci.is_file() {
+        oci
+    } else {
+        PathBuf::from("/etc/harness/trust/agent.pub")
+    }
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn set_owner(path: &Path, uid: u32, gid: u32) -> Result<(), String> {
+    use std::ffi::CString;
+    let c_path = CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| format!("path contains NUL: {}", path.display()))?;
+    // SAFETY: chown on a valid NUL-terminated path; no memory is retained.
+    let rc = unsafe { libc::chown(c_path.as_ptr(), uid, gid) };
+    if rc != 0 {
+        return Err(format!(
+            "chown {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn rpc_socket(socket: &Path, request: &Value) -> Result<Value, String> {
+    rpc_socket_with_timeout(socket, request, Some(Duration::from_secs(1800)))
+}
+
+/// Approval decisions resume the agent loop and may wait until the next
+/// approval or the final answer; there is intentionally no read timeout.
+fn rpc_socket_indefinite(socket: &Path, request: &Value) -> Result<Value, String> {
+    rpc_socket_with_timeout(socket, request, None)
+}
+
+fn rpc_socket_with_timeout(
+    socket: &Path,
+    request: &Value,
+    timeout: Option<Duration>,
+) -> Result<Value, String> {
+    let stream = UnixStream::connect(socket)
+        .map_err(|err| format!("cannot connect {}: {err}", socket.display()))?;
+    if let Some(timeout) = timeout {
+        let _ = stream.set_read_timeout(Some(timeout));
+    }
+    let mut writer = stream.try_clone().map_err(|err| err.to_string())?;
+    writer
+        .write_all(format!("{request}\n").as_bytes())
+        .map_err(|err| format!("write {}: {err}", socket.display()))?;
+    writer.flush().ok();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|err| format!("read {}: {err}", socket.display()))?;
+    let response: Value = serde_json::from_str(line.trim())
+        .map_err(|err| format!("invalid response from {}: {err}", socket.display()))?;
+    if let Some(error) = response.get("error") {
+        return Err(format!("rpc error: {error}"));
+    }
+    Ok(response["result"].clone())
+}
+
+fn new_worker_id() -> Result<AgentId, String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    AgentId::parse(format!("a-worker-{nanos:x}")).map_err(|err| err.to_string())
+}
+
+fn create_cgroup(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|err| format!("create {}: {err}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("chmod {}: {err}", path.display()))?;
+    Ok(())
+}
+
+fn cgroup_inode(path: &Path) -> Result<u64, String> {
+    fs::metadata(path)
+        .map(|meta| meta.ino())
+        .map_err(|err| format!("stat {}: {err}", path.display()))
+}
+
+/// Installed gateway profiles and their egress flag. The forge uses this to
+/// validate a chosen model profile and derive `security.egress`.
+fn gateway_model_catalog() -> crate::agent_forge::ModelCatalog {
+    let mut catalog = crate::agent_forge::ModelCatalog::new();
+    let config_path =
+        std::env::var("HARNESSOS_LLMGW_CONFIG").unwrap_or_else(|_| "/etc/llmgw.json".to_string());
+    if let Ok(effective) = harnessos_llm_config::load(&config_path) {
+        for (name, profile) in &effective.profiles {
+            catalog.insert(
+                name.clone(),
+                profile["data_egress"].as_bool().unwrap_or(false),
+            );
+        }
+    }
+    catalog
+}
+
+/// Gateway profiles from the merged gateway config (base + state overlay) and
+/// the installed system active profile.
+fn gateway_model_state() -> (HashMap<String, Value>, Option<String>) {
+    let config_path =
+        std::env::var("HARNESSOS_LLMGW_CONFIG").unwrap_or_else(|_| "/etc/llmgw.json".to_string());
+    let Ok(effective) = harnessos_llm_config::load(&config_path) else {
+        return (HashMap::new(), None);
+    };
+    let local_model = harnessos_llm_config::local_model_path();
+    let profiles = effective
+        .profiles
+        .iter()
+        .map(|(name, profile)| (name.clone(), profile.clone()))
+        .collect();
+    let active = effective.active_installed(&local_model);
+    (profiles, active)
+}
+
+/// Replace the manifest's single model pin with model-service access (`*`).
+/// The gateway still checks the root-owned agent default/session selection and
+/// the policy-validated profile; the token is the capability ceiling, not the
+/// active choice, and does not go stale when a new OS model is installed.
+fn caps_with_model_access(caps: &CapabilitySet) -> CapabilitySet {
+    let mut max_tokens = 0u32;
+    let mut had_model = false;
+    for cap in caps.as_slice() {
+        if let Capability::Model {
+            max_tokens: tokens, ..
+        } = cap
+        {
+            had_model = true;
+            max_tokens = max_tokens.max(*tokens);
+        }
+    }
+    if !had_model {
+        return caps.clone();
+    }
+    let mut items: Vec<Capability> = caps
+        .as_slice()
+        .iter()
+        .filter(|cap| !matches!(cap, Capability::Model { .. }))
+        .cloned()
+        .collect();
+    items.push(Capability::Model {
+        profile: "*".to_string(),
+        max_tokens,
+    });
+    CapabilitySet::new(items)
+}
+
+/// Tool names handed to `agentd --allowed-tools`.
+///
+/// A `Capability::Spawn` grant already authorizes `agent.spawn`/`agent.call`/
+/// `agent.stop` in the IPC broker, but the model only learns that a tool exists
+/// from this list. The signed built-in manifest carries the spawn cap without
+/// per-tool entries, so the orchestration tools follow the cap instead of
+/// requiring a re-signed manifest.
+fn allowed_tools_for(manifest: &AgentManifest) -> Vec<String> {
+    let caps = manifest.spec.capabilities.as_slice();
+    let signed: Vec<String> = caps
+        .iter()
+        .filter_map(|cap| match cap {
+            Capability::Tool { name } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    if manifest.metadata.origin == Origin::Package {
+        if let Some(role) = dynamic_tool_role(manifest.metadata.name.as_str()) {
+            return dynamic_tools_for(
+                role,
+                &signed,
+                read_regular_override(
+                    &AgentId::parse(format!("a-{}", manifest.metadata.name))
+                        .unwrap_or_else(|_| AgentId::parse("a-assistant").expect("assistant id")),
+                )
+                .as_deref(),
+            );
+        }
+    }
+    let mut tools = signed;
+    // Runtime-only tool caps (memory.*, session.search, ...) are minted into
+    // the token by token_caps_for() but are not part of the signed built-in
+    // manifests; keep the agentd allowlist aligned with the token.
+    let extras: &[&str] = if manifest.metadata.origin == Origin::Package {
+        AGENT_EXTRA_TOOL_CAPS
+    } else {
+        &[]
+    };
+    for name in extras {
+        if !tools.iter().any(|tool| tool == name) {
+            tools.push((*name).to_string());
+        }
+    }
+    if !caps
+        .iter()
+        .any(|cap| matches!(cap, Capability::Spawn { .. }))
+    {
+        return tools;
+    }
+    for name in [
+        "agent.list",
+        "agent.wait",
+        "agent.interrupt",
+        "agent.spawn",
+        "agent.call",
+        "agent.stop",
+        "agent.define",
+        "agent.catalog",
+    ] {
+        if !tools.iter().any(|tool| tool == name) {
+            tools.push(name.to_string());
+        }
+    }
+    tools
+}
+
+impl AgentManager {
+    fn memory_store_for(&self, id: &AgentId) -> Result<harnessos_memory::MemoryStore, String> {
+        let dir = self
+            .state_dir
+            .join("agents")
+            .join(id.as_str())
+            .join("memory");
+        harnessos_memory::MemoryStore::open(&dir)
+    }
+
+    pub fn memory_list_json(
+        &self,
+        id: &AgentId,
+        scope: Option<&str>,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let store = self.memory_store_for(id)?;
+        let scope = scope.filter(|value| !value.trim().is_empty());
+        if let Some(scope) = scope {
+            if !harnessos_memory::SCOPES.contains(&scope) {
+                return Err(format!("unknown memory scope '{scope}'"));
+            }
+        }
+        let limit = limit.clamp(1, 200);
+        let cells = match query.filter(|value| !value.trim().is_empty()) {
+            Some(query) => store.search(query, scope, limit)?,
+            None => store.list(scope, limit, 0)?,
+        };
+        let stats = store.stats()?;
+        let goals = store.open_goals(scope.unwrap_or("session"), 20)?;
+        Ok(json!({
+            "agent": id.as_str(),
+            "cells": cells,
+            "stats": stats,
+            "goals": goals,
+        }))
+    }
+
+    pub fn memory_show_json(&self, id: &AgentId, cell_id: &str) -> Result<Value, String> {
+        let store = self.memory_store_for(id)?;
+        let Some(cell) = store.get(cell_id)? else {
+            return Err(format!("memory cell '{cell_id}' not found"));
+        };
+        let refs = store.links_to(cell_id, None)?;
+        Ok(json!({ "agent": id.as_str(), "cell": cell, "links_to": refs }))
+    }
+
+    pub fn memory_stats_json(&self, id: &AgentId) -> Result<Value, String> {
+        let store = self.memory_store_for(id)?;
+        Ok(json!({ "agent": id.as_str(), "stats": store.stats()? }))
+    }
+
+    pub fn memory_evict_json(
+        &self,
+        id: &AgentId,
+        scope: &str,
+        keep: usize,
+    ) -> Result<Value, String> {
+        if !harnessos_memory::SCOPES.contains(&scope) {
+            return Err(format!("unknown memory scope '{scope}'"));
+        }
+        let store = self.memory_store_for(id)?;
+        let removed = store.evict(scope, keep.clamp(0, 100_000))?;
+        self.audit(
+            "memory",
+            "memory.evict",
+            json!({ "agent": id.as_str(), "scope": scope, "keep": keep, "removed": removed.len() }),
+        );
+        Ok(json!({ "agent": id.as_str(), "scope": scope, "removed": removed }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_memory_manager_is_empty_and_safe() {
+        let manager = AgentManager::in_memory();
+        assert_eq!(manager.list_json(), json!([]));
+        assert!(manager
+            .inspect_json(&AgentId::parse("a-missing").unwrap())
+            .is_err());
+    }
+
+    #[test]
+    fn builtin_app_manager_resolves_without_catalog_copy() {
+        let manager = AgentManager::in_memory();
+        let id = AgentId::parse("a-app-manager").unwrap();
+        let manifest = manager
+            .manifest_for(&id)
+            .expect("manifest lookup")
+            .expect("built-in app-manager manifest");
+        assert_eq!(manifest.metadata.name, "app-manager");
+        assert_eq!(manifest.spec.security.egress, "allowlist");
+        let models = manager.agent_models_json();
+        assert!(models
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["agent"] == "a-app-manager"));
+    }
+
+    #[test]
+    fn builtin_system_agents_cannot_be_removed() {
+        let mut manager = AgentManager::in_memory();
+        for raw in ["a-assistant", "a-app-manager"] {
+            let id = AgentId::parse(raw).unwrap();
+            let err = manager.remove_agent(&id).unwrap_err();
+            assert!(err.contains("cannot be removed"), "{raw}: {err}");
+        }
+    }
+
+    #[test]
+    fn chat_rpc_forwards_traceparent() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let socket = std::env::temp_dir().join(format!("harness-chat-{nanos}.sock"));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let traceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
+        let expected = traceparent.to_string();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains(&expected), "{line}");
+            let response = json!({"jsonrpc":"2.0","id":1,"result":{"status":"final"}});
+            stream
+                .write_all(format!("{response}\n").as_bytes())
+                .unwrap();
+        });
+        let result = rpc_chat_session(&socket, "hi", Some(traceparent), None).unwrap();
+        assert_eq!(result["status"], "final");
+        handle.join().unwrap();
+        let _ = std::fs::remove_file(socket);
+    }
+
+    #[test]
+    fn token_model_capability_grants_model_access_without_pinning() {
+        let worker = worker_coder_manifest().unwrap();
+        let assistant = assistant_manifest(&worker).unwrap();
+        let caps = caps_with_model_access(&assistant.spec.capabilities);
+        let models: Vec<&str> = caps
+            .as_slice()
+            .iter()
+            .filter_map(|cap| match cap {
+                Capability::Model { profile, .. } => Some(profile.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(models, vec!["*"]);
+        assert!(
+            caps.as_slice()
+                .iter()
+                .any(|cap| matches!(cap, Capability::Spawn { .. })),
+            "spawn cap must survive the model capability rewrite"
+        );
+        assert!(caps
+            .as_slice()
+            .iter()
+            .any(|cap| matches!(cap, Capability::Tool { name } if name == "calc")));
+    }
+
+    #[test]
+    fn agents_without_model_keep_caps_unchanged() {
+        let worker = worker_coder_manifest().unwrap();
+        let assistant = assistant_manifest(&worker).unwrap();
+        let no_model = CapabilitySet::new(
+            assistant
+                .spec
+                .capabilities
+                .as_slice()
+                .iter()
+                .filter(|cap| !matches!(cap, Capability::Model { .. }))
+                .cloned()
+                .collect(),
+        );
+        let caps = caps_with_model_access(&no_model);
+        let models = caps
+            .as_slice()
+            .iter()
+            .filter(|cap| matches!(cap, Capability::Model { .. }))
+            .count();
+        assert_eq!(models, 0);
+        assert_eq!(caps.as_slice().len(), no_model.as_slice().len());
+    }
+
+    #[test]
+    fn spawn_capability_advertises_orchestration_tools() {
+        let worker = worker_coder_manifest().unwrap();
+        let assistant = assistant_manifest(&worker).unwrap();
+        let assistant_tools = allowed_tools_for(&assistant);
+        for name in [
+            "agent.list",
+            "agent.wait",
+            "agent.interrupt",
+            "agent.spawn",
+            "agent.call",
+            "agent.stop",
+        ] {
+            assert!(
+                assistant_tools.iter().any(|tool| tool == name),
+                "assistant must see {name}, got {assistant_tools:?}"
+            );
+        }
+        assert!(assistant_tools.iter().any(|tool| tool == "calc"));
+
+        // Workers hold no spawn cap, so they must not see the tools at all.
+        let worker_tools = allowed_tools_for(&worker);
+        assert!(!worker_tools.iter().any(|tool| tool.starts_with("agent.")));
+
+        // An explicit tool entry must not be duplicated by the spawn mapping.
+        let mut with_entry = assistant.clone();
+        let mut caps = assistant.spec.capabilities.as_slice().to_vec();
+        if !caps
+            .iter()
+            .any(|cap| matches!(cap, Capability::Tool { name } if name == "agent.spawn"))
+        {
+            caps.push(Capability::Tool {
+                name: "agent.spawn".to_string(),
+            });
+        }
+        with_entry.spec.capabilities = harnessos_agent_core::CapabilitySet::new(caps);
+        let tools = allowed_tools_for(&with_entry);
+        assert_eq!(
+            tools
+                .iter()
+                .filter(|tool| tool.as_str() == "agent.spawn")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn sh_agents_use_dynamic_regular_tools_and_signed_critical_core() {
+        let worker = worker_coder_manifest().unwrap();
+        let assistant = assistant_manifest(&worker).unwrap();
+        let assistant_tools = allowed_tools_for(&assistant);
+        assert!(assistant_tools.iter().any(|tool| tool == "memory.search"));
+        assert!(assistant_tools.iter().any(|tool| tool == "memory.recall"));
+        assert!(assistant_tools.iter().any(|tool| tool == "agent.spawn"));
+        assert!(!assistant_tools.iter().any(|tool| tool == "app.install"));
+        assert!(!assistant_tools.iter().any(|tool| tool == "agent.define"));
+        assert!(!assistant_tools.iter().any(|tool| tool == "pkg.install"));
+
+        let manager = app_manager_manifest(&worker).unwrap();
+        let manager_tools = allowed_tools_for(&manager);
+        for name in ["app.install", "app.update", "app.remove", "agent.define"] {
+            assert!(manager_tools.iter().any(|tool| tool == name), "{name}");
+        }
+        assert!(manager_tools.iter().any(|tool| tool == "memory.search"));
+    }
+
+    #[test]
+    fn package_regular_tool_override_cannot_grant_critical_tools() {
+        let worker = worker_coder_manifest().unwrap();
+        let assistant = assistant_manifest(&worker).unwrap();
+        let signed: Vec<String> = assistant
+            .spec
+            .capabilities
+            .as_slice()
+            .iter()
+            .filter_map(|cap| match cap {
+                Capability::Tool { name } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let selected = vec!["fs.read".to_string(), "mcp.*".to_string()];
+        let tools = dynamic_tools_for("assistant", &signed, Some(&selected));
+        assert!(tools.iter().any(|tool| tool == "fs.read"));
+        assert!(tools.iter().any(|tool| tool == "mcp.*"));
+        assert!(tools.iter().any(|tool| tool == "agent.spawn"));
+        assert!(!tools.iter().any(|tool| tool == "memory.search"));
+        assert!(!tools.iter().any(|tool| tool == "app.install"));
+        let manager_signed: Vec<String> = app_manager_manifest(&worker)
+            .unwrap()
+            .spec
+            .capabilities
+            .as_slice()
+            .iter()
+            .filter_map(|cap| match cap {
+                Capability::Tool { name } => Some((*name).to_string()),
+                _ => None,
+            })
+            .collect();
+        let manager_tools = dynamic_tools_for("app-manager", &manager_signed, Some(&selected));
+        assert!(manager_tools.iter().any(|tool| tool == "app.install"));
+        assert!(manager_tools.iter().any(|tool| tool == "agent.define"));
+        assert!(!manager_tools.iter().any(|tool| tool == "memory.search"));
+    }
+
+    #[test]
+    fn app_manager_token_caps_include_regular_and_critical_tools() {
+        let worker = worker_coder_manifest().unwrap();
+        let manager = app_manager_manifest(&worker).unwrap();
+        let acb = manager
+            .to_acb(
+                AgentId::parse("a-app-manager").unwrap(),
+                harnessos_agent_core::ContextId::parse("ctx-app-manager").unwrap(),
+                harnessos_agent_core::TraceId::parse("t-app-manager").unwrap(),
+            )
+            .unwrap();
+        let caps = token_caps_for(&acb, Origin::Package);
+        let tools: Vec<&str> = caps
+            .as_slice()
+            .iter()
+            .filter_map(|cap| match cap {
+                Capability::Tool { name } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        for name in [
+            "skill",
+            "app.verify",
+            "agent.define",
+            "app.install",
+            "memory.search",
+        ] {
+            assert!(tools.contains(&name), "missing {name}: {tools:?}");
+        }
+    }
+
+    #[test]
+    fn local_agent_tools_come_only_from_manifest() {
+        let mut local = worker_coder_manifest().unwrap();
+        local.metadata.origin = Origin::Local;
+        let tools = allowed_tools_for(&local);
+        // Runtime extras are only for signed package agents; local T3 settings
+        // (the manifest tool checkboxes) are authoritative.
+        assert!(!tools.iter().any(|tool| tool == "memory.read"), "{tools:?}");
+        assert!(!tools.iter().any(|tool| tool == "skill"), "{tools:?}");
+
+        let worker = worker_coder_manifest().unwrap();
+        let assistant = assistant_manifest(&worker).unwrap();
+        let package_tools = allowed_tools_for(&assistant);
+        assert!(package_tools.iter().any(|tool| tool == "memory.read"));
+    }
+
+    #[test]
+    fn agent_define_from_agent_installs_local_t3_manifest() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("harness-forge-{nanos}"));
+        fs::create_dir_all(root.join("manifests")).unwrap();
+        let seed = [7u8; 32];
+        let public_hex = hex_lower(&harnessos_oci::public_key_from_seed(&seed));
+        let pub_path = root.join("agent-local.pub");
+        fs::write(&pub_path, format!("{public_hex}\n")).unwrap();
+        std::env::set_var("HARNESSOS_LOCAL_AGENT_PUB", &pub_path);
+
+        let mut manager = AgentManager::in_memory();
+        manager.state_dir = root.clone();
+        manager.catalog_dir = root.join("manifests");
+        manager.local_signer = Some(LocalSigner {
+            seed,
+            public_hex: public_hex.clone(),
+        });
+        let caller = AgentId::parse("a-assistant").unwrap();
+        let value = manager
+            .define_from_agent(
+                &caller,
+                &json!({
+                    "name": "test-worker",
+                    "goal": "Do a bounded job inside the work directory",
+                    "tools": ["fs.read", "fs.write"],
+                    "paths": ["/work"],
+                    "spawn": true
+                }),
+            )
+            .unwrap();
+        assert_eq!(value["id"], json!("a-test-worker"));
+        assert_eq!(value["spawnable"], json!(true));
+        let installed = manager.catalog_json();
+        assert_eq!(installed[0]["origin"], json!("local"));
+        assert_eq!(installed[0]["trust"], json!("T3"));
+        assert_eq!(installed[0]["exposure"], json!("none"));
+        let digest =
+            harnessos_agent_core::Digest::parse(value["digest"].as_str().unwrap()).unwrap();
+        assert!(manager.has_spawn_grant(&caller, &digest));
+
+        // Operator-reserved tools remain un-grantable even when the built-in
+        // assistant holds every ordinary tool cap.
+        let err = manager
+            .define_from_agent(
+                &caller,
+                &json!({
+                    "name": "pkg-worker",
+                    "goal": "Install a package from a draft",
+                    "tools": ["pkg.install"],
+                    "paths": ["/work"]
+                }),
+            )
+            .unwrap_err();
+        assert!(err.contains("reserved"), "{err}");
+
+        std::env::remove_var("HARNESSOS_LOCAL_AGENT_PUB");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn spawn_grants_are_scoped_expiring_and_revocable() {
+        let mut manager = AgentManager::in_memory();
+        let worker = worker_coder_manifest().unwrap();
+        let parent = AgentId::parse("a-assistant").unwrap();
+        let digest = worker.metadata.digest.clone();
+        manager.add_spawn_grant(&parent, &digest, "worker-coder", "approval-1");
+        assert!(manager.has_spawn_grant(&parent, &digest));
+        assert!(!manager.has_spawn_grant(&AgentId::parse("a-other").unwrap(), &digest));
+
+        // Expired grants are ignored and pruned from the listing.
+        manager.spawn_grants[0].expires_ms = 1;
+        assert!(!manager.has_spawn_grant(&parent, &digest));
+        assert_eq!(manager.spawn_grants_json(Some(parent.as_str())), json!([]));
+
+        manager.add_spawn_grant(&parent, &digest, "worker-coder", "approval-2");
+        assert_eq!(manager.revoke_spawn_grants(Some(parent.as_str()), None), 1);
+        assert!(!manager.has_spawn_grant(&parent, &digest));
+    }
+
+    #[test]
+    fn resolve_installed_resolves_builtin_and_rejects_unknown() {
+        let manager = AgentManager::in_memory();
+        let worker = manager.resolve_installed("worker-coder").unwrap();
+        assert_eq!(worker.metadata.name, "worker-coder");
+        assert_eq!(
+            manager
+                .resolve_installed("a-assistant")
+                .unwrap()
+                .metadata
+                .name,
+            "assistant"
+        );
+        assert_eq!(
+            manager
+                .resolve_installed("assistant")
+                .unwrap()
+                .metadata
+                .name,
+            "assistant"
+        );
+        assert_eq!(
+            manager
+                .resolve_installed("a-app-manager")
+                .unwrap()
+                .metadata
+                .name,
+            "app-manager"
+        );
+        assert_eq!(
+            manager
+                .resolve_installed("app-manager")
+                .unwrap()
+                .metadata
+                .name,
+            "app-manager"
+        );
+        assert!(manager.resolve_installed("a-missing").is_err());
+        assert!(manager
+            .resolve_installed(
+                "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn in_memory_stop_is_idempotent() {
+        let mut manager = AgentManager::in_memory();
+        manager.stop().unwrap();
+        manager.stop().unwrap();
+    }
+
+    fn register_agent(manager: &mut AgentManager, id: &str, restart: RestartPolicy) -> AgentId {
+        let worker = worker_coder_manifest().unwrap();
+        let assistant = assistant_manifest(&worker).unwrap();
+        let agent_id = AgentId::parse(id).unwrap();
+        let context = harnessos_agent_core::ContextId::parse(format!("ctx-{id}")).unwrap();
+        let trace = harnessos_agent_core::TraceId::parse(format!("t-{id}")).unwrap();
+        let mut acb = assistant.to_acb(agent_id.clone(), context, trace).unwrap();
+        acb.restart = restart;
+        manager.registry.insert(acb).unwrap();
+        agent_id
+    }
+
+    #[test]
+    fn restart_backoff_is_tracked_per_agent() {
+        let mut manager = AgentManager::in_memory();
+        manager.intentional_stop = false;
+        let exponential = RestartPolicy::Exponential {
+            max_restarts: 5,
+            base_ms: 500,
+        };
+        let a = register_agent(&mut manager, "a-assistant", exponential);
+        let b = register_agent(&mut manager, "a-other", exponential);
+        let once = register_agent(
+            &mut manager,
+            "a-once",
+            RestartPolicy::NTimes { max_restarts: 1 },
+        );
+        let never = register_agent(&mut manager, "a-worker-1", RestartPolicy::Never);
+
+        manager.schedule_restart(&a);
+        manager.schedule_restart(&a);
+        manager.schedule_restart(&b);
+        manager.schedule_restart(&once);
+        manager.schedule_restart(&once);
+        manager.schedule_restart(&never);
+
+        let state_a = manager.restarts.get(&a).expect("a scheduled");
+        let state_b = manager.restarts.get(&b).expect("b scheduled");
+        // Each agent owns its attempt counter: a was rescheduled twice, b once.
+        assert_eq!(state_a.attempts, 2);
+        assert_eq!(state_b.attempts, 1);
+        // Exponential backoff grows with the per-agent attempt count
+        // (base<<shift): a's second arming waits longer than b's first.
+        assert!(state_a.next_restart.expect("a timer") > state_b.next_restart.expect("b timer"));
+        // A capped policy stops arming after its budget.
+        assert_eq!(manager.restarts.get(&once).expect("once armed").attempts, 1);
+        // `Never` agents are never scheduled at all.
+        assert!(!manager.restarts.contains_key(&never));
+    }
+
+    #[test]
+    fn approve_uses_the_registered_agent_socket() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let socket = std::env::temp_dir().join(format!("harness-approve-{nanos}.sock"));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("\"method\":\"approve\""), "{line}");
+            assert!(line.contains("s-42"), "{line}");
+            let response = json!({"jsonrpc":"2.0","id":1,"result":{"status":"approved"}});
+            stream
+                .write_all(format!("{response}\n").as_bytes())
+                .unwrap();
+        });
+        let mut manager = AgentManager::in_memory();
+        manager.intentional_stop = false;
+        let worker = worker_coder_manifest().unwrap();
+        let manifest = assistant_manifest(&worker).unwrap();
+        let id = AgentId::parse("a-worker-1").unwrap();
+        let context = harnessos_agent_core::ContextId::parse("ctx-worker").unwrap();
+        let trace = harnessos_agent_core::TraceId::parse("t-worker").unwrap();
+        let acb = manifest.to_acb(id.clone(), context, trace).unwrap();
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg("sleep 5")
+            .spawn()
+            .expect("spawn helper");
+        manager.processes.insert(
+            id.clone(),
+            AgentProcess {
+                child,
+                cgroup: PathBuf::new(),
+                socket: socket.clone(),
+                state_dir: PathBuf::new(),
+                manifest,
+                role_label: "worker".to_string(),
+                intentional_stop: false,
+            },
+        );
+        let _ = acb;
+
+        // The generic approve finds the process socket by agent id.
+        let value = manager.approve(&id, "s-42", true, None, None).unwrap();
+        assert_eq!(value["status"], "approved");
+        handle.join().unwrap();
+
+        // A non-default agent without a live process has no socket.
+        let ghost = AgentId::parse("a-ghost").unwrap();
+        assert!(manager.approve(&ghost, "s-1", true, None, None).is_err());
+
+        if let Some(mut process) = manager.processes.remove(&id) {
+            let _ = process.child.kill();
+            let _ = process.child.wait();
+        }
+        let _ = std::fs::remove_file(socket);
+    }
+
+    #[test]
+    fn agent_token_caps_roundtrip_include_system_netd() {
+        let worker = worker_coder_manifest().unwrap();
+        let assistant = assistant_manifest(&worker).unwrap();
+        let id = AgentId::parse("a-assistant").unwrap();
+        let context = harnessos_agent_core::ContextId::parse("ctx-assistant").unwrap();
+        let trace = harnessos_agent_core::TraceId::parse("t-assistant").unwrap();
+        let acb = assistant.to_acb(id, context, trace).unwrap();
+        let token = CapabilityToken::new(
+            acb.id.as_str(),
+            acb.generation.get(),
+            now_ms() + 60_000,
+            token_caps_for(&acb, Origin::Package),
+        )
+        .unwrap();
+        let key = [9u8; 32];
+        let encoded = mint(&key, &token).unwrap();
+        let verified = harnessos_cap_token::verify(&key, &encoded, now_ms()).unwrap();
+        // S1 tail: net.status is authorised by the `system.netd` role cap.
+        assert!(verified.has_tool("system.netd"));
+        // Manifest caps survive, and dynamic namespaces stay available.
+        assert!(verified.has_tool("calc"));
+        assert!(verified.has_tool("mcp.echo.echo"));
+        assert!(verified
+            .caps
+            .as_slice()
+            .iter()
+            .any(|cap| matches!(cap, Capability::Spawn { .. })));
+        // A cap listed twice by the manifest is not duplicated by the extras.
+        let calc = verified
+            .caps
+            .as_slice()
+            .iter()
+            .filter(|cap| matches!(cap, Capability::Tool { name } if name == "calc"))
+            .count();
+        assert_eq!(calc, 1);
+    }
+}

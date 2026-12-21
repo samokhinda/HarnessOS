@@ -1,0 +1,30 @@
+[package]
+name = "harnessos-harnessd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HarnessOS service supervisor, config, health checks, control API"
+
+[[bin]]
+name = "harnessd"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+serde_json.workspace = true
+harnessos-config = { path = "../config" }
+harnessos-llm-config = { path = "../llm-config" }
+harnessos-llm = { path = "../llm-client" }
+harnessos-agent-core = { path = "../agent-core" }
+harnessos-agent-ui = { path = "../agent-ui" }
+harnessos-agent-registry = { path = "../agent-registry" }
+harnessos-audit = { path = "../audit" }
+harnessos-memory = { path = "../harnessos-memory" }
+harnessos-cap-token = { path = "../cap-token" }
+harnessos-observability = { path = "../observability" }
+harnessos-oci = { path = "../oci" }
+harnessos-packages = { path = "../packages" }
+harnessos-toolhub = { path = "../toolhub" }
+sha2 = "0.10"
+ed25519-compact = { version = "2.6", default-features = false, features = ["std"] }

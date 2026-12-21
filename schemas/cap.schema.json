@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/schemas/cap.schema.json",
+  "title": "HarnessOS agent capability",
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Content digest in sha256:<64 lowercase hex> form"
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^a-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+    },
+    "path_rights": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["read", "write", "execute"],
+      "properties": {
+        "read": { "type": "boolean" },
+        "write": { "type": "boolean" },
+        "execute": { "type": "boolean" }
+      },
+      "anyOf": [
+        { "properties": { "read": { "const": true } } },
+        { "properties": { "write": { "const": true } } },
+        { "properties": { "execute": { "const": true } } }
+      ]
+    },
+    "capability": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "path", "rights"],
+          "properties": {
+            "type": { "const": "path" },
+            "path": { "type": "string", "pattern": "^/" },
+            "rights": { "$ref": "#/$defs/path_rights" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "host", "port", "proto"],
+          "properties": {
+            "type": { "const": "net" },
+            "host": { "type": "string", "minLength": 1 },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "proto": { "enum": ["tcp", "udp"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "name"],
+          "properties": {
+            "type": { "const": "tool" },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Tool name. System roles reuse this kind for privileged sockets: `system.<role>` grants the role's read-only methods, `system.<role>.<method>` grants one method, and a bare method name (`storage.status`, `audit.tail`, …) matches the same-named read-only tool. Mutating system methods are never granted by a token and stay root/console-only."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "profile", "max_tokens"],
+          "properties": {
+            "type": { "const": "model" },
+            "profile": { "type": "string", "minLength": 1 },
+            "max_tokens": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "peer"],
+          "properties": {
+            "type": { "const": "ipc" },
+            "peer": { "$ref": "#/$defs/agent_id" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "manifest_digest"],
+          "properties": {
+            "type": { "const": "spawn" },
+            "manifest_digest": { "$ref": "#/$defs/digest" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "namespace"],
+          "properties": {
+            "type": { "const": "state" },
+            "namespace": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "scope"],
+          "properties": {
+            "type": { "const": "secret" },
+            "scope": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    }
+  }
+}

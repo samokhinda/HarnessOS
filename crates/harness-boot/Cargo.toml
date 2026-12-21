@@ -1,0 +1,14 @@
+[package]
+name = "harnessos-boot"
+version = "1.12.6-beta.1"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "HarnessBoot"
+path = "src/main.rs"
+
+[dependencies]
+uefi = { version = "0.26", features = ["alloc", "global_allocator"] }
+
+[workspace]

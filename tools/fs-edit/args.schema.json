@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "fs.edit arguments",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["path", "old_string", "new_string"],
+  "properties": {
+    "path": { "type": "string", "pattern": "^/work(/.*)?$" },
+    "old_string": { "type": "string", "minLength": 1, "maxLength": 1048576 },
+    "new_string": { "type": "string", "maxLength": 1048576 },
+    "replace_all": { "type": "boolean", "default": false }
+  }
+}

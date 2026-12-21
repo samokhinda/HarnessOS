@@ -1,0 +1,18 @@
+# HarnessOS tool manifest (.tool/tool.toml)
+name = "fs.write"
+version = "0.1.0"
+description = "Write a UTF-8 text file under /work"
+exec = "/usr/lib/harness/tools/fs.write/fs-write"
+transport = "stdio"
+schema = "/usr/lib/harness/tools/fs.write/args.schema.json"
+
+[permissions]
+read = ["/work"]
+write = ["/work"]
+net = false
+
+[limits]
+mem_mb = 64
+cpu_ms = 2000
+pids = 4
+fsize_mb = 8

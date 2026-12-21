@@ -1,0 +1,18 @@
+[package]
+name = "harnessos-tool-fs-read"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+description = "Example HarnessOS tool: read a UTF-8 file under /work"
+
+[[bin]]
+name = "fs-read"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+# Standalone crate: tools are built and shipped independently of the harness
+# workspace so that tool packs can be versioned and signed separately.
+[workspace]

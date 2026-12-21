@@ -1,0 +1,28 @@
+[package]
+name = "harnessos-agentd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HarnessOS agent runtime: ReAct loop, context, sessions, budgets, approvals"
+
+[[bin]]
+name = "agentd"
+path = "src/main.rs"
+
+[dependencies]
+harnessos-audit = { path = "../audit" }
+harnessos-observability = { path = "../observability" }
+harnessos-config = { path = "../config" }
+harnessos-llm = { path = "../llm-client" }
+harnessos-llm-config = { path = "../llm-config" }
+harnessos-policy = { path = "../policy" }
+harnessos-net-policy = { path = "../net-policy" }
+harnessos-session = { path = "../session" }
+harnessos-memory = { path = "../harnessos-memory" }
+harnessos-toolhub = { path = "../toolhub" }
+harnessos-agent-ui = { path = "../agent-ui" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json.workspace = true
+sha2 = "0.10"
+libc.workspace = true

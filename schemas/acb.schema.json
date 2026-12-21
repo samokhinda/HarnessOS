@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/schemas/acb.schema.json",
+  "title": "HarnessOS Agent Control Block",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id", "generation", "kind", "trust", "manifest_digest", "image_digest",
+    "caps", "resources", "context", "model", "state", "restart", "trace"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^a-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" },
+    "generation": { "type": "integer", "minimum": 1 },
+    "cgroup_id": { "type": ["integer", "null"], "minimum": 1 },
+    "pid": { "type": ["integer", "null"], "minimum": 1 },
+    "parent": {
+      "type": ["string", "null"],
+      "pattern": "^a-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+    },
+    "kind": { "enum": ["system", "app", "tool", "guardian"] },
+    "trust": { "enum": ["T0", "T1", "T2", "T3", "T4"] },
+    "manifest_digest": { "$ref": "cap.schema.json#/$defs/digest" },
+    "image_digest": { "$ref": "cap.schema.json#/$defs/digest" },
+    "caps": {
+      "type": "array",
+      "items": { "$ref": "cap.schema.json#/$defs/capability" }
+    },
+    "resources": { "$ref": "agent.schema.json#/$defs/resources" },
+    "context": { "type": "string", "pattern": "^ctx-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" },
+    "model": { "$ref": "agent.schema.json#/$defs/model" },
+    "state": {
+      "enum": ["created", "admitted", "ready", "running", "waiting", "suspended", "terminated", "failed"]
+    },
+    "restart": { "$ref": "agent.schema.json#/$defs/restart" },
+    "trace": { "type": "string", "pattern": "^t-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "state": { "enum": ["running", "waiting", "suspended"] } }, "required": ["state"] },
+      "then": {
+        "required": ["cgroup_id", "pid"],
+        "properties": { "cgroup_id": { "type": "integer" }, "pid": { "type": "integer" } }
+      }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["created", "admitted"] } }, "required": ["state"] },
+      "then": { "properties": { "pid": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["terminated", "failed"] } }, "required": ["state"] },
+      "then": { "properties": { "pid": { "type": "null" } } }
+    }
+  ]
+}

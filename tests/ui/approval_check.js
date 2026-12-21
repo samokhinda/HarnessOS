@@ -1,0 +1,25 @@
+const { chromium } = require('playwright');
+const path = require('path');
+(async () => {
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('dialog', (dialog) => { errors.push('unexpected dialog: ' + dialog.message()); dialog.dismiss(); });
+  await page.goto('http://127.0.0.1:18096/?lang=ru', { waitUntil: 'networkidle' });
+  await page.waitForSelector('.agent-window[data-agent-id="a-assistant"]', { timeout: 5000 });
+  const win = page.locator('.agent-window[data-agent-id="a-assistant"]');
+  await win.locator('.agent-window-input').fill('approval-test');
+  await win.locator('.agent-window-input').press('Enter');
+  const slot = win.locator('.agent-window-approval');
+  await slot.locator('.approval-card').waitFor({ timeout: 5000 });
+  const text = await slot.locator('.approval-card').innerText();
+  const button = await slot.locator('.approval-actions button.primary').innerText();
+  await page.screenshot({ path: 'tests/ui/screenshots/approval-1440x900.png' });
+  await slot.locator('.approval-actions button.primary').click();
+  await page.waitForTimeout(500);
+  const after = await slot.innerText();
+  console.log(JSON.stringify({ button, hasCard: text.includes('Требуется подтверждение'), after, pageErrors: errors }));
+  await browser.close();
+  if (!text.includes('Требуется подтверждение') || button !== 'Подтвердить действие' || !after.includes('подтверждено') || errors.length) process.exit(1);
+})();

@@ -1,0 +1,41 @@
+name: hardening
+
+on:
+  workflow_dispatch:
+    inputs:
+      soak_iterations:
+        description: "tool calls in the guest soak"
+        required: false
+        default: "200"
+      fuzz_iterations:
+        description: "random inputs per parser target"
+        required: false
+        default: "2000"
+
+permissions:
+  contents: read
+
+jobs:
+  chaos-soak-fuzz:
+    name: chaos + soak + fuzz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build environment
+        run: make bootstrap
+
+      - name: Build image and A/B slots
+        run: |
+          make docker-build
+          make docker-slots
+
+      - name: Chaos scenarios (kill -9, disk full, power loss)
+        run: make docker-chaos
+
+      - name: Guest soak
+        run: ITER=${{ github.event.inputs.soak_iterations }} make docker-soak-guest
+
+      - name: Parser fuzzing
+        run: ITER=${{ github.event.inputs.fuzz_iterations }} make docker-fuzz

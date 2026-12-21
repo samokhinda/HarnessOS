@@ -1,0 +1,263 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/schemas/agent-draft.schema.json",
+  "title": "HarnessOS agent draft (model-facing request)",
+  "description": "A request to define a new local agent. It is NOT a manifest: the OS compiles it into a signed harness/v2 Agent manifest, attenuating every field against the caller's own capabilities.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "goal"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,30}$",
+      "description": "Slug; the OS installs it as agent id a-<name>."
+    },
+    "goal": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 1024,
+      "description": "What the agent must do, including input and output locations."
+    },
+    "tools": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "type": "string",
+        "minLength": 2,
+        "maxLength": 64
+      },
+      "description": "Tool names to grant. Must be a subset of the caller's tool capabilities; an unknown or ungranted name is rejected with the allowed list."
+    },
+    "paths": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^/"
+              },
+              "read": {
+                "type": "boolean",
+                "default": true
+              },
+              "write": {
+                "type": "boolean",
+                "default": false
+              },
+              "execute": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        ]
+      },
+      "description": "Path capabilities. A bare string means read+write. Every path must be under one of the caller's path capabilities; /etc, /boot, /dev and /var/lib/harness are never grantable."
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "auto",
+            "local",
+            "none"
+          ]
+        },
+        "profile": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 32768
+        }
+      },
+      "description": "Omit to inherit the caller's model capability (clamped to its max_tokens)."
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu_ms": {
+          "type": "integer",
+          "minimum": 1000
+        },
+        "mem_mb": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 4096
+        },
+        "pids": {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 512
+        },
+        "tokens_in": {
+          "type": "integer",
+          "minimum": 1000
+        },
+        "tokens_out": {
+          "type": "integer",
+          "minimum": 1000
+        },
+        "wall_ms": {
+          "type": "integer",
+          "minimum": 1000
+        },
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "description": "Clamped to the caller's resources and the OS default budget."
+    },
+    "exposure": {
+      "enum": [
+        "none",
+        "user",
+        "ipc"
+      ],
+      "default": "none",
+      "description": "Root/operator drafts only. Agent-initiated drafts are forced to none and the operator promotes the agent explicitly."
+    },
+    "lifecycle": {
+      "enum": [
+        "ephemeral",
+        "persistent"
+      ],
+      "default": "ephemeral",
+      "description": "ephemeral agents end after their task; persistent ones are restarted by the supervisor."
+    },
+    "thinking": {
+      "type": "boolean"
+    },
+    "spawn": {
+      "type": "boolean",
+      "default": false,
+      "description": "If true, the operator approval also issues a 24h spawn grant for the new agent's exact digest, so the caller can start it with agent.spawn."
+    },
+    "ui": {
+      "type": "object",
+      "description": "Optional A2UI 1.0 application contract: protocol, catalog, messages, actions, auto. Validated and signed with the manifest; unknown components/functions and actions outside the draft tools are rejected.",
+      "additionalProperties": true
+    },
+    "icon": {
+      "$ref": "agent.schema.json#/$defs/icon"
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "chat": {
+          "type": "boolean"
+        },
+        "sidebar": {
+          "type": "boolean"
+        }
+      },
+      "description": "Optional application window composition."
+    },
+    "access": {
+      "enum": [
+        "read-only",
+        "workspace",
+        "full"
+      ],
+      "description": "Default session access mode for the application."
+    },
+    "network": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "oneOf": [
+          {
+            "type": "string",
+            "pattern": "^[^\\s:]+:[0-9]{1,5}$"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "host",
+              "port"
+            ],
+            "properties": {
+              "host": {
+                "type": "string",
+                "minLength": 1
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "proto": {
+                "enum": [
+                  "tcp",
+                  "udp"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "description": "Per-agent network capabilities; an ordinary agent may only request entries covered by its parent. The operator/app-manager may author new grants under approval."
+    },
+    "runtimes": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "agent.schema.json#/$defs/runtime"
+          }
+        ]
+      },
+      "description": "Declarative runtime requirements; ordinary agents may only repeat parent entries."
+    },
+    "services": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "agent.schema.json#/$defs/service"
+      },
+      "description": "Declarative services; ordinary agents may only repeat parent services. Execution is provided by the Stage 1 service runtime."
+    },
+    "schedule": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "agent.schema.json#/$defs/schedule"
+      },
+      "description": "App-level schedule; only the operator or app-manager (ManageApps) may author it."
+    },
+    "dependencies": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "agent.schema.json#/$defs/dependency"
+      },
+      "description": "Package dependencies; ordinary agents may only repeat parent entries."
+    }
+  }
+}

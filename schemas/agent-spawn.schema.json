@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/schemas/agent-spawn.schema.json",
+  "title": "HarnessOS agent.spawn request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifest", "caps"],
+  "properties": {
+    "parent": {
+      "type": ["string", "null"],
+      "pattern": "^a-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+    },
+    "manifest": { "$ref": "agent.schema.json" },
+    "caps": {
+      "type": "array",
+      "items": { "$ref": "cap.schema.json#/$defs/capability" }
+    },
+    "idempotency_key": { "type": "string", "minLength": 1, "maxLength": 128 }
+  }
+}

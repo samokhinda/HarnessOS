@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/agent-core",
+    "crates/agent-ui",
+    "crates/agent-registry",
+    "crates/cap-token",
+    "crates/audit",
+    "crates/session",
+    "crates/toolhub",
+    "crates/net-policy",
+    "crates/config",
+    "crates/llm-config",
+    "crates/harnessos-memory",
+    "crates/llm-client",
+    "crates/pid1",
+    "crates/harnessd",
+    "crates/agentd",
+    "crates/agent-runtime",
+    "crates/system-agent",
+    "crates/update-apply",
+    "crates/observability",
+    "crates/oci",
+    "crates/packages",
+    "crates/harnessui-broker",
+    "crates/harnessui",
+    "crates/toold",
+    "crates/policy",
+    "crates/harnessctl",
+    "crates/llmgw",
+    "crates/webgw",
+    "crates/secret",
+    "installer",
+]
+
+[workspace.package]
+version = "1.12.6-beta.1"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+authors = ["HarnessOS contributors"]
+
+[workspace.dependencies]
+# Deliberately small dependency set (ADR-0002): libc for raw syscalls in pid1,
+# serde_json for the harnessd control API. Everything else stays std-only.
+libc = "0.2"
+serde_json = "1"
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

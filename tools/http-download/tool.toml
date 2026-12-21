@@ -1,0 +1,17 @@
+name = "http.download"
+version = "0.1.0"
+description = "Download an allowlisted URL into /work with a byte quota and SHA-256"
+exec = "/usr/lib/harness/tools/http.download/http-download"
+transport = "stdio"
+
+[permissions]
+read = ["/etc/resolv.conf", "/etc/hosts", "/etc/harness/tls"]
+write = ["/work"]
+net = true
+
+[limits]
+mem_mb = 64
+cpu_ms = 300000
+pids = 4
+fsize_mb = 256
+timeout_ms = 300000

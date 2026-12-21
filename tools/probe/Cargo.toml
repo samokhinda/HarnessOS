@@ -1,0 +1,16 @@
+[package]
+name = "harnessos-tool-probe"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+description = "Test-only tool: read any path without policy checks (verifies landlock)"
+
+[[bin]]
+name = "probe"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+
+[workspace]

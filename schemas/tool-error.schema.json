@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnessos.dev/schemas/tool-error.schema.json",
+  "title": "HarnessOS ToolError",
+  "description": "Stable domain error carried by a failed tool result; error.code maps to the OTel error.type attribute.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "code",
+    "message",
+    "retryable"
+  ],
+  "properties": {
+    "code": {
+      "type": "string",
+      "enum": [
+        "ARGS_INVALID",
+        "PATH_DENIED",
+        "SANDBOX_DENIED",
+        "NET_HOST_DENIED",
+        "FS_NOT_OBSERVED",
+        "FS_STALE_VERSION",
+        "TOOL_TIMEOUT",
+        "TOOL_UNAVAILABLE",
+        "APPROVAL_DENIED",
+        "TOOL_DISABLED",
+        "MCP_UNAVAILABLE",
+        "ABORTED"
+      ]
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1
+    },
+    "retryable": {
+      "type": "boolean"
+    },
+    "details": {
+      "type": "object"
+    }
+  }
+}

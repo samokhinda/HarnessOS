@@ -1,0 +1,23 @@
+[package]
+name = "harnessos-llmgw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HarnessOS local OpenAI-compatible LLM gateway (local/cloud profiles)"
+
+[[bin]]
+name = "llmgw"
+path = "src/main.rs"
+
+[dependencies]
+harnessos-audit = { path = "../audit" }
+harnessos-cap-token = { path = "../cap-token" }
+harnessos-agent-core = { path = "../agent-core" }
+harnessos-secret = { path = "../secret" }
+harnessos-llm-config = { path = "../llm-config" }
+harnessos-config = { path = "../config" }
+serde_json.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+webpki-roots = "0.26"

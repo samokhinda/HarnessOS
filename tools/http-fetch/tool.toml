@@ -1,0 +1,17 @@
+name = "http.fetch"
+version = "0.1.0"
+description = "Fetch an allowlisted HTTP(S) URL with GET/POST, headers, body/form/json and response headers/cookies"
+exec = "/usr/lib/harness/tools/http.fetch/http-fetch"
+transport = "stdio"
+
+[permissions]
+read = ["/etc/resolv.conf", "/etc/hosts", "/etc/harness/tls"]
+write = []
+net = true
+
+[limits]
+mem_mb = 128
+cpu_ms = 30000
+pids = 4
+fsize_mb = 8
+timeout_ms = 60000

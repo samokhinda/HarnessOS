@@ -1,0 +1,11 @@
+[package]
+name = "harnessos-agent-registry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "HarnessOS AgentRegistry: ACB lifecycle, indexes and persistence"
+
+[dependencies]
+harnessos-agent-core = { path = "../agent-core" }
+serde_json.workspace = true

@@ -1,0 +1,17 @@
+name = "git.fetch"
+version = "0.1.0"
+description = "Fetch a repository snapshot archive into /work with safe extraction"
+exec = "/usr/lib/harness/tools/git.fetch/git-fetch"
+transport = "stdio"
+
+[permissions]
+read = ["/etc/resolv.conf", "/etc/hosts", "/etc/harness/tls"]
+write = ["/work"]
+net = true
+
+[limits]
+mem_mb = 128
+cpu_ms = 300000
+pids = 4
+fsize_mb = 256
+timeout_ms = 300000

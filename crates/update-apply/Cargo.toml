@@ -1,0 +1,18 @@
+[package]
+name = "harnessos-update-apply"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Privileged HarnessOS OTA apply helper"
+
+[[bin]]
+name = "update-apply"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+sha2 = "0.10"
+ed25519-compact = "2"
+zstd = "0.13"
+libc.workspace = true

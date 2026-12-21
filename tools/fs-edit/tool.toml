@@ -1,0 +1,18 @@
+# HarnessOS tool manifest (.tool/tool.toml)
+name = "fs.edit"
+version = "0.1.0"
+description = "Replace one exact substring in a UTF-8 file under /work"
+exec = "/usr/lib/harness/tools/fs.edit/fs-edit"
+transport = "stdio"
+schema = "/usr/lib/harness/tools/fs.edit/args.schema.json"
+
+[permissions]
+read = ["/work"]
+write = ["/work"]
+net = false
+
+[limits]
+mem_mb = 64
+cpu_ms = 2000
+pids = 4
+fsize_mb = 8

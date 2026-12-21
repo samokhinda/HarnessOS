@@ -1,0 +1,14 @@
+[package]
+name = "harnessos-pid1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "PID 1 for HarnessOS: mounts, cgroups, reaping, watchdog"
+
+[[bin]]
+name = "pid1"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
