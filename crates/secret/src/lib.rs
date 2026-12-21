@@ -5,7 +5,7 @@
 //! the persistent state layer alongside the ciphertext.
 use argon2::Argon2;
 use chacha20poly1305::aead::{Aead, KeyInit};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use chacha20poly1305::ChaCha20Poly1305;
 use serde_json::{json, Value};
 use std::fs::File;
 use std::io::Read;
@@ -39,11 +39,13 @@ pub fn encrypt(passphrase: &str, plaintext: &str) -> Result<String, String> {
         return Err("empty passphrase".to_string());
     }
     let salt = random_bytes(SALT_LEN)?;
-    let nonce_bytes = random_bytes(NONCE_LEN)?;
+    let nonce_bytes: [u8; NONCE_LEN] = random_bytes(NONCE_LEN)?
+        .try_into()
+        .map_err(|_| "nonce length".to_string())?;
     let key = derive(passphrase, &salt)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
+    let cipher = ChaCha20Poly1305::new(&key.into());
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), plaintext.as_bytes())
+        .encrypt(&nonce_bytes.into(), plaintext.as_bytes())
         .map_err(|err| format!("encrypt: {err}"))?;
     Ok(json!({
         "v": 1,
@@ -70,10 +72,13 @@ pub fn decrypt(passphrase: &str, blob: &str) -> Result<String, String> {
     if salt.len() != SALT_LEN || nonce.len() != NONCE_LEN {
         return Err("invalid salt/nonce length".to_string());
     }
+    let nonce: [u8; NONCE_LEN] = nonce
+        .try_into()
+        .map_err(|_| "invalid nonce length".to_string())?;
     let key = derive(passphrase, &salt)?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
+    let cipher = ChaCha20Poly1305::new(&key.into());
     let plaintext = cipher
-        .decrypt(Nonce::from_slice(&nonce), ciphertext.as_slice())
+        .decrypt(&nonce.into(), ciphertext.as_slice())
         .map_err(|_| "cannot decrypt (wrong passphrase?)".to_string())?;
     String::from_utf8(plaintext).map_err(|err| format!("secret is not utf-8: {err}"))
 }

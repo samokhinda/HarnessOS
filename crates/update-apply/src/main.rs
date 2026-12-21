@@ -179,7 +179,12 @@ fn verify(path: &str) -> Result<Ota, String> {
         .unwrap_or("");
     let mut hasher = Sha256::new();
     hasher.update(&payload);
-    let actual = format!("sha256:{:x}", hasher.finalize());
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let actual = format!("sha256:{digest}");
     if actual != expected {
         return Err(format!("payload digest mismatch: {actual}"));
     }

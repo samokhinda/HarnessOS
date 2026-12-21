@@ -692,7 +692,7 @@ fn verify_ota(path: &str) -> Result<Value, (i64, String)> {
     let payload = tar_member(path, payload_path)?;
     let mut hasher = Sha256::new();
     hasher.update(&payload);
-    let actual = format!("sha256:{:x}", hasher.finalize());
+    let actual = format!("sha256:{}", hex_lower(&hasher.finalize()));
     if actual != expected {
         return Err((-32003, format!("payload digest mismatch: {actual}")));
     }
@@ -741,6 +741,10 @@ fn read_uefi_security_version() -> Option<u64> {
         return None;
     }
     Some(u32::from_le_bytes(bytes[4..8].try_into().ok()?) as u64)
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn parse_hex(bytes: &[u8]) -> Option<Vec<u8>> {

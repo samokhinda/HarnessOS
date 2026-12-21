@@ -1356,6 +1356,9 @@ fn apply_profile_options(body: &mut Value, options: Option<&Value>) {
     }
 }
 
+// ring is deprecated upstream in favour of post-quantum-capable aws-lc-rs;
+// the static musl build keeps ring deliberately (no C toolchain dependency).
+#[allow(deprecated)]
 fn stream_cloud(
     profile: &Profile,
     _path: &str,
@@ -1407,9 +1410,12 @@ fn stream_cloud(
         .map_err(|err| format!("connect {host}:{port}: {err}"))?;
     tcp.set_read_timeout(Some(profile.timeout))
         .map_err(|err| err.to_string())?;
-    let config = ClientConfig::builder()
-        .with_root_certificates(root_store(profile)?)
-        .with_no_client_auth();
+    let config =
+        ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .map_err(|err| format!("TLS protocol versions: {err}"))?
+            .with_root_certificates(root_store(profile)?)
+            .with_no_client_auth();
     let server_name =
         ServerName::try_from(host.clone()).map_err(|err| format!("invalid server name: {err}"))?;
     let connection = ClientConnection::new(Arc::new(config), server_name)
@@ -1591,6 +1597,7 @@ fn record_usage(gateway: &Gateway, profile: &Profile, response: &str) {
 }
 
 /// POST to an absolute HTTPS URL with extra headers and TLS verification.
+#[allow(deprecated)] // ring provider: see stream_cloud
 fn https_post(
     profile: &Profile,
     url: &str,
@@ -1631,9 +1638,12 @@ fn https_post(
         .map_err(|err| format!("connect {host}:{port}: {err}"))?;
     tcp.set_read_timeout(Some(profile.timeout))
         .map_err(|err| err.to_string())?;
-    let config = ClientConfig::builder()
-        .with_root_certificates(root_store(profile)?)
-        .with_no_client_auth();
+    let config =
+        ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .map_err(|err| format!("TLS protocol versions: {err}"))?
+            .with_root_certificates(root_store(profile)?)
+            .with_no_client_auth();
     let server_name =
         ServerName::try_from(host.clone()).map_err(|err| format!("invalid server name: {err}"))?;
     let connection = ClientConnection::new(Arc::new(config), server_name)
@@ -2104,6 +2114,7 @@ fn normalize_messages_for_cloud(value: &mut Value) {
     }
 }
 
+#[allow(deprecated)] // ring provider: see stream_cloud
 fn cloud_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, String> {
     let base_url = profile
         .base_url
@@ -2161,9 +2172,12 @@ fn cloud_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, S
         .map_err(|err| format!("connect {host}:{port}: {err}"))?;
     tcp.set_read_timeout(Some(profile.timeout))
         .map_err(|err| err.to_string())?;
-    let config = ClientConfig::builder()
-        .with_root_certificates(root_store(profile)?)
-        .with_no_client_auth();
+    let config =
+        ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .map_err(|err| format!("TLS protocol versions: {err}"))?
+            .with_root_certificates(root_store(profile)?)
+            .with_no_client_auth();
     let server_name =
         ServerName::try_from(host.clone()).map_err(|err| format!("invalid server name: {err}"))?;
     let connection = ClientConnection::new(Arc::new(config), server_name)
