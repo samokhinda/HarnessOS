@@ -379,8 +379,20 @@ fn run(config_path: PathBuf, config: config::Config) -> ExitCode {
         let model = config.model.name.clone();
         let probe_addr = config::local_url_addr(&config.model.local_url)
             .unwrap_or_else(|_| LOCAL_LLM_ADDR.to_string());
+        // Smoke on emulated TCG raises the readiness budget via the kernel
+        // cmdline (harnessos.llmtimeout); default stays 600s like pid1.
+        let wait_secs = std::fs::read_to_string("/proc/cmdline")
+            .ok()
+            .and_then(|cmdline| {
+                cmdline
+                    .split_whitespace()
+                    .find_map(|p| p.strip_prefix("harnessos.llmtimeout="))
+                    .and_then(|v| v.parse::<u64>().ok())
+            })
+            .map(|v| v.clamp(10, 3600))
+            .unwrap_or(600);
         std::thread::spawn(move || {
-            match llm::wait_ready(&probe_addr, &model, Duration::from_secs(600)) {
+            match llm::wait_ready(&probe_addr, &model, Duration::from_secs(wait_secs)) {
                 Ok(sample) => {
                     let _ = fs::write(llm_run_dir.join("llm_ready"), &sample);
                     if let Ok(mut guard) = llm_state.lock() {

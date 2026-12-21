@@ -10,6 +10,9 @@ OUT="$REPO_ROOT/image/out-arm64"
 DISK="$OUT/harnessos.img"
 LOG="$OUT/smoke.log"
 TIMEOUT="${SMOKE_TIMEOUT:-600}"
+# Guest LLM readiness budget. GRUB defaults to 300s, which is not enough for
+# llama-server warmup under TCG; keep it inside the wall-clock TIMEOUT.
+LLM_BUDGET="${LLM_TIMEOUT:-$(( TIMEOUT > 120 ? TIMEOUT - 60 : TIMEOUT ))}"
 RUN="$OUT/run"
 mkdir -p "$RUN"
 DISK="$RUN/smoke-disk.img"
@@ -31,9 +34,10 @@ need_cmd docker
 
 marker() {
     local action="$1"
+    shift
     local rel="${DISK#"$REPO_ROOT"/}"
     docker run --rm --platform linux/arm64 -v "$REPO_ROOT:/work" -w /work \
-        harnessos-build-arm64 ./image/build/arm64/esp-edit.sh "/work/$rel" "$action"
+        harnessos-build-arm64 ./image/build/arm64/esp-edit.sh "/work/$rel" "$action" "$@"
 }
 
 cleanup() { marker smoke-clear >/dev/null 2>&1 || true; }
@@ -41,8 +45,8 @@ trap cleanup EXIT
 
 # Fresh AAVMF NVRAM: the HarnessBoot attempt counter must start at zero.
 rm -f "$OUT/AAVMF_VARS.fd"
-marker smoke-set
-log "ARM64 smoke: boot (timeout ${TIMEOUT}s)"
+marker smoke-set "$LLM_BUDGET"
+log "ARM64 smoke: boot (timeout ${TIMEOUT}s, llm budget ${LLM_BUDGET}s)"
 set +e
 timeout "$TIMEOUT" "$REPO_ROOT/image/build/arm64/run-qemu-uefi.sh" >"$LOG" 2>&1
 status=$?

@@ -49,13 +49,14 @@ jobs:
 
       - name: Boot manager + rootfs + GPT + smoke
         # Hosted runners expose no /dev/kvm: TCG is slower but deterministic.
-        run: make ACCEL=tcg SMOKE_TIMEOUT=900 arm64-stage2
+        # llama-server warmup alone outlasts the 300s guest default there.
+        run: make ACCEL=tcg SMOKE_TIMEOUT=1500 LLM_TIMEOUT=1200 arm64-stage2
 
       - name: Reclaim stage-2 outputs from root
         run: sudo chown -R "$USER" image/out-arm64
 
       - name: Console gate (TCG)
-        run: ACCEL=tcg python3 tests/arm64/console_check.py
+        run: ACCEL=tcg CONSOLE_BOOT_TIMEOUT=900 CONSOLE_HEALTH_TIMEOUT=1200 python3 tests/arm64/console_check.py
 
       - name: Upload logs
         if: always()

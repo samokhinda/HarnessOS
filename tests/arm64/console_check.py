@@ -90,6 +90,9 @@ def main():
 
     os.environ["SSH_PORT"] = free_port()
     os.environ["UI_PORT"] = free_port()
+    # TCG boots much slower than HVF/KVM; allow env overrides for CI.
+    boot_timeout = int(os.environ.get("CONSOLE_BOOT_TIMEOUT", "240"))
+    health_budget = int(os.environ.get("CONSOLE_HEALTH_TIMEOUT", "180"))
     vars_file = os.path.join(run_dir, "console-vars.fd")
     try:
         os.remove(vars_file)
@@ -105,14 +108,14 @@ def main():
     transcript = []
     ok = True
     try:
-        boot = console.read_until(lambda _: PROMPT.search(console.buf), 240)
+        boot = console.read_until(lambda _: PROMPT.search(console.buf), boot_timeout)
         if not boot:
             transcript.append("no shell prompt")
             transcript.append(console.buf[-3000:])
             ok = False
         else:
             # llama-server loads the model asynchronously: poll health first.
-            deadline = time.time() + 180
+            deadline = time.time() + health_budget
             health = ""
             while time.time() < deadline:
                 health = console.run("harnessctl health", 120) or ""

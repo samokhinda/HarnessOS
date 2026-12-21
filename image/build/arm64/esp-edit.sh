@@ -2,7 +2,8 @@
 # Edit files on the ESP of the ARM64 GPT disk. Runs inside the arm64 build
 # container (needs mtools); the host has no FAT tooling by default.
 #
-# Usage: esp-edit.sh <disk> smoke-set|smoke-clear|ota-request <0|1>|ota-clear
+# Usage: esp-edit.sh <disk> smoke-set [llm-timeout]|smoke-clear
+#                          ota-request <0|1>|ota-clear
 #                          boot-grub   (debug: boot grub-a directly, no HarnessBoot)
 set -euo pipefail
 
@@ -25,8 +26,16 @@ put() {
 }
 
 case "$ACTION" in
-    smoke-set) put /SMOKE "1" ;;
-    smoke-clear) mdel -i "$ESP" ::/SMOKE 2>/dev/null || true ;;
+    smoke-set)
+        put /SMOKE "1"
+        # Optional LLM readiness budget in seconds (pid1 clamps to 10..3600).
+        # CI on TCG needs more than the 300s GRUB default. GRUB `source`s it.
+        if [ -n "${3:-}" ]; then put /SMOKE_LLM_TIMEOUT "set llmtimeout=$3"; fi
+        ;;
+    smoke-clear)
+        mdel -i "$ESP" ::/SMOKE 2>/dev/null || true
+        mdel -i "$ESP" ::/SMOKE_LLM_TIMEOUT 2>/dev/null || true
+        ;;
     ota-request)
         value="${3:?ota-request needs 0 or 1}"
         put /EFI/BOOT/ota-request "$value"

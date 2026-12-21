@@ -13,6 +13,11 @@ if [ -z "${boot_attempts}" ]; then set boot_attempts=0; fi
 if [ -z "${llmtimeout}" ]; then set llmtimeout=300; fi
 if [ -z "${boot_success}" ]; then set boot_success=0; fi
 
+# Smoke may raise the LLM readiness budget (slow TCG emulation in CI).
+if [ -f /SMOKE_LLM_TIMEOUT ]; then
+    source /SMOKE_LLM_TIMEOUT
+fi
+
 if [ "${boot_success}" = "1" ]; then
     set boot_attempts=0
 fi
