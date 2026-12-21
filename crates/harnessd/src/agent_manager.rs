@@ -3950,24 +3950,14 @@ fn dynamic_tools_for(
         }
         let allowed = match role {
             "app-manager" => true,
-            // Orchestration plus the signed maintenance/security core.
-            // App-forge tools (app.*, pkg.install, agent.define) remain
-            // app-manager-only; every listed tool stays approval-gated in
-            // agentd, and irreversible ones cannot be bypassed even in Full.
-            "assistant" => matches!(
-                name.as_str(),
-                "agent.spawn"
-                    | "agent.call"
-                    | "agent.stop"
-                    | "agent.interrupt"
-                    | "agent.wait"
-                    | "storage.cleanup"
-                    | "storage.restore"
-                    | "audit.rotate"
-                    | "security.freeze"
-                    | "security.resume"
-                    | "security.revoke"
-            ),
+            // The signed assistant manifest grants the full catalog; honor
+            // every signed critical cap except the app-forge set (app.*,
+            // pkg.install), which stays app-manager-only. agent.define is
+            // admitted like the rest of the spawn family: agentd keeps it
+            // approval-gated (only a-app-manager auto-approves), and the
+            // forge compiler still attenuates drafts against the caller.
+            // Irreversible tools cannot be bypassed even in Full access.
+            "assistant" => !matches!(name.as_str(), "pkg.install") && !name.starts_with("app."),
             _ => false,
         };
         if allowed && !tools.iter().any(|existing| existing == name) {
@@ -4567,8 +4557,13 @@ mod tests {
         assert!(assistant_tools.iter().any(|tool| tool == "memory.search"));
         assert!(assistant_tools.iter().any(|tool| tool == "memory.recall"));
         assert!(assistant_tools.iter().any(|tool| tool == "agent.spawn"));
+        // agent.define is part of the spawn family (agentd token_allows_tool):
+        // the assistant may propose a draft, but agentd keeps it approval-
+        // gated and only a-app-manager auto-approves. App installation stays
+        // app-manager-only.
+        assert!(assistant_tools.iter().any(|tool| tool == "agent.define"));
+        assert!(assistant_tools.iter().any(|tool| tool == "storage.cleanup"));
         assert!(!assistant_tools.iter().any(|tool| tool == "app.install"));
-        assert!(!assistant_tools.iter().any(|tool| tool == "agent.define"));
         assert!(!assistant_tools.iter().any(|tool| tool == "pkg.install"));
 
         let manager = app_manager_manifest(&worker).unwrap();
