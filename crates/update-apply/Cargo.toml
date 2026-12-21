@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 ed25519-compact = "2"
-zstd = "0.13"
+zstd = "0.14"
 libc.workspace = true

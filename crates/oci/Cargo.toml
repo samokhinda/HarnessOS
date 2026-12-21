@@ -10,6 +10,6 @@ description = "Local OCI agent package layout, digest and signature"
 harnessos-agent-core = { path = "../agent-core" }
 harnessos-packages = { path = "../packages" }
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 ed25519-compact = { version = "2.6", default-features = false, features = ["std"] }
 tar = "0.4"

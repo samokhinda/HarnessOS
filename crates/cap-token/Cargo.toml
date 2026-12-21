@@ -9,5 +9,5 @@ description = "HMAC-signed agent capability tokens for HarnessOS brokers"
 [dependencies]
 harnessos-agent-core = { path = "../agent-core" }
 serde_json.workspace = true
-hmac = "0.12"
-sha2 = "0.10"
+hmac = "0.13"
+sha2 = "0.11"
