@@ -1589,7 +1589,7 @@ pub fn route_groups(text: &str) -> Vec<&'static str> {
             (score > 0).then_some((*group, score))
         })
         .collect();
-    scored.sort_by(|a, b| b.1.cmp(&a.1));
+    scored.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     scored.into_iter().take(2).map(|(group, _)| group).collect()
 }
 
