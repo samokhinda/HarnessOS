@@ -1244,7 +1244,13 @@ impl AgentManager {
         manifest.clear_signature();
         self.sign_local(&mut manifest)?;
         let digest = manifest.metadata.digest.to_string();
-        self.install_manifest(manifest)?;
+        self.install_manifest(manifest.clone())?;
+        // A running process keeps its own manifest copy, and `manifest_for`
+        // prefers it over the catalog file. Without this refresh `agent use`
+        // right after a promote still sees the old exposure and refuses.
+        if let Some(process) = self.processes.get_mut(id) {
+            process.manifest = manifest;
+        }
         self.audit(
             "agent",
             "agent.promote",
@@ -4387,6 +4393,11 @@ impl AgentManager {
 mod tests {
     use super::*;
 
+    /// Tests that point HARNESSOS_LOCAL_AGENT_PUB at a temporary key file
+    /// must not run in parallel: signature verification reads the env var
+    /// process-wide.
+    static LOCAL_PUB_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn in_memory_manager_is_empty_and_safe() {
         let manager = AgentManager::in_memory();
@@ -4661,6 +4672,9 @@ mod tests {
 
     #[test]
     fn agent_define_from_agent_installs_local_t3_manifest() {
+        let _env_guard = LOCAL_PUB_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -4718,6 +4732,78 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("reserved"), "{err}");
 
+        std::env::remove_var("HARNESSOS_LOCAL_AGENT_PUB");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn promote_local_refreshes_the_running_process_manifest() {
+        let _env_guard = LOCAL_PUB_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("harness-promote-{nanos}"));
+        fs::create_dir_all(root.join("manifests")).unwrap();
+        let seed = [11u8; 32];
+        let public_hex = hex_lower(&harnessos_oci::public_key_from_seed(&seed));
+        let pub_path = root.join("agent-local.pub");
+        fs::write(&pub_path, format!("{public_hex}\n")).unwrap();
+        std::env::set_var("HARNESSOS_LOCAL_AGENT_PUB", &pub_path);
+
+        let mut manager = AgentManager::in_memory();
+        manager.state_dir = root.clone();
+        manager.catalog_dir = root.join("manifests");
+        manager.local_signer = Some(LocalSigner { seed, public_hex });
+        let caller = AgentId::parse("a-assistant").unwrap();
+        let value = manager
+            .define_from_agent(
+                &caller,
+                &json!({
+                    "name": "promo-worker",
+                    "goal": "Do a bounded job inside the work directory",
+                    "tools": ["fs.read"],
+                    "paths": ["/work"]
+                }),
+            )
+            .unwrap();
+        let id = AgentId::parse(value["id"].as_str().unwrap()).unwrap();
+        let installed = manager.load_installed(&id).unwrap().unwrap();
+        assert_eq!(installed.spec.exposure, Exposure::None);
+
+        // Simulate a running process that still holds the pre-promote
+        // manifest copy, exactly like `agent spawn` before `agent promote`.
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg("sleep 5")
+            .spawn()
+            .expect("spawn helper");
+        manager.processes.insert(
+            id.clone(),
+            AgentProcess {
+                child,
+                cgroup: PathBuf::new(),
+                socket: PathBuf::new(),
+                state_dir: PathBuf::new(),
+                manifest: installed,
+                role_label: "user".to_string(),
+                intentional_stop: false,
+            },
+        );
+
+        let promoted = manager.promote_local(&id, "user").unwrap();
+        assert_eq!(promoted["exposure"], json!("user"));
+        // `manifest_for` prefers the running process copy: it must now see
+        // exposure=user, otherwise `agent use` refuses the fresh promote.
+        let visible = manager.manifest_for(&id).unwrap().unwrap();
+        assert_eq!(visible.spec.exposure, Exposure::User);
+
+        if let Some(mut process) = manager.processes.remove(&id) {
+            let _ = process.child.kill();
+            let _ = process.child.wait();
+        }
         std::env::remove_var("HARNESSOS_LOCAL_AGENT_PUB");
         let _ = fs::remove_dir_all(&root);
     }
