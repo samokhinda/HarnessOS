@@ -36,9 +36,17 @@ jobs:
       - name: Kernel + userland + llama.cpp + Rust
         run: make arm64-stage1
 
+      - name: Reclaim build outputs from root
+        # Docker build steps run as root and leave image/out-arm64 root-owned;
+        # smoke.sh and console_check.py run on the host as the runner user.
+        run: sudo chown -R "$USER" image/out-arm64 build
+
       - name: Boot manager + rootfs + GPT + smoke
         # Hosted runners expose no /dev/kvm: TCG is slower but deterministic.
         run: make ACCEL=tcg SMOKE_TIMEOUT=900 arm64-stage2
+
+      - name: Reclaim stage-2 outputs from root
+        run: sudo chown -R "$USER" image/out-arm64
 
       - name: Console gate (TCG)
         run: ACCEL=tcg python3 tests/arm64/console_check.py
