@@ -27,7 +27,7 @@ jobs:
       # this multiplier into every gate container (tests/guest/runner.py).
       GUEST_TIMEOUT_SCALE: "3"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build environment
         run: make bootstrap
