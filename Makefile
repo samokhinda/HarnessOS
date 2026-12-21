@@ -13,10 +13,20 @@ PLATFORM    ?= linux/amd64
 # HarnessOS ships the matching glibc runtime libraries. Keep these builds quiet
 # without disabling real linker diagnostics.
 STATIC_RUSTFLAGS ?= -C target-feature=+crt-static -A linker_messages
+# crt-static must NOT reach host artifacts (proc-macros): recent cargo rejects
+# "cannot produce proc-macro ... target does not support these crate types".
+# Build with an explicit --target and put the static flags in
+# CARGO_TARGET_<TRIPLE>_RUSTFLAGS (target-only); CARGO_BUILD_RUSTFLAGS keeps the
+# host (proc-macro/build-script) side dynamic. Same pattern as arm64/build-rust.sh.
+STATIC_TARGET   ?= x86_64-unknown-linux-gnu
+HOST_RUSTFLAGS  ?= -A linker_messages
+# Downstream scripts (build-rootfs.sh, tests/*) read target/release/...;
+# with --target cargo writes target/$(STATIC_TARGET)/release instead.
+RELEASE_LINK    := target/release
 DOCKER      ?= docker
 DOCKER_RUN  := $(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE)
 
-.PHONY: help bootstrap shell console arm64-build-image arm64-kernel arm64-userland arm64-llama arm64-rust arm64-initramfs arm64-stage1 arm64-hvf-bench arm64-shell arm64-rootfs arm64-boot arm64-slots arm64-disk arm64-console arm64-console-test arm64-smoke arm64-stage2 arm64-rollback-test arm64-luks-test arm64-ci arm64-gates arm64-installer arm64-installer-iso arm64-installer-media model-iso arm64-installer-test arm64-installer-media-test arm64-installer-tui-test arm64-sbom arm64-release arm64-release-test docker-build docker-run docker-smoke docker-sbom docker-slots docker-rollback-test docker-ab-deploy docker-rollback docker-sandbox docker-soak docker-soak-guest docker-chaos docker-fuzz release docker-release acceptance soak-guest chaos fuzz disk ab-rollback _build binaries tools llama model kernel rootfs image run smoke validate i18n-check test fmt lint clean distclean slots state ab-deploy rollback sbom soak
+.PHONY: help bootstrap shell console arm64-build-image arm64-kernel arm64-userland arm64-llama arm64-rust arm64-initramfs arm64-stage1 arm64-hvf-bench arm64-shell arm64-rootfs arm64-boot arm64-slots arm64-disk arm64-console arm64-console-test arm64-smoke arm64-model arm64-stage2 arm64-rollback-test arm64-luks-test arm64-ci arm64-gates arm64-installer arm64-installer-iso arm64-installer-media model-iso arm64-installer-test arm64-installer-media-test arm64-installer-tui-test arm64-sbom arm64-release arm64-release-test docker-build docker-run docker-smoke docker-sbom docker-slots docker-rollback-test docker-ab-deploy docker-rollback docker-sandbox docker-soak docker-soak-guest docker-chaos docker-fuzz release docker-release acceptance soak-guest chaos fuzz disk ab-rollback _build binaries tools llama model kernel rootfs image run smoke validate i18n-check test fmt lint clean distclean slots state ab-deploy rollback sbom soak
 
 help:
 	@echo "HarnessOS targets:"
@@ -148,7 +158,10 @@ binaries:
 	@if [ "$${SKIP_BINARIES:-0}" = "1" ]; then \
 		echo "binaries: skipped (SKIP_BINARIES=1)"; \
 	else \
-		RUSTFLAGS="$(STATIC_RUSTFLAGS)" cargo build --release --workspace && \
+		CARGO_BUILD_RUSTFLAGS="$(HOST_RUSTFLAGS)" \
+		CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(STATIC_RUSTFLAGS)" \
+		cargo build --release --target $(STATIC_TARGET) --workspace && \
+		{ [ -e $(RELEASE_LINK) ] || [ -L $(RELEASE_LINK) ] || ln -s $(STATIC_TARGET)/release $(RELEASE_LINK); } && \
 		echo "binaries: built (static)"; \
 	fi
 
@@ -157,8 +170,12 @@ tools:
 		echo "tools: skipped (SKIP_BINARIES=1)"; \
 	else \
 		for crate in tools/example-fs-read tools/fs-write tools/fs-edit tools/calc tools/http-fetch tools/http-download tools/git-fetch tools/net-ping tools/mcp-echo; do \
-			RUSTFLAGS="$(STATIC_RUSTFLAGS)" cargo build --release \
+			CARGO_BUILD_RUSTFLAGS="$(HOST_RUSTFLAGS)" \
+			CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(STATIC_RUSTFLAGS)" \
+			cargo build --release --target $(STATIC_TARGET) \
 				--manifest-path "$$crate/Cargo.toml" || exit 1; \
+			[ -e "$$crate/target/release" ] || [ -L "$$crate/target/release" ] \
+				|| ln -s $(STATIC_TARGET)/release "$$crate/target/release" || exit 1; \
 		done; \
 		echo "tools: built (static)"; \
 	fi
@@ -229,8 +246,16 @@ arm64-console-test:
 arm64-smoke:
 	./image/build/arm64/smoke.sh
 
-arm64-stage2: arm64-boot
+# Model layer for ARM64 (same pinned GGUFs as x86_64, written to out-arm64).
+arm64-model:
+	$(ARM64_DOCKER) env OUT_DIR=/work/image/out-arm64 ./image/build/build-model.sh
+
+arm64-stage2: arm64-boot arm64-model
 	$(ARM64_DOCKER) ./image/build/arm64/build-slots.sh
+	@# Docker steps run as root; smoke.sh runs on the host and needs write access.
+	@if [ "$$(id -u)" != "0" ] && [ "$$(uname)" != "Darwin" ]; then \
+		sudo chown -R "$$(id -u):$$(id -g)" image/out-arm64; \
+	fi
 	./image/build/arm64/smoke.sh
 
 arm64-ci: arm64-stage2
@@ -413,8 +438,13 @@ docker-cloud-llm-test:
 docker-http-proxy-test:
 	$(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE) ./tests/http-fetch/proxy-test.sh
 
+.PHONY: installer install-test installer-tui-selftest framebuffer-test docker-installer-tui-selftest
+
 installer:
-	cargo build --release -p harnessos-installer
+	CARGO_BUILD_RUSTFLAGS="$(HOST_RUSTFLAGS)" \
+	CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(STATIC_RUSTFLAGS)" \
+	cargo build --release --target $(STATIC_TARGET) -p harnessos-installer
+	[ -e $(RELEASE_LINK) ] || [ -L $(RELEASE_LINK) ] || ln -s $(STATIC_TARGET)/release $(RELEASE_LINK)
 
 install-test: installer
 	./tests/install/test.sh
