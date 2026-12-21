@@ -3950,9 +3950,23 @@ fn dynamic_tools_for(
         }
         let allowed = match role {
             "app-manager" => true,
+            // Orchestration plus the signed maintenance/security core.
+            // App-forge tools (app.*, pkg.install, agent.define) remain
+            // app-manager-only; every listed tool stays approval-gated in
+            // agentd, and irreversible ones cannot be bypassed even in Full.
             "assistant" => matches!(
                 name.as_str(),
-                "agent.spawn" | "agent.call" | "agent.stop" | "agent.interrupt" | "agent.wait"
+                "agent.spawn"
+                    | "agent.call"
+                    | "agent.stop"
+                    | "agent.interrupt"
+                    | "agent.wait"
+                    | "storage.cleanup"
+                    | "storage.restore"
+                    | "audit.rotate"
+                    | "security.freeze"
+                    | "security.resume"
+                    | "security.revoke"
             ),
             _ => false,
         };
