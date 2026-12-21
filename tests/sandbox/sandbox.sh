@@ -23,7 +23,14 @@ TOOLS_SRC="image/out/rootfs-a/usr/lib/harness/tools"
 [ -d "$TOOLS_SRC" ] || { echo "sandbox: build slots first (make slots)" >&2; exit 1; }
 
 echo "sandbox: building probe tool"
-cargo build --release --manifest-path tools/probe/Cargo.toml >/dev/null
+# Static (crt-static) like the image tools: a dynamically linked probe cannot
+# exec under landlock — the ELF loader /lib64/ld-linux-x86-64.so.2 and libc.so
+# are outside the sandbox exec/read rules, so execve fails with EACCES.
+# Same split-flags pattern as the Makefile: static flags target-only.
+CARGO_BUILD_RUSTFLAGS="-A linker_messages" \
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-feature=+crt-static -A linker_messages" \
+cargo build --release --target x86_64-unknown-linux-gnu \
+    --manifest-path tools/probe/Cargo.toml >/dev/null
 
 TMP="$(mktemp -d)"
 chmod 755 "$TMP"  # the tool runs as uid 60000 and must traverse it
@@ -36,7 +43,7 @@ trap cleanup EXIT
 
 cp -a "$TOOLS_SRC" "$TMP/tools"
 mkdir -p "$TMP/tools/probe.read"
-cp tools/probe/target/release/probe "$TMP/tools/probe.read/"
+cp tools/probe/target/x86_64-unknown-linux-gnu/release/probe "$TMP/tools/probe.read/"
 cp tools/probe/tool.toml "$TMP/tools/probe.read/tool.toml"
 chmod -R a+rX "$TMP/tools"  # sandboxed tool must be able to read/exec
 
