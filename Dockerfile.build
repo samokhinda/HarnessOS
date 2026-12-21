@@ -17,8 +17,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Rust via rustup only: an apt-installed rustc makes the rustup installer
 # abort ("cannot install while Rust is installed"). Tauri 2 needs >= 1.92.
+# PATH must be set BEFORE the rustup layer: the installer edits shell profiles,
+# which /bin/sh does not read, so `rustup component add` needs it in-layer.
+ENV PATH="/root/.cargo/bin:${PATH}"
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.92.0 \
     && rustup component add clippy rustfmt
-ENV PATH="/root/.cargo/bin:${PATH}"
 
 WORKDIR /work
