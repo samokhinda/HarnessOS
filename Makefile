@@ -26,7 +26,7 @@ RELEASE_LINK    := target/release
 DOCKER      ?= docker
 DOCKER_RUN  := $(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE)
 
-.PHONY: help bootstrap shell console arm64-build-image arm64-kernel arm64-userland arm64-llama arm64-rust arm64-initramfs arm64-stage1 arm64-hvf-bench arm64-shell arm64-rootfs arm64-boot arm64-slots arm64-disk arm64-console arm64-console-test arm64-smoke arm64-model arm64-stage2 arm64-rollback-test arm64-luks-test arm64-ci arm64-gates arm64-installer arm64-installer-iso arm64-installer-media model-iso arm64-installer-test arm64-installer-media-test arm64-installer-tui-test arm64-sbom arm64-release arm64-release-test docker-build docker-run docker-smoke docker-sbom docker-slots docker-rollback-test docker-ab-deploy docker-rollback docker-sandbox docker-soak docker-soak-guest docker-chaos docker-fuzz release docker-release acceptance soak-guest chaos fuzz disk ab-rollback _build binaries tools llama model kernel rootfs image run smoke validate i18n-check test fmt lint clean distclean slots state ab-deploy rollback sbom soak
+.PHONY: help bootstrap shell console arm64-build-image arm64-kernel arm64-userland arm64-llama arm64-rust arm64-initramfs arm64-stage1 arm64-hvf-bench arm64-shell arm64-rootfs arm64-boot arm64-slots arm64-disk arm64-console arm64-console-test arm64-smoke arm64-model arm64-stage2 arm64-rollback-test arm64-luks-test arm64-ci arm64-gates arm64-installer arm64-installer-iso arm64-installer-media model-iso arm64-installer-test arm64-installer-media-test arm64-installer-tui-test arm64-sbom arm64-release arm64-release-test docker-build docker-run docker-smoke docker-sbom docker-slots boot docker-rollback-test docker-ab-deploy docker-rollback docker-sandbox docker-soak docker-soak-guest docker-chaos docker-fuzz release docker-release acceptance soak-guest chaos fuzz disk ab-rollback _build binaries tools llama model kernel rootfs image run smoke validate i18n-check test fmt lint clean distclean slots state ab-deploy rollback sbom soak
 
 help:
 	@echo "HarnessOS targets:"
@@ -152,7 +152,7 @@ docker-sandbox:
 docker-soak:
 	$(DOCKER) run --rm --platform $(PLATFORM) -e ITER=$(ITER) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE) make -f Makefile soak
 
-_build: binaries tools llama kernel rootfs image model
+_build: binaries tools boot llama kernel rootfs image model
 
 binaries:
 	@if [ "$${SKIP_BINARIES:-0}" = "1" ]; then \
@@ -161,7 +161,7 @@ binaries:
 		CARGO_BUILD_RUSTFLAGS="$(HOST_RUSTFLAGS)" \
 		CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(STATIC_RUSTFLAGS)" \
 		cargo build --release --target $(STATIC_TARGET) --workspace && \
-		{ [ -e $(RELEASE_LINK) ] || [ -L $(RELEASE_LINK) ] || ln -s $(STATIC_TARGET)/release $(RELEASE_LINK); } && \
+		{ [ -L $(RELEASE_LINK) ] || { rm -rf $(RELEASE_LINK) && ln -s $(STATIC_TARGET)/release $(RELEASE_LINK); }; } && \
 		echo "binaries: built (static)"; \
 	fi
 
@@ -174,11 +174,16 @@ tools:
 			CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(STATIC_RUSTFLAGS)" \
 			cargo build --release --target $(STATIC_TARGET) \
 				--manifest-path "$$crate/Cargo.toml" || exit 1; \
-			[ -e "$$crate/target/release" ] || [ -L "$$crate/target/release" ] \
-				|| ln -s $(STATIC_TARGET)/release "$$crate/target/release" || exit 1; \
+			[ -L "$$crate/target/release" ] \
+				|| { rm -rf "$$crate/target/release" \
+					&& ln -s $(STATIC_TARGET)/release "$$crate/target/release"; } || exit 1; \
 		done; \
 		echo "tools: built (static)"; \
 	fi
+
+# UEFI boot manager (needs x86_64-unknown-uefi target; installed in Dockerfile.build).
+boot:
+	./image/build/build-boot.sh
 
 llama:
 	./image/build/build-llama.sh
@@ -444,7 +449,7 @@ installer:
 	CARGO_BUILD_RUSTFLAGS="$(HOST_RUSTFLAGS)" \
 	CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(STATIC_RUSTFLAGS)" \
 	cargo build --release --target $(STATIC_TARGET) -p harnessos-installer
-	[ -e $(RELEASE_LINK) ] || [ -L $(RELEASE_LINK) ] || ln -s $(STATIC_TARGET)/release $(RELEASE_LINK)
+	[ -L $(RELEASE_LINK) ] || { rm -rf $(RELEASE_LINK) && ln -s $(STATIC_TARGET)/release $(RELEASE_LINK); }
 
 install-test: installer
 	./tests/install/test.sh
