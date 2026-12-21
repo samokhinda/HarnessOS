@@ -4950,7 +4950,7 @@ impl Agent {
                                 )),
                             }
                         });
-                        for ((index, _ready), result) in kept.iter().zip(results.into_iter()) {
+                        for ((index, _ready), result) in kept.iter().zip(results) {
                             let ok = result
                                 .result
                                 .as_ref()

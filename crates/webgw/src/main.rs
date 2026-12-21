@@ -285,11 +285,10 @@ fn search(config: &Config, params: &Value) -> Result<Value, String> {
     }
     let key = key_material(&name, profile)?;
     let endpoint_path = format!("{}/search", endpoint.path.trim_end_matches('/'));
-    let interval = if profile.requests_per_second > 0 {
-        Duration::from_millis(1000 / profile.requests_per_second)
-    } else {
-        Duration::ZERO
-    };
+    let interval = 1000u64
+        .checked_div(profile.requests_per_second)
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::ZERO);
     let count = max_results.min(10);
     let mut sources = Vec::new();
     let mut seen = HashSet::new();
