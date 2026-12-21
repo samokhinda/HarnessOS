@@ -36,6 +36,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Prepare /work for unit tests
+        # Some agentd tests exercise the on-OS contract paths (/work/...).
+        run: sudo mkdir -p /work && sudo chown "$USER" /work
+
       - name: Unit tests
         run: cargo test --workspace
 
