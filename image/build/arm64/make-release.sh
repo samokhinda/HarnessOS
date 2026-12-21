@@ -118,7 +118,7 @@ exec qemu-system-aarch64 -M virt -m "${MEM:-4G}" -smp "${SMP:-2}" \
     -drive "if=pflash,format=raw,readonly=on,file=$CODE" \
     -drive "if=pflash,format=raw,file=$VARS" \
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22,hostfwd=tcp:127.0.0.1:${UI_PORT}-:8090" \
-    -device virtio-net-pci,netdev=net0 \
+    -device virtio-net-pci,netdev=net0,romfile= \
     "${MODE_ARGS[@]}" -nographic -no-reboot "$@"
 RUN
 chmod 0755 "$STAGE/run.sh"

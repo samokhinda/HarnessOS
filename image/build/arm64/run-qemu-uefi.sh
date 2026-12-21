@@ -93,7 +93,7 @@ exec qemu-system-aarch64 \
     -drive if=pflash,format=raw,readonly=on,file="$CODE" \
     -drive if=pflash,format=raw,file="$VARS" \
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22,hostfwd=tcp:127.0.0.1:${UI_PORT}-:8090" \
-    -device virtio-net-pci,netdev=net0 \
+    -device virtio-net-pci,netdev=net0,romfile= \
     "${VFS_ARGS[@]}" \
     -drive "file=$DISK,if=virtio,format=raw,cache=writethrough" \
     -drive "file=$MODEL_IMG,if=virtio,format=raw" \
