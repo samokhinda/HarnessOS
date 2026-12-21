@@ -21,9 +21,11 @@ def main():
             time.sleep(3)
         else:
             raise GuestError(f"health did not become ok: {health[-600:]}")
+        # Under pure TCG a single 512-token step takes minutes; the runner's
+        # GUEST_TIMEOUT_SCALE already stretches this wait on slow hosts.
         output = guest.run(
             'harnessctl run --json "Reply with the single word OK"',
-            timeout=300,
+            timeout=900,
         )
         assert '"event":"final"' in output or '"event": "final"' in output, output[-1200:]
         assert '"answer"' in output, output[-1200:]

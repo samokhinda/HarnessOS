@@ -64,6 +64,11 @@ class Guest:
     def __init__(self, slot="a", env=None, boot_timeout=180):
         environment = os.environ.copy()
         environment.update(env or {})
+        # CI x86 guests run under pure TCG (no KVM in the runner container):
+        # a 512-token generation step alone can take 3-5 minutes. Scale every
+        # command/prompt wait so gates stay meaningful instead of timing out;
+        # boot_timeout is already chosen per test, keep it untouched.
+        self.timeout_scale = max(1.0, float(os.environ.get("GUEST_TIMEOUT_SCALE", "1")))
         # Gates run back to back and `docker run -p` already publishes the
         # fixed 2222/8090 pair on the host, so default to free ports unless the
         # caller asked for a specific one.
@@ -138,7 +143,7 @@ class Guest:
 
     def wait_for(self, pattern, timeout=180):
         regex = re.compile(pattern)
-        deadline = time.time() + timeout
+        deadline = time.time() + timeout * self.timeout_scale
         while time.time() < deadline:
             text = self._read(1)
             if not text and self.search and regex.search(self.search):

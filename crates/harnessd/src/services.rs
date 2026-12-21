@@ -269,10 +269,20 @@ impl Service {
                 if let Some(cgroup) = &self.cgroup {
                     let _ = fs::create_dir_all(cgroup);
                     if let Some(megabytes) = self.memory_max_mb {
-                        let _ = fs::write(
-                            cgroup.join("memory.max"),
-                            (megabytes.saturating_mul(1024 * 1024)).to_string(),
-                        );
+                        // A shared cgroup path hosts several services (llama +
+                        // embedding under harness/llm): each spawn would
+                        // overwrite memory.max with its own smaller budget and
+                        // OOM-kill the neighbour mid-warmup. Never lower a
+                        // limit another service already set; raise it instead.
+                        let requested = megabytes.saturating_mul(1024 * 1024);
+                        let current = fs::read_to_string(cgroup.join("memory.max"))
+                            .ok()
+                            .and_then(|value| value.trim().parse::<u64>().ok());
+                        let limit = match current {
+                            Some(existing) => existing.max(requested),
+                            None => requested,
+                        };
+                        let _ = fs::write(cgroup.join("memory.max"), limit.to_string());
                     }
                     let _ = fs::write(cgroup.join("cgroup.procs"), pid.to_string());
                 }

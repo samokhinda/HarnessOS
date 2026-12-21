@@ -56,7 +56,13 @@ jobs:
     name: build image + core QEMU gates
     needs: lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
+    env:
+      # The runner has no /dev/kvm passthrough: x86 guests run under pure TCG
+      # where a 512-token LLM step takes 3-5 minutes. Stretch every guest
+      # command/prompt wait (tests/guest/runner.py) so generation gates do not
+      # spuriously time out.
+      GUEST_TIMEOUT_SCALE: "3"
     steps:
       - uses: actions/checkout@v4
 
