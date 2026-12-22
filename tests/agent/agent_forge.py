@@ -32,7 +32,7 @@ DEFINE_PROMPT = (
     'Call the agent.define tool exactly once with these arguments and do not change them: '
     '{"name":"chat-worker","goal":"Convert tab separated files in /work to spaces",'
     '"tools":["fs.read","fs.write"],"paths":["/work"],"lifecycle":"ephemeral","spawn":true}. '
-    "Do not add any other field (no `ui`). Then answer DONE."
+    "Do not add any other field. Then answer DONE."
 )
 SPAWN_PROMPT = (
     'Call the agent.spawn tool exactly once with {"manifest":"chat-worker"}. '

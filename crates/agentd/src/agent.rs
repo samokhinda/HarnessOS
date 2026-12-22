@@ -824,11 +824,22 @@ fn model_tools(
             // the local model to send one and fail with "only the app-manager
             // may define apps with a UI", so hide it from their tool list.
             if name == "agent.define" && !allow_ui_drafts {
-                if let Some(properties) = parameters
-                    .get_mut("properties")
-                    .and_then(Value::as_object_mut)
-                {
-                    properties.remove("ui");
+                if let Some(schema) = parameters.as_object_mut() {
+                    if let Some(properties) =
+                        schema.get_mut("properties").and_then(Value::as_object_mut)
+                    {
+                        properties.remove("ui");
+                    }
+                    // The bundled 0.6B model emits only the schema-required
+                    // keys of a tool call; without this it drops
+                    // paths/lifecycle/spawn from even an explicitly dictated
+                    // draft. Requiring the full draft shape in the
+                    // model-facing schema makes the tool-call grammar spell
+                    // the keys out.
+                    schema.insert(
+                        "required".to_string(),
+                        json!(["name", "goal", "tools", "paths", "lifecycle", "spawn"]),
+                    );
                 }
             }
             harnessos_llm::ToolSchema {
@@ -2493,15 +2504,15 @@ impl Agent {
         let agent_tools = if tool_step.allows("agent.define") {
             // Applications (drafts with `ui`) are compiled only for the
             // built-in app-manager; the harnessd forge rejects a UI draft from
-            // any other caller, so do not invite the model to send one.
+            // any other caller. Do not mention the field to other agents at
+            // all: the local model then copies it into the tool arguments.
             let ui_hint = if self.agent_id.as_deref() == Some("a-app-manager") {
                 "Pass an optional `ui` object: A2UI 1.0 with protocol, \
                  catalog, messages, sources and actions, or MCP App with \
                  protocol='mcp-app/1', entry and assets. A2UI ui.sources require \
                  http.fetch in the draft tools/capabilities. "
             } else {
-                "Applications (drafts with a `ui` object) are reserved for the \
-                 app-manager: do not pass `ui`. "
+                ""
             };
             format!(
                 "You can create new agents with agent.define. The OS compiles the draft \
