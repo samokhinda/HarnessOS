@@ -32,7 +32,7 @@ DEFINE_PROMPT = (
     'Call the agent.define tool exactly once with these arguments and do not change them: '
     '{"name":"chat-worker","goal":"Convert tab separated files in /work to spaces",'
     '"tools":["fs.read","fs.write"],"paths":["/work"],"lifecycle":"ephemeral","spawn":true}. '
-    "Then answer DONE."
+    "Do not add any other field (no `ui`). Then answer DONE."
 )
 SPAWN_PROMPT = (
     'Call the agent.spawn tool exactly once with {"manifest":"chat-worker"}. '
@@ -96,13 +96,17 @@ def main():
             raise GuestError("assistant missing")
         health_ready()
 
-        # Under TCG the 600s wall budget is too small for prompt+approval+spawn.
+        # Under TCG the 600s wall budget is too small for prompt+approval+spawn:
+        # one model step takes minutes, and the assistant needs several steps
+        # (tool proposal, after-approval answer, spawn) per attempt. Match the
+        # scaled guest wait (GUEST_TIMEOUT_SCALE=3 x 1800s) so a slow but
+        # working run is not cut in half by the budget check.
         patched = run(
-            "sed -i 's/^wall_ms = .*/wall_ms = 1800000/' /etc/harness.toml && "
+            "sed -i 's/^wall_ms = .*/wall_ms = 5400000/' /etc/harness.toml && "
             "grep '^wall_ms' /etc/harness.toml",
             timeout=30,
         )
-        assert "wall_ms = 1800000" in patched, patched[-400:]
+        assert "wall_ms = 5400000" in patched, patched[-400:]
         restarted = run("harnessctl agent restart a-assistant", timeout=60)
         assert "agent restart" in restarted, restarted[-400:]
         for _ in range(60):

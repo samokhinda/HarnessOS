@@ -21,6 +21,11 @@ jobs:
     name: full x86_64 gate matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    env:
+      # No /dev/kvm on the runner: x86 guests run under pure TCG where one
+      # 512-token LLM step takes minutes. The Makefile docker wrapper forwards
+      # this multiplier into every gate container (tests/guest/runner.py).
+      GUEST_TIMEOUT_SCALE: "3"
     steps:
       - uses: actions/checkout@v4
 

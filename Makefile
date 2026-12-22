@@ -23,7 +23,10 @@ HOST_RUSTFLAGS  ?= -A linker_messages
 # Downstream scripts (build-rootfs.sh, tests/*) read target/release/...;
 # with --target cargo writes target/$(STATIC_TARGET)/release instead.
 RELEASE_LINK    := target/release
-DOCKER      ?= docker
+# `docker run` does not inherit the host environment; the wrapper forwards
+# GUEST_TIMEOUT_SCALE (set by CI for the x86 TCG guests) into the container
+# and is a plain `docker` pass-through when the variable is absent.
+DOCKER      ?= ./scripts/docker-guest.sh
 DOCKER_RUN  := $(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE)
 
 .PHONY: help bootstrap shell console arm64-build-image arm64-kernel arm64-userland arm64-llama arm64-rust arm64-initramfs arm64-stage1 arm64-hvf-bench arm64-shell arm64-rootfs arm64-boot arm64-slots arm64-disk arm64-console arm64-console-test arm64-smoke arm64-model arm64-stage2 arm64-rollback-test arm64-luks-test arm64-ci arm64-gates arm64-installer arm64-installer-iso arm64-installer-media model-iso arm64-installer-test arm64-installer-media-test arm64-installer-tui-test arm64-sbom arm64-release arm64-release-test docker-build docker-run docker-smoke docker-sbom docker-slots boot docker-rollback-test docker-ab-deploy docker-rollback docker-sandbox docker-soak docker-soak-guest docker-chaos docker-fuzz release docker-release acceptance soak-guest chaos fuzz disk ab-rollback _build binaries tools llama model kernel rootfs image run smoke validate i18n-check test fmt lint clean distclean slots state ab-deploy rollback sbom soak

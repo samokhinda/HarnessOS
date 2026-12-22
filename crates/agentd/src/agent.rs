@@ -811,17 +811,32 @@ fn native_history_content(calls: &[harnessos_llm::ToolCall], reasoning: &str) ->
     value.to_string()
 }
 
-fn model_tools(tool_step: &harnessos_toolhub::ToolStep) -> Vec<harnessos_llm::ToolSchema> {
+fn model_tools(
+    tool_step: &harnessos_toolhub::ToolStep,
+    allow_ui_drafts: bool,
+) -> Vec<harnessos_llm::ToolSchema> {
     tool_step
         .schema_entries()
         .into_iter()
-        .map(
-            |(name, description, parameters)| harnessos_llm::ToolSchema {
+        .map(|(name, description, mut parameters)| {
+            // The harnessd forge compiles a `ui` draft only for the built-in
+            // app-manager. Advertising the field to every other agent invites
+            // the local model to send one and fail with "only the app-manager
+            // may define apps with a UI", so hide it from their tool list.
+            if name == "agent.define" && !allow_ui_drafts {
+                if let Some(properties) = parameters
+                    .get_mut("properties")
+                    .and_then(Value::as_object_mut)
+                {
+                    properties.remove("ui");
+                }
+            }
+            harnessos_llm::ToolSchema {
                 name,
                 description,
                 parameters,
-            },
-        )
+            }
+        })
         .collect()
 }
 
@@ -2476,18 +2491,29 @@ impl Agent {
             .map(|value| format!("\nYour assigned role: {value}\n"))
             .unwrap_or_default();
         let agent_tools = if tool_step.allows("agent.define") {
-            "You can create new agents with agent.define. The OS compiles the draft \
-             against your own capabilities, signs it locally and asks the operator for \
-             approval; nothing exists until approved. Use agent.spawn and agent.call to \
-             run it. Pass an optional `ui` object: A2UI 1.0 with protocol, \
-             catalog, messages, sources and actions, or MCP App with \
-             protocol='mcp-app/1', entry and assets. A2UI ui.sources require \
-             http.fetch in the draft tools/capabilities. You \
-             cannot promote an agent to the user-facing default, cannot read trust \
-             keys and cannot install packages: those are operator actions. Use \
-             agent.catalog to see installed agents.\n"
+            // Applications (drafts with `ui`) are compiled only for the
+            // built-in app-manager; the harnessd forge rejects a UI draft from
+            // any other caller, so do not invite the model to send one.
+            let ui_hint = if self.agent_id.as_deref() == Some("a-app-manager") {
+                "Pass an optional `ui` object: A2UI 1.0 with protocol, \
+                 catalog, messages, sources and actions, or MCP App with \
+                 protocol='mcp-app/1', entry and assets. A2UI ui.sources require \
+                 http.fetch in the draft tools/capabilities. "
+            } else {
+                "Applications (drafts with a `ui` object) are reserved for the \
+                 app-manager: do not pass `ui`. "
+            };
+            format!(
+                "You can create new agents with agent.define. The OS compiles the draft \
+                 against your own capabilities, signs it locally and asks the operator for \
+                 approval; nothing exists until approved. Use agent.spawn and agent.call to \
+                 run it. {ui_hint}You \
+                 cannot promote an agent to the user-facing default, cannot read trust \
+                 keys and cannot install packages: those are operator actions. Use \
+                 agent.catalog to see installed agents.\n"
+            )
         } else {
-            ""
+            String::new()
         };
         format!(
             "You are HarnessOS, an autonomous agent on a minimal Linux.\n\
@@ -4373,7 +4399,10 @@ impl Agent {
                 }
             }
             let tool_step = self.tool_step_for_session(&session);
-            let tools = model_tools(&tool_step);
+            let tools = model_tools(
+                &tool_step,
+                self.agent_id.as_deref() == Some("a-app-manager"),
+            );
             emit(
                 progress,
                 json!({ "event": "step", "step": step, "messages": messages.len(), "tools": tool_step.names() }),
@@ -7057,10 +7086,29 @@ mod tests {
             "fs.write".to_string(),
             "calc".to_string(),
         ]);
-        let schemas = model_tools(&step);
+        let schemas = model_tools(&step, true);
         assert_eq!(schemas.len(), 2);
         assert!(schemas.iter().any(|schema| schema.name == "fs.write"));
         assert!(schemas.iter().any(|schema| schema.name == "calc"));
+    }
+
+    #[test]
+    fn agent_define_schema_hides_ui_from_non_app_manager() {
+        let step = harnessos_toolhub::ToolStep::from_names(vec!["agent.define".to_string()]);
+        let with_ui = model_tools(&step, true);
+        let schema = with_ui
+            .iter()
+            .find(|schema| schema.name == "agent.define")
+            .expect("agent.define schema");
+        assert!(schema.parameters["properties"].get("ui").is_some());
+
+        let without_ui = model_tools(&step, false);
+        let schema = without_ui
+            .iter()
+            .find(|schema| schema.name == "agent.define")
+            .expect("agent.define schema");
+        assert!(schema.parameters["properties"].get("ui").is_none());
+        assert!(schema.parameters["properties"].get("name").is_some());
     }
 
     use super::*;
