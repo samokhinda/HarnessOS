@@ -77,6 +77,36 @@ def main():
         match = re.search(r'"session":\s*"(s-[0-9a-f]+)"', out)
         return match.group(1) if match else ""
 
+    def dump_model_diagnostics(attempt, out):
+        """Logs for a define attempt that never reached the approval gate.
+
+        CI has no interactive access to the guest: without these tails a
+        30-minute model step failure is indistinguishable between a slow
+        prefill, a stuck gateway and an agent loop that never called the tool.
+        """
+        session = approval_session(out)
+        print(
+            f"agent_forge: attempt {attempt} session={session} out tail=\n{out[-1200:]}",
+            file=sys.stderr,
+        )
+        for name, cmd in (
+            ("llama-server.log", "tail -80 /var/log/harness/llama-server.log 2>/dev/null"),
+            ("llmgw.log", "tail -40 /var/log/harness/llmgw.log 2>/dev/null"),
+            ("a-assistant.log", "tail -80 /var/log/harness/a-assistant.log 2>/dev/null"),
+        ):
+            text = guest.run(cmd, timeout=30)
+            print(f"agent_forge: attempt {attempt} {name} tail=\n{text[-2500:]}", file=sys.stderr)
+        if session:
+            transcript = guest.run(
+                "tail -c 4000 "
+                f"/var/lib/harness/agents/a-assistant/transcripts/{session}.jsonl 2>/dev/null",
+                timeout=30,
+            )
+            print(
+                f"agent_forge: attempt {attempt} transcript tail=\n{transcript[-2500:]}",
+                file=sys.stderr,
+            )
+
     def run_chat(prompt, timeout=1800):
         out = guest.run(
             f"harnessctl run --json '{prompt}' > /tmp/forge.out 2>&1; "
@@ -137,6 +167,8 @@ def main():
                 session = approval_session(out)
                 if session and "agent.define" in out:
                     break
+            else:
+                dump_model_diagnostics(attempt, out)
             time.sleep(5)
         assert code == 3 and session, (
             f"agent.define never asked for approval: exit={code}\n{out[-1500:]}"
