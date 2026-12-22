@@ -2,7 +2,7 @@
 # Build the HarnessOS model layer as an ext4 image.
 #
 # Default: MODEL=qwen3-0.6b-local — base image contains the bundled local model
-# (Qwen3-0.6B Q8_0, ~610 MiB). SmolLM2-135M was too weak for the ReAct loop.
+# (Qwen3-0.6B Q4_K_M, ~378 MiB; smaller and faster than Q8_0 under TCG).
 # Other local models stay on the model ISO and are installed from CD/USB.
 # MODEL=multi builds the bundled model + Qwen3.5-0.8B for the model ISO.
 # MODEL=qwen3.5-0.8b builds a single-model layer.
@@ -124,7 +124,7 @@ fi
 image_mb=$(( (total + 1024 * 1024 - 1) / (1024 * 1024) + overhead ))
 printf '{"default":"model.gguf","models":[%s]}\n' "$manifest" > "$STAGE/manifest.json"
 cat > "$STAGE/MODELS.txt" <<'TXT'
-Qwen3-0.6B Q8_0 — default (model.gguf)
+Qwen3-0.6B Q4_K_M — default (model.gguf)
 multilingual-e5-small Q4_K_M — memory embeddings (embedding.gguf)
 Base image contains the bundled local model and the local embedding model.
 Other local GGUFs are provided by the model ISO / USB / CD and selected with

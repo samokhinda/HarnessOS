@@ -21,16 +21,17 @@ kernel_size = "158434924"
 llama_cpp_ref = "f6d944f6d5d3fd08e21414811d592a68d1f2c558"
 llama_cpp_describe = "master@f6d944f (2026-11-29)"
 
-# Default local model: Qwen3-0.6B Q8_0 from the official Qwen repository.
-# SmolLM2-135M was too weak to drive the ReAct/tool-call loop reliably.
+# Default local model: Qwen3-0.6B Q4_K_M (~378 MiB, quant by unsloth) instead of
+# the 610 MiB Q8_0: same model that drives the tool loop, 38% smaller and faster
+# to prefill under TCG. The GGUF chat template already supports native tools.
 model_name = "qwen3-0.6b-local"
-model_file = "Qwen3-0.6B-Q8_0.gguf"
-model_url = "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf"
-model_sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
-model_size = "639446688"
+model_file = "Qwen3-0.6B-Q4_K_M.gguf"
+model_url = "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf"
+model_sha256 = "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
+model_size = "396705472"
 
 # Extra local model shipped in the model layer (MODEL=multi / model ISO).
-# The default model.gguf is Qwen3-0.6B Q8; this file is selectable with
+# The default model.gguf is Qwen3-0.6B Q4_K_M; this file is selectable with
 # `harnessctl model use`.
 qwen3_5_0_8b_file = "Qwen3.5-0.8B-Q4_K_M.gguf"
 qwen3_5_0_8b_url = "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf"

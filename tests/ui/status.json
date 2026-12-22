@@ -224,7 +224,7 @@
         "display_name": "qwen3-0.6b-local",
         "type": "local",
         "active": true,
-        "bytes": 144811360
+        "bytes": 396705472
       },
       {
         "name": "qwen3-0.6b.gguf",

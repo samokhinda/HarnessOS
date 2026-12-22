@@ -244,11 +244,11 @@ if [ ! -f "$MODELS_CATALOG" ]; then
 fi
 model_choice=$(dialog --backtitle "$BACKTITLE" --title "Локальные модели" --menu \
     "Что установить локально? (можно несколько)" 16 88 6 \
-    "bundled" "Qwen3-0.6B Q8 (в образе)" \
+    "bundled" "Qwen3-0.6B Q4 (в образе)" \
     "usb-gguf" "GGUF с USB/CD" 2>&1 >&3) || cancel_install
 [ -n "$model_choice" ] || cancel_install
 case "$model_choice" in
-    bundled) include_bundled=1; model_label="Qwen3-0.6B Q8 (в образе)" ;;
+    bundled) include_bundled=1; model_label="Qwen3-0.6B Q4 (в образе)" ;;
     usb-gguf)
         first=$(pick_model_file) || cancel_install
         local_models+=("$first")

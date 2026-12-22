@@ -162,7 +162,7 @@ harnessctl eval --limit 3
 ## Сборка и релиз
 
 ```bash
-make model                    # Qwen3-0.6B Q8_0 + embedding
+make model                    # Qwen3-0.6B Q4_K_M + embedding
 make model MODEL=multi        # + Qwen3.5-0.8B
 make slots
 make run SLOT=a

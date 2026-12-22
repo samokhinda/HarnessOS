@@ -10,7 +10,7 @@ Flow inside one guest boot:
   5. the assistant spawns the new agent with `agent.spawn` (grant, no cap);
   6. audit has agent.define and a root/child agent.spawn.
 
-The bundled model is Qwen3-0.6B Q8_0 under TCG, so every prompt is explicit
+The bundled model is Qwen3-0.6B Q4_K_M under TCG, so every prompt is explicit
 and retried a few times; the gate fails only when the tool never runs.
 
 Run it through `make docker-agent-forge-test` (private image copies).

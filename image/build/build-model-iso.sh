@@ -46,7 +46,7 @@ Use with the HarnessOS installer: boot the installer ISO with this disc as a
 second CD/DVD (or copy the .gguf files to a USB drive), then choose
 "GGUF with USB/CD" and select the model.
 
-The current bundled local model is Qwen3-0.6B Q8_0. Additional third-party
+The current bundled local model is Qwen3-0.6B Q4_K_M. Additional third-party
 GGUF models can be installed the same way; the installer verifies SHA256SUMS.
 TXT
 
