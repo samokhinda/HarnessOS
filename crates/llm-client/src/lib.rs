@@ -22,6 +22,12 @@ pub const LOCAL_LLM_ADDR: &str = "127.0.0.1:8081";
 const SELFTEST_PROMPT: &str = "The capital of Russia is";
 const SELFTEST_MAX_TOKENS: u32 = 3;
 
+/// Default request/read budget for one model call. Generous on purpose: a CI
+/// guest without KVM (pure TCG) needs many minutes to prefill a tool-call
+/// prompt before the first streamed chunk arrives, and the old 600 s budget
+/// killed the Agent Forge run with `Resource temporarily unavailable`.
+const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(1800);
+
 /// Per-call model authorization context. Agent runtime passes the profile and
 /// session selected for the current run; legacy/admin callers omit it and fall
 /// back to the process environment.
@@ -171,7 +177,7 @@ pub fn chat_with_grammar_context(
         temperature,
         grammar,
         None,
-        Duration::from_secs(600),
+        DEFAULT_CHAT_TIMEOUT,
         context,
     )
 }
@@ -196,7 +202,7 @@ pub fn chat_with_tools_context(
         temperature,
         None,
         Some(tools),
-        Duration::from_secs(600),
+        DEFAULT_CHAT_TIMEOUT,
         context,
     )
 }
@@ -711,7 +717,7 @@ fn chat_stream_impl(
 
     let stream =
         TcpStream::connect(addr).map_err(|err| format!("cannot connect to {addr}: {err}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(600)));
+    let _ = stream.set_read_timeout(Some(DEFAULT_CHAT_TIMEOUT));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let mut writer = stream.try_clone().map_err(|err| err.to_string())?;
     writer

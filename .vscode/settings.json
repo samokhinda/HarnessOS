@@ -1,0 +1,6 @@
+{
+  // Gate scripts add `tests/guest` to sys.path at runtime
+  // (sys.path.insert before `from runner import ...`), which Pylance
+  // cannot resolve statically. Point the analyzer at it explicitly.
+  "python.analysis.extraPaths": ["tests/guest"]
+}

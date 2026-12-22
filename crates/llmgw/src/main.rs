@@ -73,11 +73,12 @@ const DEFAULT_AUDIT: &str = "/var/lib/harness/audit.jsonl";
 // reasoning_content can legitimately exceed several megabytes. Keep a generous
 // ceiling to bound memory while allowing a full cloud context to pass through.
 const MAX_BODY: usize = 64 * 1024 * 1024;
-// Non-streaming local upstream budget. Must cover the slowest client budget
-// (llm-client chat: 600s) — under QEMU/TCG a grammar-constrained step can take
-// longer than 5 minutes, and cutting the upstream socket early leaves the
-// client with a 0-byte response. Streaming already uses 600s (stream_local).
-const LOCAL_READ_TIMEOUT: Duration = Duration::from_secs(600);
+// Local upstream budget for both the streaming and the non-streaming paths.
+// It must cover the slowest client budget (llm-client chat: DEFAULT_CHAT_TIMEOUT
+// = 1800s): a CI guest without KVM (pure TCG) needs many minutes to prefill a
+// tool-call prompt before the first token, and cutting the upstream socket
+// early leaves the client with a 0-byte response.
+const LOCAL_READ_TIMEOUT: Duration = Duration::from_secs(1800);
 static LOCAL_THINKING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
@@ -1242,7 +1243,7 @@ fn stream_dmr(
     let payload = dmr_chat_body(body, model);
     let mut upstream = TcpStream::connect((host.as_str(), port))
         .map_err(|err| format!("connect {host}:{port}: {err}"))?;
-    let _ = upstream.set_read_timeout(Some(Duration::from_secs(600)));
+    let _ = upstream.set_read_timeout(Some(LOCAL_READ_TIMEOUT));
     let request = format!(
         "{method} {target} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         payload.len()
@@ -1315,7 +1316,7 @@ fn stream_local(
     let (host, port, _rest) = parse_http_url(url)?;
     let mut upstream = TcpStream::connect((host.as_str(), port))
         .map_err(|err| format!("connect {host}:{port}: {err}"))?;
-    let _ = upstream.set_read_timeout(Some(Duration::from_secs(600)));
+    let _ = upstream.set_read_timeout(Some(LOCAL_READ_TIMEOUT));
     let payload = local_chat_body(body, thinking);
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
