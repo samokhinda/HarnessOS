@@ -131,12 +131,21 @@ def main():
         # (tool proposal, after-approval answer, spawn) per attempt. Match the
         # scaled guest wait (GUEST_TIMEOUT_SCALE=3 x 1800s) so a slow but
         # working run is not cut in half by the budget check.
+        #
+        # Every prompt token is prefill time (~1.5 tok/s in TCG): with the
+        # default `enabled = ["*"]` the router hands the model 16 tools
+        # (2369 prompt tokens, ~30 min per model step). The gate only needs
+        # the create-agent tools, so narrow the enabled list to three.
         patched = run(
             "sed -i 's/^wall_ms = .*/wall_ms = 5400000/' /etc/harness.toml && "
-            "grep '^wall_ms' /etc/harness.toml",
+            "sed -i '/^\\[tools\\]/,/^\\[/ s|^enabled = .*|enabled = "
+            "[\"agent.define\", \"agent.spawn\", \"agent.catalog\"]|' "
+            "/etc/harness.toml && "
+            "grep '^wall_ms' /etc/harness.toml && grep '^enabled' /etc/harness.toml",
             timeout=30,
         )
         assert "wall_ms = 5400000" in patched, patched[-400:]
+        assert 'enabled = ["agent.define"' in patched, patched[-400:]
         restarted = run("harnessctl agent restart a-assistant", timeout=60)
         assert "agent restart" in restarted, restarted[-400:]
         for _ in range(60):
