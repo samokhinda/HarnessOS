@@ -134,18 +134,17 @@ def main():
         #
         # Every prompt token is prefill time (~1.5 tok/s in TCG): with the
         # default `enabled = ["*"]` the router hands the model 16 tools
-        # (2369 prompt tokens, ~30 min per model step). The gate only needs
-        # the create-agent tools, so narrow the enabled list to three.
+        # (2369 prompt tokens, ~30 min per model step). Each phase of the gate
+        # needs exactly one tool, so the enabled list is trimmed to it.
         patched = run(
             "sed -i 's/^wall_ms = .*/wall_ms = 5400000/' /etc/harness.toml && "
             "sed -i '/^\\[tools\\]/,/^\\[/ s|^enabled = .*|enabled = "
-            "[\"agent.define\", \"agent.spawn\", \"agent.catalog\"]|' "
-            "/etc/harness.toml && "
+            "[\"agent.define\"]|' /etc/harness.toml && "
             "grep '^wall_ms' /etc/harness.toml && grep '^enabled' /etc/harness.toml",
             timeout=30,
         )
         assert "wall_ms = 5400000" in patched, patched[-400:]
-        assert 'enabled = ["agent.define"' in patched, patched[-400:]
+        assert 'enabled = ["agent.define"]' in patched, patched[-400:]
         restarted = run("harnessctl agent restart a-assistant", timeout=60)
         assert "agent restart" in restarted, restarted[-400:]
         for _ in range(60):
@@ -241,7 +240,29 @@ def main():
         assert digest_match, grants[-800:]
 
         # 5. The assistant spawns it through the grant (the assistant has no
-        # Spawn cap for this digest).
+        # Spawn cap for this digest). Switch the model-facing tool list to
+        # agent.spawn only and restart the assistant (config reload, no model
+        # call): the model cannot fall into the approval-gated agent.define
+        # again (that cost a whole extra 30-60 minute attempt in CI).
+        respawn = run(
+            "sed -i '/^\\[tools\\]/,/^\\[/ s|^enabled = .*|enabled = "
+            "[\"agent.spawn\"]|' /etc/harness.toml && "
+            "grep '^enabled' /etc/harness.toml && "
+            "harnessctl agent restart a-assistant",
+            timeout=120,
+        )
+        assert 'enabled = ["agent.spawn"]' in respawn, respawn[-400:]
+        assert "agent restart" in respawn, respawn[-400:]
+        for _ in range(60):
+            ready = guest.run(
+                "test -S /run/harness/agent.sock && echo SOCK_READY", timeout=30
+            )
+            if "SOCK_READY" in ready:
+                break
+            time.sleep(2)
+        else:
+            raise GuestError("assistant socket did not come back before spawn")
+
         spawned = ""
         for attempt in range(1, 4):
             code, out = run_chat(SPAWN_PROMPT)
