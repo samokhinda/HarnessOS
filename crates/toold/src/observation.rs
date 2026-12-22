@@ -34,8 +34,12 @@ fn stamp(path: &Path) -> Option<Stamp> {
             .map(|duration| duration.as_millis() as u64)
             .unwrap_or(0),
         size: meta.len(),
-        sha256: format!("{:x}", hasher.finalize()),
+        sha256: hex_lower(&hasher.finalize()),
     })
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Stamp>> {

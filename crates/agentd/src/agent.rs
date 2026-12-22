@@ -355,7 +355,7 @@ fn compact_tool_message(message: &ChatMessage, inline_bytes: usize) -> ChatMessa
     if message.role != "tool" || message.content.len() <= inline_bytes {
         return message.clone();
     }
-    let digest = format!("{:x}", Sha256::digest(message.content.as_bytes()));
+    let digest = hex_lower(&Sha256::digest(message.content.as_bytes()));
     let prefix: String = message.content.chars().take(400).collect();
     ChatMessage::new(
         "tool",
@@ -383,7 +383,7 @@ fn prune_tool_message(
         .iter()
         .skip(chars.len().saturating_sub(tail_chars))
         .collect();
-    let digest = format!("{:x}", Sha256::digest(message.content.as_bytes()));
+    let digest = hex_lower(&Sha256::digest(message.content.as_bytes()));
     let removed = chars.len().saturating_sub(head_chars + tail_chars);
     ChatMessage::new(
         "tool",
@@ -5768,7 +5768,7 @@ impl Agent {
         Some(FileStamp {
             mtime_ms: modified,
             size: metadata.len(),
-            sha256: format!("{:x}", hasher.finalize()),
+            sha256: hex_lower(&hasher.finalize()),
         })
     }
 
@@ -6445,6 +6445,10 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
+fn hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn token_allows_tool(caps: &TokenTools, name: &str) -> bool {
     if caps
         .tools
@@ -6695,9 +6699,9 @@ fn truncate_audit_strings(value: &Value, limit: usize) -> Value {
                 let prefix: String = chars.iter().take(limit).collect();
                 let digest = Sha256::digest(text.as_bytes());
                 Value::String(format!(
-                    "{prefix}…[truncated {} chars; sha256:{:x}]",
+                    "{prefix}…[truncated {} chars; sha256:{}]",
                     chars.len(),
-                    digest
+                    hex_lower(&digest)
                 ))
             }
         }
@@ -6730,7 +6734,7 @@ fn bound_audit_detail(detail: Value) -> Value {
         }
     }
     let serialized = serde_json::to_string(&detail).unwrap_or_default();
-    let digest = format!("{:x}", Sha256::digest(serialized.as_bytes()));
+    let digest = hex_lower(&Sha256::digest(serialized.as_bytes()));
     let mut summary = serde_json::Map::new();
     if let Value::Object(object) = &detail {
         for (key, value) in object {

@@ -297,7 +297,7 @@ fn main() -> ExitCode {
                     let mut hasher = sha2::Sha256::new();
                     use sha2::Digest as _;
                     hasher.update(&bytes);
-                    let digest = format!("{:x}", hasher.finalize());
+                    let digest = hex_lower(&hasher.finalize());
                     let flag = |name: &str| {
                         args.iter()
                             .position(|arg| arg == name)

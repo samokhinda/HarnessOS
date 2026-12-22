@@ -446,13 +446,19 @@ fn root_store() -> Result<RootCertStore, String> {
     Ok(roots)
 }
 
+// ring is deprecated upstream in favour of post-quantum-capable aws-lc-rs;
+// the static musl build keeps ring deliberately (no C toolchain dependency).
+#[allow(deprecated)]
 fn tls_connect<S: Read + Write>(
     stream: S,
     host: &str,
 ) -> Result<StreamOwned<ClientConnection, S>, String> {
-    let config = ClientConfig::builder()
-        .with_root_certificates(root_store()?)
-        .with_no_client_auth();
+    let config =
+        ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .map_err(|err| format!("TLS protocol versions: {err}"))?
+            .with_root_certificates(root_store()?)
+            .with_no_client_auth();
     let server_name = ServerName::try_from(host.to_string())
         .map_err(|err| format!("invalid TLS server name '{host}': {err}"))?;
     let connection = ClientConnection::new(Arc::new(config), server_name)

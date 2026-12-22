@@ -8,7 +8,7 @@ description = "HarnessOS agent kernel types: ACB, lifecycle, capabilities, manif
 
 [dependencies]
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 harnessos-agent-ui = { path = "../agent-ui" }
 harnessos-packages = { path = "../packages" }
 ed25519-compact = { version = "2.6", default-features = false, features = ["std"] }

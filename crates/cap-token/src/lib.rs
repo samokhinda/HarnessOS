@@ -5,7 +5,7 @@
 //! Tokens are opaque to agents; possession alone does not widen caps.
 
 use harnessos_agent_core::{Capability, CapabilitySet};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::time::{SystemTime, UNIX_EPOCH};

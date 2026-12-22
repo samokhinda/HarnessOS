@@ -53,9 +53,13 @@ pub fn verify(arguments: &Value) -> Result<String, String> {
     Ok(json!({
         "path": path.display().to_string(),
         "bytes": bytes.len(),
-        "sha256": format!("{:x}", hasher.finalize()),
+        "sha256": hex_lower(&hasher.finalize()),
     })
     .to_string())
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn staged() -> Vec<Value> {

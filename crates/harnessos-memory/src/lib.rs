@@ -137,7 +137,10 @@ pub fn now_ms() -> i64 {
 }
 
 fn sha256_hex(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Stable content-addressed id: `m-` + first 12 hex chars of the digest.
@@ -520,14 +523,16 @@ impl MemoryStore {
     pub fn stats(&self) -> Result<MemoryStats, String> {
         let conn = self.conn();
         let cells: usize = conn
-            .query_row("SELECT COUNT(*) FROM cells", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM cells", [], |row| {
+                row.get::<_, i64>(0).map(|value| value as usize)
+            })
             .map_err(|err| format!("stats cells: {err}"))?;
         let by_type: Vec<(String, usize)> = {
             let mut stmt = conn
                 .prepare("SELECT cell_type, COUNT(*) FROM cells GROUP BY cell_type ORDER BY 2 DESC")
                 .map_err(|err| format!("stats types: {err}"))?;
             let mapped = stmt
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize)))
                 .map_err(|err| format!("stats types: {err}"))?;
             mapped.filter_map(Result::ok).collect()
         };
@@ -536,7 +541,7 @@ impl MemoryStore {
                 .prepare("SELECT scope, COUNT(*) FROM cells GROUP BY scope ORDER BY 2 DESC")
                 .map_err(|err| format!("stats scopes: {err}"))?;
             let mapped = stmt
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize)))
                 .map_err(|err| format!("stats scopes: {err}"))?;
             mapped.filter_map(Result::ok).collect()
         };
