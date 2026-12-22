@@ -811,10 +811,7 @@ fn native_history_content(calls: &[harnessos_llm::ToolCall], reasoning: &str) ->
     value.to_string()
 }
 
-/// Draft fields the model is asked to fill for a non-app-manager `agent.define`
-/// step. The full agent-draft schema (network, runtimes, services, schedule,
-/// dependencies, model, limits, exposure, thinking, window, access, icon)
-/// remains enforced by the harnessd forge validator.
+/// Draft fields the model is asked to fill for an `agent.define` tool call.
 const MODEL_DRAFT_FIELDS: [&str; 6] = ["name", "goal", "tools", "paths", "lifecycle", "spawn"];
 
 fn model_tools(
@@ -834,12 +831,11 @@ fn model_tools(
                     if let Some(properties) =
                         schema.get_mut("properties").and_then(Value::as_object_mut)
                     {
-                        // Every schema token costs prefill time under TCG
-                        // (16 tools ≈ 2369 prompt tokens with the full draft
-                        // schema). The forge validator still enforces the full
-                        // draft shape; the model only sees the six fields the
-                        // step asks for.
-                        properties.retain(|key, _| MODEL_DRAFT_FIELDS.contains(&key.as_str()));
+                        // Only `ui` is hidden. Do not trim the rest of the
+                        // draft schema: with the six-field version the bundled
+                        // model wrote `paths: ["work"]` (no leading slash) and
+                        // the forge rejected the draft as not absolute.
+                        properties.remove("ui");
                     }
                     // The bundled 0.6B model emits only the schema-required
                     // keys of a tool call; without this it drops
@@ -7132,22 +7128,11 @@ mod tests {
             .expect("agent.define schema");
         assert!(schema.parameters["properties"].get("ui").is_none());
         assert!(schema.parameters["properties"].get("name").is_some());
-        // Optional draft fields stay in the forge validator but not in the
-        // model-facing schema: under TCG the local model pays prefill time for
-        // every schema token.
-        for dropped in [
-            "network", "runtimes", "schedule", "exposure", "window", "access",
-        ] {
-            assert!(
-                schema.parameters["properties"].get(dropped).is_none(),
-                "{dropped} leaked into the model-facing schema"
-            );
-        }
-        assert_eq!(
-            schema.parameters["required"],
-            json!(["name", "goal", "tools", "paths", "lifecycle", "spawn"])
-        );
-        assert!(with_ui[0].parameters["properties"].get("network").is_some());
+        // The rest of the draft schema stays advertised: trimming it to the
+        // six required fields made the local model drop the leading slash in
+        // `paths`.
+        assert!(schema.parameters["properties"].get("network").is_some());
+        assert_eq!(schema.parameters["required"], json!(MODEL_DRAFT_FIELDS));
     }
 
     use super::*;
