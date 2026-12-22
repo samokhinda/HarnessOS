@@ -75,10 +75,10 @@ const DEFAULT_AUDIT: &str = "/var/lib/harness/audit.jsonl";
 const MAX_BODY: usize = 64 * 1024 * 1024;
 // Local upstream budget for both the streaming and the non-streaming paths.
 // It must cover the slowest client budget (llm-client chat: DEFAULT_CHAT_TIMEOUT
-// = 1800s): a CI guest without KVM (pure TCG) needs many minutes to prefill a
+// = 3600s): a CI guest without KVM (pure TCG) needs many minutes to prefill a
 // tool-call prompt before the first token, and cutting the upstream socket
 // early leaves the client with a 0-byte response.
-const LOCAL_READ_TIMEOUT: Duration = Duration::from_secs(1800);
+const LOCAL_READ_TIMEOUT: Duration = Duration::from_secs(3600);
 static LOCAL_THINKING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]

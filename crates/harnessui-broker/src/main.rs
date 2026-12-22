@@ -299,7 +299,7 @@ fn stream_agent(mut client: UnixStream, request: &Value) -> std::io::Result<()> 
             return Ok(());
         }
     };
-    let _ = upstream.set_read_timeout(Some(std::time::Duration::from_secs(1800)));
+    let _ = upstream.set_read_timeout(Some(std::time::Duration::from_secs(3600)));
     let mut writer = upstream.try_clone()?;
     writer.write_all(format!("{payload}\n").as_bytes())?;
     writer.flush()?;

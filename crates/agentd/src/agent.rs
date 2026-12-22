@@ -811,6 +811,12 @@ fn native_history_content(calls: &[harnessos_llm::ToolCall], reasoning: &str) ->
     value.to_string()
 }
 
+/// Draft fields the model is asked to fill for a non-app-manager `agent.define`
+/// step. The full agent-draft schema (network, runtimes, services, schedule,
+/// dependencies, model, limits, exposure, thinking, window, access, icon)
+/// remains enforced by the harnessd forge validator.
+const MODEL_DRAFT_FIELDS: [&str; 6] = ["name", "goal", "tools", "paths", "lifecycle", "spawn"];
+
 fn model_tools(
     tool_step: &harnessos_toolhub::ToolStep,
     allow_ui_drafts: bool,
@@ -828,7 +834,12 @@ fn model_tools(
                     if let Some(properties) =
                         schema.get_mut("properties").and_then(Value::as_object_mut)
                     {
-                        properties.remove("ui");
+                        // Every schema token costs prefill time under TCG
+                        // (16 tools ≈ 2369 prompt tokens with the full draft
+                        // schema). The forge validator still enforces the full
+                        // draft shape; the model only sees the six fields the
+                        // step asks for.
+                        properties.retain(|key, _| MODEL_DRAFT_FIELDS.contains(&key.as_str()));
                     }
                     // The bundled 0.6B model emits only the schema-required
                     // keys of a tool call; without this it drops
@@ -836,10 +847,7 @@ fn model_tools(
                     // draft. Requiring the full draft shape in the
                     // model-facing schema makes the tool-call grammar spell
                     // the keys out.
-                    schema.insert(
-                        "required".to_string(),
-                        json!(["name", "goal", "tools", "paths", "lifecycle", "spawn"]),
-                    );
+                    schema.insert("required".to_string(), json!(MODEL_DRAFT_FIELDS));
                 }
             }
             harnessos_llm::ToolSchema {
@@ -6009,8 +6017,8 @@ impl Agent {
         let stream = UnixStream::connect(&self.ipc_socket)
             .map_err(|err| format!("IPC unavailable at {}: {err}", self.ipc_socket.display()))?;
         // agent.call waits for the child's full ReAct loop via harnessd
-        // rpc_chat (1800s); the IPC read budget must cover that, not 600s.
-        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(1800)));
+        // rpc_chat (3600s); the IPC read budget must cover that, not 600s.
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3600)));
         let mut writer = stream.try_clone().map_err(|err| err.to_string())?;
         writer
             .write_all(format!("{request}\n").as_bytes())
@@ -7124,6 +7132,22 @@ mod tests {
             .expect("agent.define schema");
         assert!(schema.parameters["properties"].get("ui").is_none());
         assert!(schema.parameters["properties"].get("name").is_some());
+        // Optional draft fields stay in the forge validator but not in the
+        // model-facing schema: under TCG the local model pays prefill time for
+        // every schema token.
+        for dropped in [
+            "network", "runtimes", "schedule", "exposure", "window", "access",
+        ] {
+            assert!(
+                schema.parameters["properties"].get(dropped).is_none(),
+                "{dropped} leaked into the model-facing schema"
+            );
+        }
+        assert_eq!(
+            schema.parameters["required"],
+            json!(["name", "goal", "tools", "paths", "lifecycle", "spawn"])
+        );
+        assert!(with_ui[0].parameters["properties"].get("network").is_some());
     }
 
     use super::*;

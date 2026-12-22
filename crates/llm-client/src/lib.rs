@@ -24,9 +24,12 @@ const SELFTEST_MAX_TOKENS: u32 = 3;
 
 /// Default request/read budget for one model call. Generous on purpose: a CI
 /// guest without KVM (pure TCG) needs many minutes to prefill a tool-call
-/// prompt before the first streamed chunk arrives, and the old 600 s budget
-/// killed the Agent Forge run with `Resource temporarily unavailable`.
-const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(1800);
+/// prompt before the first streamed chunk arrives. The old 600 s budget killed
+/// the Agent Forge run with `Resource temporarily unavailable`; 1800 s was
+/// still too tight for the 16-tool create-agent prompt (~25-30 min of prefill
+/// in TCG), so the whole chain (llm-client, llmgw, harnessctl, harnessd rpc)
+/// now budgets 3600 s per call.
+const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// Per-call model authorization context. Agent runtime passes the profile and
 /// session selected for the current run; legacy/admin callers omit it and fall

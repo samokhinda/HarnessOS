@@ -64,11 +64,12 @@ const DEFAULT_CONTROL: &str = "/run/harness/control.sock";
 const DEFAULT_AGENT: &str = "/run/harness/agent.sock";
 const DEFAULT_TOOLD: &str = "/run/harness/tools.sock";
 const DEFAULT_AUDIT: &str = "/var/lib/harness/audit.jsonl";
-// Stream reads are idle timeouts between events. A nested agent.call blocks
-// the parent stream until the child ReAct loop finishes; under TCG that can
-// exceed 10 minutes (docs/OPS-TESTING.md), so this matches the `agent call` and
-// harnessd rpc_chat budget of 1800s instead of the old 600s.
-const AGENT_TIMEOUT: Duration = Duration::from_secs(1800);
+// Stream reads are idle timeouts between events. Between the `step` event and
+// the first model token the agent emits nothing while llama-server prefills
+// the prompt: 16 tools ≈ 2369 prompt tokens, ~25-30 minutes on a TCG CI guest
+// (no KVM). 1800s cut exactly there, so the whole chain (harnessctl, harnessd
+// rpc_chat, llm-client, llmgw) budgets 3600s per call.
+const AGENT_TIMEOUT: Duration = Duration::from_secs(3600);
 
 const ALIASES: &[&str] = &[
     "version",
@@ -2442,7 +2443,7 @@ fn agent_command(args: &[String]) -> ExitCode {
         return match control_call_params_timeout(
             "agent.call",
             json!({"id": id, "message": message}),
-            Duration::from_secs(1800),
+            Duration::from_secs(3600),
         ) {
             Ok(value) => {
                 println!(

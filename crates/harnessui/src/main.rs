@@ -1148,7 +1148,7 @@ fn serve_agui(
         emit_agui_error(stream, &run_id, &thread_id, "broker unavailable");
         return;
     };
-    let _ = upstream.set_read_timeout(Some(Duration::from_secs(1800)));
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(3600)));
     let Ok(mut writer) = upstream.try_clone() else {
         return;
     };

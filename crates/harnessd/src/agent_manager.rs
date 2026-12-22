@@ -3583,7 +3583,7 @@ impl AgentManager {
     }
 }
 
-/// Blocking chat RPC to an agent socket (read timeout 1800s). Callers must
+/// Blocking chat RPC to an agent socket (read timeout 3600s). Callers must
 /// NOT hold the manager lock across this call: under TCG a single generation
 /// can outlast the pid1 heartbeat watchdog (300s).
 /// Root-originated chat with an already-created session selection. The
@@ -3613,7 +3613,7 @@ pub fn rpc_chat_session(
     for _ in 0..40 {
         match UnixStream::connect(socket) {
             Ok(stream) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(1800)));
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3600)));
                 let mut writer = stream.try_clone().map_err(|err| err.to_string())?;
                 writer
                     .write_all(format!("{request}\n").as_bytes())
@@ -4125,7 +4125,7 @@ fn set_owner(path: &Path, uid: u32, gid: u32) -> Result<(), String> {
 }
 
 fn rpc_socket(socket: &Path, request: &Value) -> Result<Value, String> {
-    rpc_socket_with_timeout(socket, request, Some(Duration::from_secs(1800)))
+    rpc_socket_with_timeout(socket, request, Some(Duration::from_secs(3600)))
 }
 
 /// Approval decisions resume the agent loop and may wait until the next

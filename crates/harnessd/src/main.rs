@@ -446,7 +446,7 @@ fn run(config_path: PathBuf, config: config::Config) -> ExitCode {
         loop {
             match listener.accept() {
                 Ok((stream, _address)) => {
-                    // Thread per client: a long agent.call (up to 1800s under
+                    // Thread per client: a long agent.call (up to 3600s under
                     // TCG) must not block the loop, or the heartbeat goes
                     // stale and the pid1 watchdog kills harnessd mid-call.
                     let state = Arc::clone(&state);
