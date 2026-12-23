@@ -2692,10 +2692,13 @@ impl Agent {
             .and_then(Value::as_u64)
             .unwrap_or(5)
             .clamp(1, 10) as usize;
+        // Search is the discovery path: by default promote the returned
+        // tools into the next model step so a native tool-calling model can
+        // actually invoke them. Pass load=false for a list-only search.
         let load = arguments
             .get("load")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(true);
         let base = self.base_tool_step();
         let entries = harnessos_toolhub::catalog_search_in_step(&base, query, limit);
         let names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
@@ -8485,18 +8488,26 @@ mod tests {
         let again = agent.tool_step_for_session(&session);
         assert_eq!(step.names(), again.names());
 
+        let list_only = agent
+            .search_tools(&session, &json!({"query": "интернет", "load": false}))
+            .unwrap();
+        assert!(list_only.contains("web.search"), "{list_only}");
+        assert!(list_only.contains("queries"), "{list_only}");
+        assert!(list_only.contains("required"), "{list_only}");
+        assert!(
+            !agent.tool_step_for_session(&session).allows("web.search"),
+            "load=false must not change the visible scope"
+        );
         let search = agent
             .search_tools(&session, &json!({"query": "интернет"}))
             .unwrap();
         assert!(search.contains("web.search"), "{search}");
-        assert!(search.contains("queries"), "{search}");
-        assert!(search.contains("required"), "{search}");
-        let load_search = agent
-            .search_tools(&session, &json!({"query": "интернет", "load": true}))
-            .unwrap();
-        assert!(load_search.contains("web.search"), "{load_search}");
         let with_web = agent.tool_step_for_session(&session);
-        assert!(with_web.allows("web.search"), "{:?}", with_web.names());
+        assert!(
+            with_web.allows("web.search"),
+            "search must load its hits by default: {:?}",
+            with_web.names()
+        );
 
         let denied = agent
             .search_tools(&session, &json!({"query": "удалить файл"}))

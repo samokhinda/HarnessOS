@@ -800,7 +800,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     },
     ToolDefinition {
         name: "tool.search",
-        description: "Search the allowed tool catalog by task or capability and return compact names, summaries and parameters.",
+        description: "Search the allowed tool catalog by task or capability and return compact names, summaries and parameters. Hits are loaded for the next model step unless load=false.",
         keywords: &["инструмент", "поиск", "найди", "tool", "search", "catalog"],
         input_schema: r#"{"type":"object","properties":{"query":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":10},"load":{"type":"boolean"}},"required":["query"],"additionalProperties":false}"#,
         output_schema: None,
