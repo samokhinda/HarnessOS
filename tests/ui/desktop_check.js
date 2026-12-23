@@ -100,6 +100,7 @@ const assert = (cond, message) => { if (!cond) throw new Error(message); };
   const appAdd=manager.locator('.agent-window-apps .window-app-add');
   assert(await appAdd.isVisible(), 'Add application button must be in the apps area');
   assert((await appAdd.textContent()).includes('Добавить приложение'), 'Add application button label missing');
+  assert(await manager.locator('.agent-window-apps > :first-child').evaluate(node => node.classList.contains('window-app-add')), 'Add application button must be the first item in the apps area');
   assert((await manager.locator('.agent-window-chat-empty').textContent()).includes('Менеджер приложений готов'), 'app-manager greeting missing');
   assert((await manager.locator('.agent-window-chat-empty').textContent()).includes('Создай приложение для заметок'), 'app-manager starter hints missing');
   assert(await assistant.locator('.agent-window-pin').isVisible(), 'assistant window needs a pin button');

@@ -2732,7 +2732,7 @@ function createDesktopWindow(agent,index){
     addMark.setAttribute('aria-hidden','true');
     const addLabel=el('span','window-app-add-label',I18N.t('Добавить приложение'));
     windowAppsAdd.append(addMark,addLabel);
-    windowApps.append(windowAppsList,windowAppsAdd);
+    windowApps.append(windowAppsAdd,windowAppsList);
   }
   const appSlot=el('div','agent-window-app-slot'); appSlot.hidden=true;
   const sidebar=el('aside','agent-window-sidebar');
