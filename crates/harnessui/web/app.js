@@ -5819,7 +5819,7 @@ function appBuilderBuildPrompt(){
   };
   const intro=existing
     ?'Обнови приложение '+existing+' по визуальному blueprint ниже. Сохрани его id и подписанный манифест; при необходимости обнови spec.model, spec.window и spec.ui, выполни app.verify и покажи изменение оператору.'
-    :'Создай новое приложение HarnessOS по визуальному blueprint ниже. Собери манифест с указанными spec.model, spec.window, spec.access и spec.ui (blueprint + messages), проверь app.verify, затем создай через agent.define.';
+    :'Создай новое приложение HarnessOS по визуальному blueprint ниже. Собери манифест с указанными spec.model, spec.window, spec.access и spec.ui (blueprint + messages), затем создай приложение через agent.define и проверь результат через app.verify. Не используй app.install для создания нового приложения: он предназначен только для установки уже готового bundle/OCI-пакета и требует подтверждения оператора.';
   const context = description
     ? '\n\nДополнительный контекст для app-manager (не для модели приложения):\n'+description+'\n'
     : '';

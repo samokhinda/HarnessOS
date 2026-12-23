@@ -887,7 +887,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "agent.define",
         description: "Define and install a new agent from a draft. The OS compiles the draft against your own capabilities (tools, paths, network, runtimes, services, schedule, dependencies, model, resources), signs it with the OS-local T3 key and asks the operator for approval; nothing is created until approved. Returns {id, digest, spawnable}. Use agent.spawn to start it. You cannot request exposure=user: an operator promotes agents explicitly.",
-        keywords: &["агент", "создать", "определить", "agent", "define", "create", "spawn"],
+        keywords: &["агент", "приложение", "прилож", "создать", "определить", "blueprint", "ui", "app", "application", "agent", "define", "create", "spawn"],
         // Compact on purpose: the full draft schema ships in
         // schemas/agent-draft.schema.json for the GUI/docs, but the model
         // context is small (2048 tokens on the local profile).

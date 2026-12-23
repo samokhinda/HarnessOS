@@ -2393,6 +2393,14 @@ impl Agent {
         for core in CORE_TOOLS {
             push(core, &mut visible);
         }
+        // The built-in app-manager's primary job is creating applications via
+        // agent.define and verifying them via app.verify. Keep those two
+        // forge tools visible regardless of the global pinned list.
+        if self.agent_id.as_deref() == Some("a-app-manager") {
+            for name in ["agent.define", "app.verify"] {
+                push(name, &mut visible);
+            }
+        }
         let mut patterns = self.pinned.clone();
         if self.ui_agent && base.allows("ui.update") {
             patterns.push("ui.update".to_string());
@@ -2859,7 +2867,10 @@ impl Agent {
                 "Pass an optional `ui` object: A2UI 1.0 with protocol, \
                  catalog, messages, sources and actions, or MCP App with \
                  protocol='mcp-app/1', entry and assets. A2UI ui.sources require \
-                 http.fetch in the draft tools/capabilities. "
+                 http.fetch in the draft tools/capabilities. For a NEW application \
+                 call agent.define with the ui draft; use app.install only to \
+                 install an existing local bundle or OCI package under /work \
+                 (app.install always requires operator approval)."
             } else {
                 ""
             };
@@ -8421,6 +8432,34 @@ mod tests {
         let (body, groups, tools) = strip_skill_activation("plain body");
         assert_eq!(body, "plain body");
         assert!(groups.is_empty() && tools.is_empty());
+    }
+
+    #[test]
+    fn app_manager_sees_forge_tools_by_default() {
+        let mut config = base_config();
+        config.tools_enabled = vec![
+            "tool.search",
+            "tool.load",
+            "ask_user",
+            "agent.define",
+            "app.verify",
+            "app.install",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let mut agent = test_agent(
+            config,
+            "127.0.0.1:1".to_string(),
+            temp_path("toold", "sock"),
+        );
+        agent.agent_id = Some("a-app-manager".to_string());
+        let session = agent.store().create_session("test-model").expect("session");
+        let step = agent.tool_step_for_session(&session);
+        assert!(step.allows("tool.search"), "{:?}", step.names());
+        assert!(step.allows("agent.define"), "{:?}", step.names());
+        assert!(step.allows("app.verify"), "{:?}", step.names());
+        assert!(!step.allows("app.install"), "{:?}", step.names());
     }
 
     #[test]
