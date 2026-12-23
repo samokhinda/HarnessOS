@@ -218,6 +218,7 @@ fn parse_profiles(config: &Value) -> Result<Vec<Profile>, String> {
     let Some(map) = config["profiles"].as_object() else {
         return Err("config has no profiles object".to_string());
     };
+    let global_thinking = config["thinking"].as_bool();
     let mut profiles = Vec::new();
     for (name, value) in map {
         let kind = value["protocol"]
@@ -245,7 +246,11 @@ fn parse_profiles(config: &Value) -> Result<Vec<Profile>, String> {
             retries: value["retries"].as_u64().unwrap_or(2) as u32,
             backoff_ms: value["retry_backoff_ms"].as_u64().unwrap_or(300),
             rate_limit_rpm: value["rate_limit_rpm"].as_u64().map(|v| v as u32),
-            thinking: value["thinking"].as_str().map(ToString::to_string),
+            thinking: match value["thinking"].as_str() {
+                Some("default") | None => global_thinking
+                    .map(|enabled| if enabled { "enabled" } else { "disabled" }.to_string()),
+                Some(explicit) => Some(explicit.to_string()),
+            },
             options: value
                 .get("options")
                 .filter(|value| value.is_object())
@@ -2438,6 +2443,36 @@ mod response_tests {
         assert_eq!(body["repeat_penalty"], 1.2);
         assert_eq!(body["repeat_last_n"], 64);
         assert_eq!(body["seed"], 7);
+    }
+
+    #[test]
+    fn default_thinking_inherits_the_global_flag() {
+        let config = serde_json::json!({
+            "thinking": true,
+            "profiles": {
+                "inherit": {"protocol": "openai", "thinking": "default"},
+                "missing": {"protocol": "openai"},
+                "disabled": {"protocol": "openai", "thinking": "disabled"},
+                "enabled": {"protocol": "openai", "thinking": "enabled"}
+            }
+        });
+        let profiles = super::parse_profiles(&config).expect("profiles");
+        let find = |name: &str| {
+            profiles
+                .iter()
+                .find(|profile| profile.name == name)
+                .and_then(|profile| profile.thinking.clone())
+        };
+        assert_eq!(find("inherit").as_deref(), Some("enabled"));
+        assert_eq!(find("missing").as_deref(), Some("enabled"));
+        assert_eq!(find("disabled").as_deref(), Some("disabled"));
+        assert_eq!(find("enabled").as_deref(), Some("enabled"));
+        let off = serde_json::json!({
+            "thinking": false,
+            "profiles": {"inherit": {"protocol": "openai", "thinking": "default"}}
+        });
+        let profiles = super::parse_profiles(&off).expect("profiles off");
+        assert_eq!(profiles[0].thinking.as_deref(), Some("disabled"));
     }
 
     #[test]
