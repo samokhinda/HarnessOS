@@ -681,6 +681,11 @@ button.agent-window-session:hover{border-color:var(--border);background:var(--ra
 .tool-groups-menu{position:absolute;z-index:20;top:calc(100% + 4px);left:0;min-width:200px;max-height:260px;overflow:auto;padding:8px;border:1px solid var(--border-strong);border-radius:8px;background:var(--raised);box-shadow:0 12px 30px rgba(0,0,0,.45);display:flex;flex-direction:column;gap:5px}
 .tool-groups-menu label.check{display:flex;flex-direction:row;align-items:center;gap:6px;white-space:nowrap}
 .tool-missing{color:var(--muted);font-style:italic}
+.desktop-icon.is-folder .desktop-icon-dot{display:none}
+.desktop-icon.is-folder .desktop-icon-glyph svg{width:60%;height:60%;display:block;fill:currentColor}
+.mcp-catalog-tools{display:flex;flex-direction:column;gap:5px;padding:8px}
+.mcp-tool-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:10px}
+.mcp-tool-name{color:var(--text);font-weight:700}
 .model-form .check{flex-direction:row;align-items:center;gap:7px;font-weight:500;letter-spacing:0}
 .model-form .btn{align-self:flex-start}
 #modelAddStatus{min-height:16px;font-family:var(--mono)}

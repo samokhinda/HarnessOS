@@ -30,7 +30,19 @@ def main():
             timeout=120,
         )
         assert "echo: hello" in result, result[-1200:]
-        print("mcp: PASS (framed MCP server, namespaced tool)")
+        # Preinstalled demo MCP server: echo + deterministic offline weather.
+        demo_echo = guest.run(
+            "harnessctl tool-call mcp.mcp-demo.echo '{\"text\":\"hello\"}'",
+            timeout=120,
+        )
+        assert "echo: hello" in demo_echo, demo_echo[-1200:]
+        demo_weather = guest.run(
+            "harnessctl tool-call mcp.mcp-demo.weather '{\"city\":\"Moscow\"}'",
+            timeout=120,
+        )
+        assert "Weather in Moscow" in demo_weather, demo_weather[-1200:]
+        assert "12" in demo_weather, demo_weather[-1200:]
+        print("mcp: PASS (framed MCP servers, namespaced tools, echo + weather)")
         guest.poweroff()
     finally:
         guest.close()

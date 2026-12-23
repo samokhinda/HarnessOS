@@ -517,6 +517,19 @@
     <div class="filters"><button type="submit" id="agentEditSave" class="btn primary">сохранить</button><span id="agentEditStatus" class="muted small" role="status"></span></div>
   </form>
 </div></div></div>
+<div id="mcpCatalogOverlay" class="overlay" hidden>
+<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mcpCatalogTitle">
+<div class="dialog-head"><h2 id="mcpCatalogTitle">Каталог MCP-серверов</h2><button type="button" id="mcpCatalogClose" class="mini">закрыть</button></div>
+<div class="dialog-body">
+  <p class="muted small">Установленные в системе MCP-серверы и их инструменты, доступные агентам-приложениям ОС.</p>
+  <div class="filters">
+    <button type="button" id="mcpCatalogRefresh" class="mini">обновить</button>
+    <span id="mcpCatalogStatus" class="muted small" role="status"></span>
+  </div>
+  <div id="mcpCatalogList" class="tool-groups"></div>
+</div>
+</div>
+</div>
 <script src="/i18n.js"></script>
 <script src="/a2ui.js"></script>
 <script src="/app.js"></script></body></html>

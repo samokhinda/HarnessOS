@@ -597,6 +597,15 @@ class Handler(BaseHTTPRequestHandler):
             tools = {
                 "servers": [
                     {
+                        "name": "mcp-demo",
+                        "tools": [
+                            {"name": "mcp.mcp-demo.echo", "tool": "echo",
+                             "description": "Echo text back", "requires_approval": True},
+                            {"name": "mcp.mcp-demo.weather", "tool": "weather",
+                             "description": "Demo weather by city", "requires_approval": True}
+                        ],
+                    },
+                    {
                         "name": "mcp-echo",
                         "tools": [
                             {"name": "mcp.mcp-echo.echo", "tool": "echo",

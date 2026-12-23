@@ -6,6 +6,8 @@ const GEAR_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" f
 const FULLSCREEN_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-fullscreen" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 1a.5.5 0 0 0-.5.5v4a.5.5 0 0 1-1 0v-4A1.5 1.5 0 0 1 1.5 0h4a.5.5 0 0 1 0 1zM10 .5a.5.5 0 0 1 .5-.5h4A1.5 1.5 0 0 1 16 1.5v4a.5.5 0 0 1-1 0v-4a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 1-.5-.5M.5 10a.5.5 0 0 1 .5.5v4a.5.5 0 0 0 .5.5h4a.5.5 0 0 1 0 1h-4A1.5 1.5 0 0 1 0 14.5v-4a.5.5 0 0 1 .5-.5m15 0a.5.5 0 0 1 .5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a.5.5 0 0 1 0-1h4a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 1 .5-.5"/></svg>';
 const FULLSCREEN_EXIT_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-fullscreen-exit" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 0a.5.5 0 0 1 .5.5v4A1.5 1.5 0 0 1 4.5 6h-4a.5.5 0 0 1 0-1h4a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 1 .5-.5m5 0a.5.5 0 0 1 .5.5v4a.5.5 0 0 0 .5.5h4a.5.5 0 0 1 0 1h-4A1.5 1.5 0 0 1 10 4.5v-4a.5.5 0 0 1 .5-.5M0 10.5a.5.5 0 0 1 .5-.5h4A1.5 1.5 0 0 1 6 11.5v4a.5.5 0 0 1-1 0v-4a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 1-.5-.5m10 1a1.5 1.5 0 0 1 1.5-1.5h4a.5.5 0 0 1 0 1h-4a.5.5 0 0 0-.5.5v4a.5.5 0 0 1-1 0z"/></svg>';
 const CLOSE_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg>';
+const MCP_FOLDER_ID='mcp-catalog';
+const MCP_FOLDER_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-folder" viewBox="0 0 16 16"><path d="M.54 3.87.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.826a2 2 0 0 1-1.991-1.819l-.637-7a2 2 0 0 1 .342-1.31zM2.19 4a1 1 0 0 0-.996 1.09l.637 7a1 1 0 0 0 .995.91h10.348a1 1 0 0 0 .995-.91l.637-7A1 1 0 0 0 13.81 4zm4.69-1.707A1 1 0 0 0 6.172 2H2.5a1 1 0 0 0-1 .981l.006.139q.323-.119.684-.12h5.396z"/></svg>';
 // HiDPI guest panels: QEMU virtio-vga reports scale=1 with a panel-sized
 // framebuffer (e.g. 3024x1900), so 1 CSS px would be one device px and the UI
 // looks tiny. Browsers on Retina report devicePixelRatio=2 and are left alone.
@@ -1278,11 +1280,22 @@ function collectDesktopIcons(h,catalogData,da,m){
     // applications; keep them out of the launcher/icons.
     if(!acb.parent&&acb.state==='running'&&!icons.has(id))add(id,acb,byId.get(id)||null);
   }
-  return [...icons.values()].sort((a,b)=>{
+  const sorted=[...icons.values()].sort((a,b)=>{
     if(a.default!==b.default)return a.default?-1:1;
     if(a.running!==b.running)return a.running?-1:1;
     return String(a.name||a.id).localeCompare(String(b.name||b.id));
   });
+  return [{
+    id:MCP_FOLDER_ID,
+    name:I18N.t('MCP-серверы'),
+    default:false,
+    running:false,
+    hasUi:false,
+    window:null,
+    icon:null,
+    manifest:null,
+    kind:'mcp-folder'
+  },...sorted];
 }
 
 function desktopStateLabel(agent){
@@ -1379,16 +1392,31 @@ function renderDesktopIcons(icons){
       desktopIcons.set(agent.id,item);
     }
     item.agent=agent;
-    setIconGlyph(item.glyph,agent,String(agent.name||agent.id).trim().charAt(0).toUpperCase()||'A');
+    const isFolder=agent.kind==='mcp-folder';
+    if(isFolder){
+      if(item.glyph.dataset.iconSig!=='mcp-folder'){
+        item.glyph.dataset.iconSig='mcp-folder';
+        item.glyph.innerHTML=MCP_FOLDER_SVG;
+      }
+    }else{
+      setIconGlyph(item.glyph,agent,String(agent.name||agent.id).trim().charAt(0).toUpperCase()||'A');
+    }
     if(item.label.textContent!==(agent.name||agent.id))item.label.textContent=agent.name||agent.id;
     const launching=desktopLaunching.has(agent.id);
-    item.btn.classList.toggle('is-running',!!agent.running);
+    item.btn.classList.toggle('is-folder',isFolder);
+    item.btn.classList.toggle('is-running',!!agent.running&&!isFolder);
     item.btn.classList.toggle('is-launching',launching);
     item.btn.classList.toggle('is-selected',selectedDesktopIcon===agent.id);
     item.btn.setAttribute('aria-busy',launching?'true':'false');
-    const action=agent.running?I18N.t('Двойной клик — открыть окно'):I18N.t('Двойной клик — запустить и открыть');
-    item.btn.title=(agent.name||agent.id)+' · '+(agent.running?I18N.t('запущен'):I18N.t('остановлен'))+' · '+action;
-    item.btn.setAttribute('aria-label',(agent.name||agent.id)+' · '+(agent.running?I18N.t('запущен'):I18N.t('остановлен'))+' · '+action);
+    if(isFolder){
+      const text=(agent.name||agent.id)+' · '+I18N.t('Двойной клик — открыть каталог');
+      item.btn.title=text;
+      item.btn.setAttribute('aria-label',text);
+    }else{
+      const action=agent.running?I18N.t('Двойной клик — открыть окно'):I18N.t('Двойной клик — запустить и открыть');
+      item.btn.title=(agent.name||agent.id)+' · '+(agent.running?I18N.t('запущен'):I18N.t('остановлен'))+' · '+action;
+      item.btn.setAttribute('aria-label',(agent.name||agent.id)+' · '+(agent.running?I18N.t('запущен'):I18N.t('остановлен'))+' · '+action);
+    }
   }
   const order=[...box.children].map(node=>node.dataset.agentId).join('|');
   const wanted=icons.map(a=>a.id).join('|');
@@ -1401,8 +1429,9 @@ function renderWindowApps(entry,icons){
   const box=entry.windowAppsList;
   if(!box)return;
   const all=Array.isArray(icons)?icons:[];
-  // The app-manager installs other applications; it does not list itself.
-  const list=(entry.agent&&entry.agent.id==='a-app-manager')?all.filter(agent=>agent.id!=='a-app-manager'):all;
+  // The app-manager installs other applications; it does not list itself or
+  // the synthetic MCP catalog folder.
+  const list=all.filter(agent=>agent.kind!=='mcp-folder'&&!((entry.agent&&entry.agent.id==='a-app-manager')&&agent.id==='a-app-manager'));
   const sig=list.map(agent=>agent.id+':'+(agent.running?'1':'0')+':'+(agent.name||'')).join('|');
   if(entry.appsSig===sig)return;
   entry.appsSig=sig;
@@ -1432,6 +1461,7 @@ function renderWindowApps(entry,icons){
 }
 
 async function openDesktopIcon(id){
+  if(id===MCP_FOLDER_ID){openMcpCatalog();return;}
   if(isAgentClosing(id))return;
   const item=desktopIcons.get(id);
   const agent=(item&&item.agent)||lastDesktopIcons.find(entry=>entry.id===id);
@@ -4885,6 +4915,53 @@ async function openAgentCreate(){
   }catch(e){list.replaceChildren(el('span','err',I18N.t('инструменты недоступны: ')+e))}
   $('agentCreateClose').focus();
 }
+function openMcpCatalog(){
+  const overlay=$('mcpCatalogOverlay'); if(!overlay)return;
+  overlay.hidden=false;
+  loadMcpCatalog();
+  const close=$('mcpCatalogClose'); if(close)close.focus();
+}
+function closeMcpCatalog(){
+  const overlay=$('mcpCatalogOverlay'); if(!overlay)return;
+  overlay.hidden=true;
+}
+async function loadMcpCatalog(){
+  const list=$('mcpCatalogList'); if(!list)return;
+  const status=$('mcpCatalogStatus'); if(status)status.textContent='';
+  list.replaceChildren(el('span','muted small','loading…'));
+  try{
+    const r=await fetch('/api/agents/mcp',{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error(data.error||text);
+    const servers=Array.isArray(data.servers)?data.servers:[];
+    list.replaceChildren();
+    if(!servers.length){list.append(el('span','muted small',I18N.t('MCP не установлены')));return;}
+    let toolCount=0;
+    for(const server of servers){
+      const tools=Array.isArray(server.tools)?server.tools:[];
+      toolCount+=tools.length;
+      const section=el('div','tool-group');
+      section.dataset.mcpServer=server.name;
+      const head=el('div','tool-group-head');
+      head.append(el('span','',server.name),el('span','muted small',I18N.t('инструментов: ')+tools.length));
+      const rows=el('div','mcp-catalog-tools');
+      for(const tool of tools){
+        const row=el('div','mcp-tool-row');
+        row.append(el('span','mcp-tool-name mono',tool.name||''),el('span','muted small',(tool.description||'')+(tool.requires_approval?' ⚠':'')));
+        rows.append(row);
+      }
+      section.append(head,rows);
+      list.append(section);
+    }
+    if(status)status.textContent=I18N.t('серверов: ')+servers.length+' · '+I18N.t('инструментов: ')+toolCount;
+  }catch(e){
+    list.replaceChildren(el('span','err',I18N.t('MCP недоступны: ')+e));
+  }
+}
+if($('mcpCatalogClose'))$('mcpCatalogClose').addEventListener('click',closeMcpCatalog);
+if($('mcpCatalogRefresh'))$('mcpCatalogRefresh').addEventListener('click',loadMcpCatalog);
+if($('mcpCatalogOverlay'))$('mcpCatalogOverlay').addEventListener('click',ev=>{if(ev.target===$('mcpCatalogOverlay'))closeMcpCatalog()});
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&$('mcpCatalogOverlay')&&!$('mcpCatalogOverlay').hidden)closeMcpCatalog()});
 let currentAgentEditId="";
 const agentEditPathsRights=new Map();
 let agentEditToolsEditable=false;

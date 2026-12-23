@@ -35,7 +35,17 @@ const assert = (cond, message) => { if (!cond) throw new Error(message); };
   // Icons cover every installed agent, including stopped ones; only running
   // agents get windows and taskbar entries.
   const iconIds = await page.locator('.desktop-icon').evaluateAll((nodes) => nodes.map((n) => n.dataset.agentId).sort());
-  assert(iconIds.join(',') === 'a-app-manager,a-assistant,a-mcp-demo,a-ui-demo,a-xlsx-worker', 'desktop icons: ' + iconIds.join(','));
+  assert(iconIds.join(',') === 'a-app-manager,a-assistant,a-mcp-demo,a-ui-demo,a-xlsx-worker,mcp-catalog', 'desktop icons: ' + iconIds.join(','));
+  const folder=page.locator('.desktop-icon[data-agent-id="mcp-catalog"]');
+  assert(await folder.locator('.desktop-icon-glyph svg').count() === 1, 'MCP folder icon is missing');
+  await folder.dblclick();
+  await page.waitForSelector('#mcpCatalogOverlay:not([hidden])', { timeout: 5000 });
+  await page.waitForSelector('#mcpCatalogList .tool-group', { timeout: 5000 });
+  const catalogText=await page.locator('#mcpCatalogList').innerText();
+  assert(catalogText.includes('mcp-demo') && catalogText.includes('mcp.mcp-demo.weather'), 'MCP catalog must list demo weather tool: ' + catalogText.slice(0, 400));
+  assert(catalogText.includes('mcp.mcp-demo.echo') && catalogText.includes('mcp-echo'), 'MCP catalog must list installed servers: ' + catalogText.slice(0, 400));
+  await page.click('#mcpCatalogClose');
+  assert(await page.locator('#mcpCatalogOverlay').isHidden(), 'MCP catalog did not close');
   assert(await page.locator('.desktop-icon[data-agent-id="a-ui-demo"] .desktop-icon-glyph img').count() === 1, 'manifest icon did not render on the desktop');
   const iconSrc = await page.locator('.desktop-icon[data-agent-id="a-ui-demo"] .desktop-icon-glyph img').getAttribute('src');
   assert(iconSrc.startsWith('data:image/svg+xml;base64,'), 'manifest SVG icon was not encoded: ' + iconSrc.slice(0, 40));
@@ -110,7 +120,7 @@ const assert = (cond, message) => { if (!cond) throw new Error(message); };
   assert(await page.locator('#agentEditPinnedList .tool-group-grid input').count() >= 4, 'pinned picker missing tools');
   assert(await page.locator('#agentEditMcpList .tool-group[data-mcp-server=mcp-echo]').count() === 1, 'MCP server section missing');
   await page.click('#agentEditMcpConnect');
-  assert(await page.locator('#agentEditMcpList .mcp-server-toggle:checked').count() === 1, 'MCP connect button did not select server');
+  assert(await page.locator('#agentEditMcpList .mcp-server-toggle:checked').count() === 2, 'MCP connect button did not select installed servers');
   await page.locator('#agentEditClose').click();
   assert(await page.locator('#agentEditOverlay').isHidden(), 'agent settings modal did not close');
 

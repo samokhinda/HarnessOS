@@ -548,11 +548,16 @@
   "подключено серверов: ": "connected servers: ",
   "Глобальный pinned: ": "Global pinned: ",
   "Персональный pinned (заменяет глобальный): ": "Per-agent pinned (replaces global): ",
-  "MCP недоступны: ": "MCP unavailable:",
+  "MCP недоступны: ": "MCP unavailable: ",
   "Дополнительные пожелания/контекст для создания или редактирования приложения; это не промпт модели приложения": "Additional preferences/context for creating or editing the application; this is not the application model prompt",
   "Пустой виджет": "Empty widget",
   "Что должно делать приложение": "What the application should do",
-  "действие отклонено": "action rejected"
+  "действие отклонено": "action rejected",
+  "MCP-серверы": "MCP servers",
+  "Двойной клик — открыть каталог": "Double-click to open the catalog",
+  "Каталог MCP-серверов": "MCP server catalog",
+  "Установленные в системе MCP-серверы и их инструменты, доступные агентам-приложениям ОС.": "System-installed MCP servers and their tools available to OS agent applications.",
+  "серверов: ": "servers: "
 };
 
   // Semantic keys that are not source strings (time units, states).

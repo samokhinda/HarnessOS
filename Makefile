@@ -172,7 +172,7 @@ tools:
 	@if [ "$${SKIP_BINARIES:-0}" = "1" ]; then \
 		echo "tools: skipped (SKIP_BINARIES=1)"; \
 	else \
-		for crate in tools/example-fs-read tools/fs-write tools/fs-edit tools/calc tools/http-fetch tools/http-download tools/git-fetch tools/net-ping tools/mcp-echo; do \
+		for crate in tools/example-fs-read tools/fs-write tools/fs-edit tools/calc tools/http-fetch tools/http-download tools/git-fetch tools/net-ping tools/mcp-echo tools/mcp-demo; do \
 			CARGO_BUILD_RUSTFLAGS="$(HOST_RUSTFLAGS)" \
 			CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(STATIC_RUSTFLAGS)" \
 			cargo build --release --target $(STATIC_TARGET) \

@@ -1,0 +1,16 @@
+name = "mcp-demo"
+version = "0.1.0"
+description = "Preinstalled demo MCP server with echo and deterministic weather tools"
+exec = "/usr/lib/harness/tools/mcp-demo/mcp-demo"
+transport = "mcp"
+
+[permissions]
+read = []
+write = []
+net = false
+
+[limits]
+mem_mb = 64
+cpu_ms = 2000
+pids = 8
+fsize_mb = 8
