@@ -33,6 +33,11 @@ top_k = 40
 repeat_penalty = 1.1
 repeat_last_n = 128
 
+[storage]
+work_quota_mb = 512          # soft quota for /work contents (MiB)
+checkpoint_max_files = 50000
+checkpoint_max_bytes = 1073741824
+
 [agent]
 max_steps = 1000
 max_tool_calls = 1000

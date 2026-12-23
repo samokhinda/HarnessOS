@@ -164,6 +164,24 @@ impl Default for Budget {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageConfig {
+    /// Byte quota for the /work partition contents (checkpoints are separate).
+    pub work_quota_mb: u64,
+    pub checkpoint_max_files: usize,
+    pub checkpoint_max_bytes: u64,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            work_quota_mb: 512,
+            checkpoint_max_files: 50_000,
+            checkpoint_max_bytes: 1 << 30,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub hostname: String,
@@ -175,6 +193,7 @@ pub struct Config {
     pub agent: AgentConfig,
     pub memory: MemoryConfig,
     pub budget: Budget,
+    pub storage: StorageConfig,
     pub tools_enabled: Vec<String>,
     pub require_approval: Vec<String>,
     /// Operator-pinned tools always visible in the model tool list.
@@ -200,6 +219,7 @@ impl Default for Config {
             agent: AgentConfig::default(),
             memory: MemoryConfig::default(),
             budget: Budget::default(),
+            storage: StorageConfig::default(),
             tools_enabled: vec!["fs.read".to_string(), "calc".to_string()],
             require_approval: vec!["fs.write".to_string()],
             tools_pinned: vec!["todo_write".to_string()],
@@ -358,6 +378,12 @@ fn apply(config: &mut Config, section: &str, key: &str, value: &Value) -> Result
         ("tools", "enabled") => config.tools_enabled = as_list(value)?,
         ("tools", "require_approval") => config.require_approval = as_list(value)?,
         ("tools", "pinned") => config.tools_pinned = as_list(value)?,
+        ("storage", "work_quota_mb") => config.storage.work_quota_mb = as_u64(value)?,
+        ("storage", "checkpoint_max_files") => {
+            config.storage.checkpoint_max_files = as_u64(value)? as usize
+        }
+        ("storage", "checkpoint_max_bytes") => config.storage.checkpoint_max_bytes = as_u64(value)?,
+
         ("tools", "max_on_demand") => config.tools_max_on_demand = as_u64(value)? as usize,
         ("tools", "scope_budget_bytes") => {
             config.tools_scope_budget_bytes = as_u64(value)? as usize

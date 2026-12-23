@@ -242,6 +242,8 @@ fn main() -> ExitCode {
             Err(err) => fail(&err),
         },
         Some("checkpoint") => checkpoint_command(&args[1..]),
+        Some("storage") => storage_command(&args[1..]),
+        Some("runtime") => runtime_command(&args[1..]),
         Some("transcript") => transcript_command(&args[1..]),
         Some("trace") => trace_command(&args[1..]),
         Some("jobs") => jobs_command(&args[1..]),
@@ -5430,6 +5432,73 @@ fn transcript_command(args: &[String]) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn runtime_command(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) != Some("status") {
+        eprintln!("harnessctl: usage: runtime status");
+        return ExitCode::from(2);
+    }
+    match control_call("runtime.status") {
+        Ok(value) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(&err),
+    }
+}
+
+fn storage_command(args: &[String]) -> ExitCode {
+    let Some(command) = args.first().map(String::as_str) else {
+        eprintln!(
+            "harnessctl: usage: storage status|list|checkpoint|restore|cleanup [--name NAME | --keep N]"
+        );
+        return ExitCode::from(2);
+    };
+    let method = format!("storage.{command}");
+    let mut params = serde_json::Map::new();
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--name" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    eprintln!("harnessctl: storage checkpoint --name requires a value");
+                    return ExitCode::from(2);
+                };
+                params.insert("name".to_string(), json!(value));
+            }
+            "--keep" => {
+                index += 1;
+                let Some(value) = args.get(index).and_then(|v| v.parse::<u64>().ok()) else {
+                    eprintln!("harnessctl: storage cleanup --keep requires a number");
+                    return ExitCode::from(2);
+                };
+                params.insert("keep".to_string(), json!(value));
+            }
+            other if !other.starts_with("--") && command == "restore" => {
+                params.insert("name".to_string(), json!(other));
+            }
+            other => {
+                eprintln!("harnessctl: unknown storage option '{other}'");
+                return ExitCode::from(2);
+            }
+        }
+        index += 1;
+    }
+    match control_call_params_timeout(&method, Value::Object(params), Duration::from_secs(600)) {
+        Ok(result) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string())
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(&err),
+    }
 }
 
 fn checkpoint_command(args: &[String]) -> ExitCode {

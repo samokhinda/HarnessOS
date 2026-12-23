@@ -1,64 +1,39 @@
-//! Storage tools backed by the existing checkpoint CLI.
+//! Storage tools implemented by the harnessd storage manager.
 //!
-//! This is the operational MVP for the `stored` phase: status/list and
-//! checkpoint/restore. Destructive restore is approval-gated in `harness.toml`;
-//! the system-agent wrapper (caps/reflex loop) remains a later phase.
+//! The `storage.*` tools run in the toold daemon but delegate to the control
+//! socket so that checkpoints, quotas and paths stay under one authority
+//! (harnessd). Restore/cleanup remain approval-gated in the agentd pipeline.
 
-use serde_json::{json, Value};
-use std::path::Path;
+use serde_json::Value;
 use std::process::Command;
-
-const CHECKPOINT_DIR: &str = "/var/lib/harness/checkpoints";
 
 fn harnessctl(args: &[&str]) -> Result<String, String> {
     let output = Command::new("/usr/bin/harnessctl")
+        .args(["storage"])
         .args(args)
         .output()
-        .map_err(|err| format!("run harnessctl: {err}"))?;
+        .map_err(|err| format!("run harnessctl storage: {err}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
-}
-
-fn checkpoints() -> Vec<String> {
-    std::fs::read_dir(CHECKPOINT_DIR)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|entry| entry.path().is_dir())
-                .filter_map(|entry| entry.file_name().to_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 pub fn status() -> Result<String, String> {
-    let work = Path::new("/work");
-    let size = dir_size(work);
-    let list = checkpoints();
-    Ok(json!({
-        "checkpoint_dir": CHECKPOINT_DIR,
-        "checkpoints": list.len(),
-        "work_bytes": size,
-        "degraded": false,
-    })
-    .to_string())
+    harnessctl(&["status"])
 }
 
 pub fn list() -> Result<String, String> {
-    Ok(json!({"checkpoints": checkpoints()}).to_string())
+    harnessctl(&["list"])
 }
 
 pub fn checkpoint(name: Option<&str>) -> Result<String, String> {
-    let mut args = vec!["checkpoint", "create"];
     if let Some(name) = name {
         validate_name(name)?;
-        args.push("--name");
-        args.push(name);
+        harnessctl(&["checkpoint", "--name", name])
+    } else {
+        harnessctl(&["checkpoint"])
     }
-    let output = harnessctl(&args)?;
-    Ok(output.trim().to_string())
 }
 
 pub fn cleanup(arguments: &Value) -> Result<String, String> {
@@ -66,37 +41,14 @@ pub fn cleanup(arguments: &Value) -> Result<String, String> {
         .get("keep")
         .and_then(Value::as_u64)
         .unwrap_or(5)
-        .clamp(0, 100) as usize;
-    let mut entries: Vec<(std::time::SystemTime, std::path::PathBuf)> =
-        std::fs::read_dir(CHECKPOINT_DIR)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|entry| entry.path().is_dir())
-                    .filter_map(|entry| {
-                        let modified = entry.metadata().ok()?.modified().ok()?;
-                        Some((modified, entry.path()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-    entries.sort_by_key(|(modified, _)| *modified);
-    let remove_count = entries.len().saturating_sub(keep);
-    let mut removed = Vec::new();
-    for (_, path) in entries.into_iter().take(remove_count) {
-        if std::fs::remove_dir_all(&path).is_ok() {
-            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                removed.push(name.to_string());
-            }
-        }
-    }
-    Ok(json!({"removed": removed, "kept": keep}).to_string())
+        .clamp(0, 100)
+        .to_string();
+    harnessctl(&["cleanup", "--keep", &keep])
 }
 
 pub fn restore(name: &str) -> Result<String, String> {
     validate_name(name)?;
-    let output = harnessctl(&["checkpoint", "restore", name, "--force"])?;
-    Ok(output.trim().to_string())
+    harnessctl(&["restore", name])
 }
 
 fn validate_name(name: &str) -> Result<(), String> {
@@ -110,24 +62,3 @@ fn validate_name(name: &str) -> Result<(), String> {
     }
     Ok(())
 }
-
-fn dir_size(path: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return 0;
-    };
-    let mut total = 0u64;
-    for entry in entries.flatten() {
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if meta.is_dir() {
-            total = total.saturating_add(dir_size(&entry.path()));
-        } else {
-            total = total.saturating_add(meta.len());
-        }
-    }
-    total
-}
-
-#[allow(dead_code)]
-fn _unused(_: &Value) {}

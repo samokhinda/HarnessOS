@@ -668,6 +668,15 @@ impl AgentManager {
 
     /// Installed UI contract for the GUI. Only public manifest fields are
     /// exposed: no capabilities, security scopes, paths or environment.
+    /// Declared services for an installed agent manifest.
+    pub fn service_specs(&self, id: &AgentId) -> Vec<harnessos_agent_core::manifest::ServiceSpec> {
+        self.manifest_for(id)
+            .ok()
+            .flatten()
+            .map(|manifest| manifest.spec.services.clone())
+            .unwrap_or_default()
+    }
+
     pub fn ui_json(&self, id: &AgentId) -> Result<Value, String> {
         let manifest = self
             .manifest_for(id)?
