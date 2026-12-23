@@ -557,7 +557,9 @@
   "Двойной клик — открыть каталог": "Double-click to open the catalog",
   "Каталог MCP-серверов": "MCP server catalog",
   "Установленные в системе MCP-серверы и их инструменты, доступные агентам-приложениям ОС.": "System-installed MCP servers and their tools available to OS agent applications.",
-  "серверов: ": "servers: "
+  "серверов: ": "servers: ",
+  "Свернуть группу": "Collapse group",
+  "Развернуть группу": "Expand group"
 };
 
   // Semantic keys that are not source strings (time units, states).

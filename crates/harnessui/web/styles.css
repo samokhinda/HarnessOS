@@ -670,6 +670,13 @@ button.agent-window-session:hover{border-color:var(--border);background:var(--ra
 .tool-group[hidden]{display:none}
 .tool-group-head{display:flex;flex-direction:row;align-items:center;gap:7px;padding:6px 8px;border-bottom:1px solid var(--border);font-size:10px;font-weight:700;color:var(--text);letter-spacing:0}
 .tool-group-head input,.tool-group-grid input{min-width:0;width:auto}
+.tool-group.is-collapsed .tool-group-head{border-bottom:0}
+.tool-group-grid[hidden],.mcp-catalog-tools[hidden]{display:none}
+.tool-group-title{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:7px;flex:1 1 auto;min-width:0;margin:0;color:var(--text);font-size:10px;font-weight:700;letter-spacing:0;cursor:pointer}
+.model-form .tool-group-title{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:7px;font-weight:700;letter-spacing:0}
+.tool-group-title .muted{font-weight:500}
+.tool-group-collapse{display:grid;place-items:center;width:18px;height:18px;flex:0 0 auto;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--muted);font-size:10px;line-height:1;cursor:pointer}
+.tool-group-collapse:hover{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
 .tool-group-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;padding:8px}
 .tool-group-grid label.check{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:6px;font-weight:500;font-size:10px;min-width:0}
 .tool-group-grid label.check span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

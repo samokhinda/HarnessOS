@@ -4943,7 +4943,9 @@ async function loadMcpCatalog(){
       const section=el('div','tool-group');
       section.dataset.mcpServer=server.name;
       const head=el('div','tool-group-head');
-      head.append(el('span','',server.name),el('span','muted small',I18N.t('инструментов: ')+tools.length));
+      const title=el('span','tool-group-title');
+      title.append(el('span','',server.name),el('span','muted small',I18N.t('инструментов: ')+tools.length));
+      head.append(title);
       const rows=el('div','mcp-catalog-tools');
       for(const tool of tools){
         const row=el('div','mcp-tool-row');
@@ -4952,6 +4954,7 @@ async function loadMcpCatalog(){
       }
       section.append(head,rows);
       list.append(section);
+      bindToolGroupCollapse(section,rows,mcpCatalogCollapsed,'catalog:'+server.name);
     }
     if(status)status.textContent=I18N.t('серверов: ')+servers.length+' · '+I18N.t('инструментов: ')+toolCount;
   }catch(e){
@@ -4972,6 +4975,8 @@ let agentEditMcpState={global:false,servers:new Map()};
 let agentEditPinnedOriginal=null;
 let agentEditGlobalPinned=[];
 let agentEditPinnedTouched=false;
+const agentEditCollapsedGroups=new Set();
+const mcpCatalogCollapsed=new Set();
 const AGENT_TOOL_GROUP_ORDER=['core','files','shell','jobs','web','network','git','memory','skills','team','schedule','goals','todos','session','audit','security','updates','storage','packages','agents','apps','ui','calc'];
 function canonicalToolGrant(pattern){
   let p=String(pattern||'').trim();
@@ -4995,6 +5000,27 @@ function compareToolGroups(a,b){
     return ia-ib;
   }
   return String(a).localeCompare(String(b));
+}
+function applyToolGroupCollapsed(section,button,grid,collapsed){
+  section.classList.toggle('is-collapsed',collapsed);
+  grid.hidden=collapsed;
+  button.textContent=collapsed?'▸':'▾';
+  button.setAttribute('aria-expanded',collapsed?'false':'true');
+  const label=collapsed?I18N.t('Развернуть группу'):I18N.t('Свернуть группу');
+  button.title=label;
+  button.setAttribute('aria-label',label);
+}
+function bindToolGroupCollapse(section,grid,collapsedSet,key){
+  const head=section.querySelector('.tool-group-head'); if(!head)return;
+  const button=el('button','tool-group-collapse'); button.type='button';
+  head.prepend(button);
+  const apply=collapsed=>applyToolGroupCollapsed(section,button,grid,collapsed);
+  apply(collapsedSet.has(key));
+  button.addEventListener('click',()=>{
+    const collapsed=!collapsedSet.has(key);
+    if(collapsed)collapsedSet.add(key);else collapsedSet.delete(key);
+    apply(collapsed);
+  });
 }
 function syncToolGroupHeader(section){
   const boxes=[...section.querySelectorAll('.tool-group-grid input[type=checkbox]')];
@@ -5022,7 +5048,8 @@ function buildGroupedToolList(container,tools,selectedSet,options){
   for(const group of groupNames){
     const groupTools=groups.get(group).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name)));
     const section=el('div','tool-group'); section.dataset.group=group;
-    const head=el('label','tool-group-head');
+    const head=el('div','tool-group-head');
+    const title=el('label','check tool-group-title');
     const toggle=el('input'); toggle.type='checkbox'; toggle.className='tool-group-toggle'; toggle.dataset.toolGroupToggle=group;
     const grid=el('div','tool-group-grid');
     for(const tool of groupTools){
@@ -5035,10 +5062,12 @@ function buildGroupedToolList(container,tools,selectedSet,options){
       label.append(box,el('span','',tool.name+suffix));
       grid.append(label);
     }
-    head.append(toggle,el('span','',group),el('span','tool-group-count muted small'));
+    title.append(toggle,el('span','',group),el('span','tool-group-count muted small'));
+    head.append(title);
     section.append(head,grid);
     container.append(section);
     groupEls.set(group,section);
+    bindToolGroupCollapse(section,grid,agentEditCollapsedGroups,(options.collapsePrefix||'tools')+':'+group);
     toggle.addEventListener('change',()=>{
       grid.querySelectorAll('input[type=checkbox]').forEach(box=>{if(!box.disabled)box.checked=toggle.checked});
       syncToolGroupHeader(section);
@@ -5125,14 +5154,16 @@ function renderAgentEditMcp(){
     if(!agentEditMcpState.servers.has(server.name))agentEditMcpState.servers.set(server.name,{wildcard:false,tools:new Set()});
     const entry=agentEditMcpState.servers.get(server.name);
     const section=el('div','tool-group'); section.dataset.mcpServer=server.name;
-    const head=el('label','tool-group-head');
+    const head=el('div','tool-group-head');
+    const title=el('label','check tool-group-title');
     const serverBox=el('input'); serverBox.type='checkbox'; serverBox.className='mcp-server-toggle';
     const selectedByServer=agentEditMcpState.global||entry.wildcard;
     serverBox.checked=selectedByServer;
     serverBox.indeterminate=!selectedByServer&&entry.tools.size>0;
     serverBox.disabled=!agentEditToolsEditable||agentEditMcpState.global;
     serverBox.addEventListener('change',()=>{entry.wildcard=serverBox.checked;renderAgentEditMcp()});
-    head.append(serverBox,el('span','',server.name),el('span','muted small',(server.installed?'':'('+I18N.t('не установлен')+') ')+I18N.t('инструментов: ')+server.tools.length));
+    title.append(serverBox,el('span','',server.name),el('span','muted small',(server.installed?'':'('+I18N.t('не установлен')+') ')+I18N.t('инструментов: ')+server.tools.length));
+    head.append(title);
     const grid=el('div','tool-group-grid');
     for(const tool of server.tools){
       const fullName=tool.name||('mcp.'+server.name+'.'+tool.tool);
@@ -5150,6 +5181,7 @@ function renderAgentEditMcp(){
     }
     section.append(head,grid);
     container.append(section);
+    bindToolGroupCollapse(section,grid,agentEditCollapsedGroups,'mcp:'+server.name);
   }
   const status=$('agentEditMcpStatus');
   if(status){
@@ -5189,6 +5221,7 @@ function renderAgentEditPinned(){
   const selected=new Set(tools.filter(tool=>effective.some(pattern=>toolGrantMatches(pattern,tool.name))).map(tool=>tool.name));
   const groupEls=buildGroupedToolList(list,tools,selected,{
     editable:agentEditToolsEditable,lockCritical:false,
+    collapsePrefix:'pinned',
     onChange:()=>{agentEditPinnedTouched=true;updatePinnedHint()}
   });
   buildGroupFilter($('agentEditPinnedGroupsList'),groupEls);
