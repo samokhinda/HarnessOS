@@ -531,7 +531,28 @@
   "app-manager занят — дождитесь завершения текущего хода": "app-manager is busy — wait for the current turn to finish",
   "Подпись": "Label",
   "Значение": "Value",
-  "Режим загрузки": "Load mode"
+  "Режим загрузки": "Load mode",
+  "Разрешённые инструменты": "Allowed tools",
+  "capability: что агенту разрешено; в промпт попадает только Pinned и загруженное": "capability: what the agent may use; the prompt shows only Pinned and loaded tools",
+  "Группы": "Groups",
+  "Pinned — всегда видны модели": "Pinned — always visible to the model",
+  "сбросить к глобальному": "reset to global",
+  "MCP серверы": "MCP servers",
+  "Установленные в системе MCP-серверы и инструменты; отмеченные инструменты добавляются в capability агента.": "System-installed MCP servers and tools; checked tools are added to the agent capability.",
+  "все MCP (mcp.*)": "all MCP (mcp.*)",
+  "Подключить установленные MCP": "Connect installed MCP",
+  "Отключить все MCP": "Disconnect all MCP",
+  "MCP не установлены": "no MCP servers installed",
+  "не установлен": "not installed",
+  "инструментов: ": "tools: ",
+  "подключено серверов: ": "connected servers: ",
+  "Глобальный pinned: ": "Global pinned: ",
+  "Персональный pinned (заменяет глобальный): ": "Per-agent pinned (replaces global): ",
+  "MCP недоступны: ": "MCP unavailable:",
+  "Дополнительные пожелания/контекст для создания или редактирования приложения; это не промпт модели приложения": "Additional preferences/context for creating or editing the application; this is not the application model prompt",
+  "Пустой виджет": "Empty widget",
+  "Что должно делать приложение": "What the application should do",
+  "действие отклонено": "action rejected"
 };
 
   // Semantic keys that are not source strings (time units, states).

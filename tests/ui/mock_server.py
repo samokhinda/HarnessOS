@@ -580,10 +580,29 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/agents/tools"):
             tools = {
                 "tools": [
-                    {"name": "fs.read", "enabled": True, "requires_approval": False},
-                    {"name": "fs.write", "enabled": True, "requires_approval": True},
-                    {"name": "bash", "enabled": True, "requires_approval": True},
-                    {"name": "pkg.install", "enabled": True, "requires_approval": True},
+                    {"name": "fs.read", "group": "files", "enabled": True, "requires_approval": False},
+                    {"name": "fs.write", "group": "files", "enabled": True, "requires_approval": True},
+                    {"name": "bash", "group": "shell", "enabled": True, "requires_approval": True},
+                    {"name": "pkg.install", "group": "packages", "enabled": True, "requires_approval": True},
+                ]
+            }
+            body = json.dumps(tools).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith("/api/agents/mcp"):
+            tools = {
+                "servers": [
+                    {
+                        "name": "mcp-echo",
+                        "tools": [
+                            {"name": "mcp.mcp-echo.echo", "tool": "echo",
+                             "description": "Echo text", "requires_approval": True}
+                        ],
+                    }
                 ]
             }
             body = json.dumps(tools).encode()
@@ -685,7 +704,8 @@ class Handler(BaseHTTPRequestHandler):
             status = _demo_status()
             resolution = next((item for item in status["harness"].get("model_resolutions", [])
                                if item.get("agent") == agent), {})
-            data = json.dumps({"id": agent, "editable": True, "running": True,
+            data = json.dumps({"id": agent, "editable": True, "tools_editable": True, "running": True,
+                               "pinned": None, "global_pinned": ["todo_write"],
                                "default_model": AGENT_MODELS.get(agent, resolution.get("default_profile") or resolution.get("profile")),
                                "available_models": [p.get("name") for p in status.get("models", {}).get("profiles", [])],
                                "manifest": manifest}).encode()

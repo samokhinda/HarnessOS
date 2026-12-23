@@ -114,6 +114,7 @@ pub fn compile(
             "name",
             "goal",
             "tools",
+            "pinned",
             "paths",
             "network",
             "runtimes",

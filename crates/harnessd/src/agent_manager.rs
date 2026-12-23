@@ -1350,6 +1350,11 @@ impl AgentManager {
                 regular.push(name);
             }
         }
+        let pinned_setting = parse_pinned_setting(settings)?;
+        let pinned_stored = match pinned_setting.as_ref() {
+            Some(value) => write_agent_pinned(id, value.as_deref())?,
+            None => read_agent_pinned(id),
+        };
         let path = tools_override_path(id);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -1375,12 +1380,14 @@ impl AgentManager {
                 "restarted": restarted,
                 "actor": "root",
                 "tools_override": regular,
+                "pinned": pinned_stored,
             }),
         );
         Ok(json!({
             "id": id.as_str(),
             "restarted": restarted,
             "regular_tools": regular,
+            "pinned": read_agent_pinned(id),
         }))
     }
 
@@ -1395,45 +1402,11 @@ impl AgentManager {
         let manifest = self
             .manifest_for(id)?
             .ok_or_else(|| format!("unknown agent {id}"))?;
-        let path = pinned_path(id);
-        let stored = match pinned {
-            Some(items) => {
-                let mut normalized = Vec::new();
-                for item in items {
-                    let name = harnessos_toolhub::canonicalize_grant(item.trim());
-                    if name.is_empty() {
-                        continue;
-                    }
-                    if !harnessos_toolhub::valid_tool_grant(&name) {
-                        return Err(format!("unknown tool '{name}'"));
-                    }
-                    if !normalized.iter().any(|existing| existing == &name) {
-                        normalized.push(name);
-                    }
-                }
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
-                }
-                let body = serde_json::to_vec(&json!({"pinned": normalized}))
-                    .map_err(|err| format!("encode pinned: {err}"))?;
-                let tmp = path.with_extension("json.tmp");
-                fs::write(&tmp, body).map_err(|err| format!("write {}: {err}", tmp.display()))?;
-                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-                    .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
-                fs::rename(&tmp, &path)
-                    .map_err(|err| format!("rename {}: {err}", path.display()))?;
-                Some(normalized)
-            }
-            None => {
-                match fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => return Err(format!("remove {}: {err}", path.display())),
-                }
-                None
-            }
+        let normalized = match pinned {
+            Some(items) => Some(normalize_pinned_items(&items)?),
+            None => None,
         };
+        let stored = write_agent_pinned(id, normalized.as_deref())?;
         let restarted = self.processes.contains_key(id);
         if restarted {
             self.stop_agent(id)?;
@@ -1471,6 +1444,7 @@ impl AgentManager {
             return self.update_package_tools(id, settings, &manifest);
         }
         let model_setting_changed = settings.get("model").is_some();
+        let pinned_setting = parse_pinned_setting(settings)?;
         let mut updated = crate::agent_forge::apply_local_settings(
             &manifest,
             settings,
@@ -1510,6 +1484,9 @@ impl AgentManager {
         let was_running = self.processes.contains_key(id);
         let name = updated.metadata.name.clone();
         self.install_manifest(updated.clone())?;
+        if let Some(value) = pinned_setting.as_ref() {
+            let _ = write_agent_pinned(id, value.as_deref())?;
+        }
         if was_running {
             if id == &self.default_agent {
                 self.restart()?;
@@ -1563,6 +1540,7 @@ impl AgentManager {
                 "digest": digest,
                 "restarted": was_running,
                 "actor": "root",
+                "pinned": read_agent_pinned(id),
             }),
         );
         Ok(json!({
@@ -1570,6 +1548,7 @@ impl AgentManager {
             "name": name,
             "digest": digest,
             "restarted": was_running,
+            "pinned": read_agent_pinned(id),
         }))
     }
 
@@ -4000,6 +3979,78 @@ fn regular_catalog_tools() -> Vec<String> {
         .collect()
 }
 
+fn normalize_pinned_items(items: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for item in items {
+        let name = harnessos_toolhub::canonicalize_grant(item.trim());
+        if name.is_empty() {
+            continue;
+        }
+        if !harnessos_toolhub::valid_tool_grant(&name) {
+            return Err(format!("unknown tool '{name}'"));
+        }
+        if !out.iter().any(|existing| existing == &name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
+/// `None` = `pinned` absent (leave unchanged); `Some(None)` = explicit null
+/// (clear per-agent file, fall back to global); `Some(Some(list))` = set.
+#[allow(clippy::option_option)]
+fn parse_pinned_setting(settings: &Value) -> Result<Option<Option<Vec<String>>>, String> {
+    let Some(value) = settings.get("pinned") else {
+        return Ok(None);
+    };
+    match value {
+        Value::Null => Ok(Some(None)),
+        Value::Array(items) => {
+            let mut names = Vec::new();
+            for item in items {
+                let Some(name) = item.as_str() else {
+                    return Err("pinned entries must be strings".to_string());
+                };
+                names.push(name.to_string());
+            }
+            Ok(Some(Some(normalize_pinned_items(&names)?)))
+        }
+        _ => Err("pinned must be an array or null".to_string()),
+    }
+}
+
+/// Write/remove `<agent-state>/pinned.json`. Returns the stored list.
+fn write_agent_pinned(
+    id: &AgentId,
+    pinned: Option<&[String]>,
+) -> Result<Option<Vec<String>>, String> {
+    let path = pinned_path(id);
+    match pinned {
+        Some(items) => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+            }
+            let body = serde_json::to_vec(&json!({"pinned": items}))
+                .map_err(|err| format!("encode pinned: {err}"))?;
+            let tmp = path.with_extension("json.tmp");
+            fs::write(&tmp, body).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+                .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
+            fs::rename(&tmp, &path).map_err(|err| format!("rename {}: {err}", path.display()))?;
+            Ok(Some(items.to_vec()))
+        }
+        None => {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(format!("remove {}: {err}", path.display())),
+            }
+            Ok(None)
+        }
+    }
+}
+
 /// Per-agent pinned tool list: `<agent-state>/pinned.json`. When present it
 /// replaces the global `[tools] pinned` list in harness.toml.
 fn pinned_path(id: &AgentId) -> PathBuf {
@@ -4518,6 +4569,25 @@ mod tests {
     /// must not run in parallel: signature verification reads the env var
     /// process-wide.
     static LOCAL_PUB_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn pinned_settings_are_normalized_and_validated() {
+        use serde_json::json;
+        let cleared = parse_pinned_setting(&json!({"pinned": null})).unwrap();
+        assert_eq!(cleared, Some(None));
+        assert_eq!(parse_pinned_setting(&json!({})).unwrap(), None);
+        let set = parse_pinned_setting(&json!({"pinned": ["mcp.mcp-echo", "fs.read", "fs.read"]}))
+            .unwrap();
+        assert_eq!(
+            set,
+            Some(Some(vec![
+                "mcp.mcp-echo.*".to_string(),
+                "fs.read".to_string()
+            ]))
+        );
+        assert!(parse_pinned_setting(&json!({"pinned": ["nope.tool"]})).is_err());
+        assert!(parse_pinned_setting(&json!({"pinned": "fs.read"})).is_err());
+    }
 
     #[test]
     fn extra_tool_caps_are_known_and_never_include_mcp() {

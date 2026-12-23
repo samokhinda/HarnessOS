@@ -272,7 +272,19 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
             };
             match state.assistant.lock() {
                 Ok(manager) => match manager.settings_json(&agent_id) {
-                    Ok(value) => reply(ok(id, value)),
+                    Ok(mut value) => {
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert(
+                                "global_pinned".to_string(),
+                                json!(state.config.tools_pinned),
+                            );
+                            object.insert(
+                                "global_tools_enabled".to_string(),
+                                json!(state.config.tools_enabled),
+                            );
+                        }
+                        reply(ok(id, value))
+                    }
                     Err(err) => reply(error(id, -32004, err)),
                 },
                 Err(_) => reply(error(
@@ -1312,6 +1324,7 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 };
                 tools.push(json!({
                     "name": definition.name,
+                    "group": harnessos_toolhub::group(name),
                     "description": definition.description,
                     "enabled": state.config.tools_enabled.iter().any(|tool| tool == name || tool == "*"),
                     "critical": harnessos_toolhub::is_critical(name),
@@ -1321,6 +1334,7 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
             }
             tools.push(json!({
                 "name": "mcp.*",
+                "group": "mcp",
                 "description": "All tools exposed by installed MCP servers",
                 "enabled": state.config.tools_enabled.iter().any(|tool| tool == "mcp.*" || tool == "*"),
                 "critical": false,

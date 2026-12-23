@@ -102,6 +102,15 @@ const assert = (cond, message) => { if (!cond) throw new Error(message); };
   await page.waitForSelector('#agentEditOverlay:not([hidden])', { timeout: 5000 });
   assert(await page.locator('#agentEditOverlay').isVisible(), 'agent settings modal did not open');
   assert((await page.locator('#agentEditTitle').innerText()).includes('Настроить агента'), 'agent settings modal title missing');
+  await page.waitForSelector('#agentEditToolList .tool-group', { timeout: 5000 });
+  await page.waitForSelector('#agentEditPinnedList .tool-group', { timeout: 5000 });
+  await page.waitForSelector('#agentEditMcpList .tool-group', { timeout: 5000 });
+  assert(await page.locator('#agentEditToolList .tool-group').count() >= 2, 'tools must be grouped');
+  assert(await page.locator('#agentEditToolGroupsList input[type=checkbox]').count() >= 2, 'group filter dropdown missing');
+  assert(await page.locator('#agentEditPinnedList .tool-group-grid input').count() >= 4, 'pinned picker missing tools');
+  assert(await page.locator('#agentEditMcpList .tool-group[data-mcp-server=mcp-echo]').count() === 1, 'MCP server section missing');
+  await page.click('#agentEditMcpConnect');
+  assert(await page.locator('#agentEditMcpList .mcp-server-toggle:checked').count() === 1, 'MCP connect button did not select server');
   await page.locator('#agentEditClose').click();
   assert(await page.locator('#agentEditOverlay').isHidden(), 'agent settings modal did not close');
 

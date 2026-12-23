@@ -472,6 +472,10 @@ fn handle_line(line: &str) -> String {
                 Err(err) => error(id, -32000, err),
             }
         }
+        "tools.mcp" => match mcp_catalog() {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
         "agent.template" => match control_params(
             "agent.template",
             json!({}),
@@ -1870,6 +1874,61 @@ fn shell_exec(params: Option<&Value>) -> Result<Value, String> {
     Ok(json!({"output": text}))
 }
 
+/// Installed MCP servers and their tools, discovered through toold. The
+/// response is grouped by server and never includes non-MCP tools.
+fn mcp_catalog() -> Result<Value, String> {
+    let value = toold_call("tools/list", json!({}))?;
+    Ok(group_mcp_catalog(&value))
+}
+
+fn group_mcp_catalog(value: &Value) -> Value {
+    let mut servers: std::collections::BTreeMap<String, Vec<Value>> =
+        std::collections::BTreeMap::new();
+    if let Some(tools) = value.get("tools").and_then(Value::as_array) {
+        for tool in tools {
+            let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if !name.starts_with("mcp.") {
+                continue;
+            }
+            let rest = &name["mcp.".len()..];
+            let server = tool
+                .get("mcp_server")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .or_else(|| rest.split_once('.').map(|(server, _)| server.to_string()))
+                .unwrap_or_default();
+            if server.is_empty() {
+                continue;
+            }
+            let tool_name = tool
+                .get("mcp_tool")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .or_else(|| rest.split_once('.').map(|(_, tool)| tool.to_string()))
+                .unwrap_or_default();
+            servers.entry(server).or_default().push(json!({
+                "name": name,
+                "tool": tool_name,
+                "description": tool.get("description").cloned().unwrap_or(Value::Null),
+                "requires_approval": tool
+                    .get("requires_approval")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            }));
+        }
+    }
+    let servers: Vec<Value> = servers
+        .into_iter()
+        .map(|(name, mut tools)| {
+            tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            json!({"name": name, "tools": tools})
+        })
+        .collect();
+    json!({"servers": servers})
+}
+
 fn toold_call(method: &str, params: Value) -> Result<Value, String> {
     let stream =
         UnixStream::connect(TOOLD_SOCKET).map_err(|err| format!("toold unavailable: {err}"))?;
@@ -2678,6 +2737,24 @@ mod tests {
             .as_str()
             .unwrap_or("")
             .contains("positive decision"));
+    }
+
+    #[test]
+    fn mcp_catalog_groups_servers_and_tools() {
+        let value = json!({"tools": [
+            {"name": "fs.read"},
+            {"name": "mcp.mcp-echo.echo", "mcp_server": "mcp-echo", "mcp_tool": "echo",
+             "description": "Echo", "requires_approval": true},
+            {"name": "mcp.mcp-echo.other", "mcp_server": "mcp-echo", "mcp_tool": "other"}
+        ]});
+        let grouped = group_mcp_catalog(&value);
+        let servers = grouped["servers"].as_array().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0]["name"], "mcp-echo");
+        let tools = servers[0]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["name"], "mcp.mcp-echo.echo");
+        assert_eq!(tools[0]["requires_approval"], true);
     }
 
     #[test]

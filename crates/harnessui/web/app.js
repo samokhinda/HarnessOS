@@ -4887,42 +4887,287 @@ async function openAgentCreate(){
 }
 let currentAgentEditId="";
 const agentEditPathsRights=new Map();
-function agentEditToolFilter(tool,editable){
-  // Agent settings are the authoritative tool list for local T3 agents;
-  // show every catalog entry (including orchestration/admin groups and mcp.*).
-  void tool; void editable;
-  return true;
+let agentEditToolsEditable=false;
+let agentEditFormEditable=false;
+let agentEditToolCatalog=[];
+let agentEditMcpCatalog=[];
+let agentEditMcpState={global:false,servers:new Map()};
+let agentEditPinnedOriginal=null;
+let agentEditGlobalPinned=[];
+let agentEditPinnedTouched=false;
+const AGENT_TOOL_GROUP_ORDER=['core','files','shell','jobs','web','network','git','memory','skills','team','schedule','goals','todos','session','audit','security','updates','storage','packages','agents','apps','ui','calc'];
+function canonicalToolGrant(pattern){
+  let p=String(pattern||'').trim();
+  if(p.startsWith('mcp.')){
+    const rest=p.slice(4);
+    if(rest&&rest!=='*'&&!rest.endsWith('.*')&&rest.indexOf('.')<0)return p+'.*';
+  }
+  return p;
 }
-function fillAgentEditTools(manifest,editable,lockCritical){
-  const list=$('agentEditToolList'); if(!list)return;
-  const selected=new Set((manifest.spec.capabilities||[]).filter(c=>c.type==='tool').map(c=>c.name));
-  list.replaceChildren(el('span','muted small','loading…'));
-  fetch('/api/agents/tools',{cache:'no-store'}).then(r=>r.ok?r.json():Promise.reject(new Error('http '+r.status))).then(data=>{
-    const tools=(data.tools||[]).filter(t=>agentEditToolFilter(t,editable));
-    list.replaceChildren();
-    if(!tools.length){list.append(el('span','muted small',I18N.t('нет доступных инструментов')));return;}
-    tools.forEach(t=>{
+function toolGrantMatches(pattern,name){
+  const p=canonicalToolGrant(pattern);
+  if(p==='*'||p===name)return true;
+  if(p.endsWith('.*'))return String(name).startsWith(p.slice(0,-1));
+  return false;
+}
+function compareToolGroups(a,b){
+  const ia=AGENT_TOOL_GROUP_ORDER.indexOf(a), ib=AGENT_TOOL_GROUP_ORDER.indexOf(b);
+  if(ia!==-1||ib!==-1){
+    if(ia===-1)return 1;
+    if(ib===-1)return -1;
+    return ia-ib;
+  }
+  return String(a).localeCompare(String(b));
+}
+function syncToolGroupHeader(section){
+  const boxes=[...section.querySelectorAll('.tool-group-grid input[type=checkbox]')];
+  const selectable=boxes.filter(box=>!box.disabled);
+  const toggle=section.querySelector('.tool-group-head input[type=checkbox]');
+  if(toggle){
+    toggle.disabled=selectable.length===0;
+    toggle.checked=selectable.length>0&&selectable.every(box=>box.checked);
+    toggle.indeterminate=selectable.some(box=>box.checked)&&!toggle.checked;
+  }
+  const count=section.querySelector('.tool-group-count');
+  if(count)count.textContent=boxes.filter(box=>box.checked).length+'/'+boxes.length;
+}
+function buildGroupedToolList(container,tools,selectedSet,options){
+  container.replaceChildren();
+  const groups=new Map();
+  for(const tool of tools){
+    const group=tool.group||'other';
+    if(!groups.has(group))groups.set(group,[]);
+    groups.get(group).push(tool);
+  }
+  const groupNames=[...groups.keys()].sort(compareToolGroups);
+  const groupEls=new Map();
+  if(!groupNames.length){container.append(el('span','muted small',I18N.t('нет доступных инструментов')));return groupEls;}
+  for(const group of groupNames){
+    const groupTools=groups.get(group).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+    const section=el('div','tool-group'); section.dataset.group=group;
+    const head=el('label','tool-group-head');
+    const toggle=el('input'); toggle.type='checkbox'; toggle.className='tool-group-toggle'; toggle.dataset.toolGroupToggle=group;
+    const grid=el('div','tool-group-grid');
+    for(const tool of groupTools){
       const label=el('label','check');
-      const box=el('input'); box.type='checkbox'; box.value=t.name; box.checked=selected.has(t.name);
-      if(!editable)box.disabled=true;
-      if(lockCritical&&t.critical)box.disabled=true;
-      label.append(box,el('span','',t.name+(t.requires_approval?' ⚠':'')+(lockCritical&&t.critical?' 🔒':'')));
-      list.append(label);
+      if(tool.description)label.title=tool.description;
+      const box=el('input'); box.type='checkbox'; box.value=tool.name; box.dataset.toolGroup=group; box.checked=selectedSet.has(tool.name);
+      if(!options.editable)box.disabled=true;
+      if(options.lockCritical&&tool.critical)box.disabled=true;
+      const suffix=(tool.requires_approval?' ⚠':'')+((options.lockCritical&&tool.critical)?' 🔒':'');
+      label.append(box,el('span','',tool.name+suffix));
+      grid.append(label);
+    }
+    head.append(toggle,el('span','',group),el('span','tool-group-count muted small'));
+    section.append(head,grid);
+    container.append(section);
+    groupEls.set(group,section);
+    toggle.addEventListener('change',()=>{
+      grid.querySelectorAll('input[type=checkbox]').forEach(box=>{if(!box.disabled)box.checked=toggle.checked});
+      syncToolGroupHeader(section);
+      if(options.onChange)options.onChange();
     });
+    grid.addEventListener('change',ev=>{
+      if(!ev.target||ev.target.type!=='checkbox')return;
+      syncToolGroupHeader(section);
+      if(options.onChange)options.onChange();
+    });
+    syncToolGroupHeader(section);
+  }
+  return groupEls;
+}
+function buildGroupFilter(menu,groupEls){
+  if(!menu)return;
+  menu.replaceChildren();
+  for(const [group,section] of groupEls){
+    const label=el('label','check');
+    const box=el('input'); box.type='checkbox'; box.checked=true;
+    box.addEventListener('change',()=>{section.hidden=!box.checked});
+    label.append(box,el('span','',group));
+    menu.append(label);
+  }
+}
+function parseMcpGrantState(patterns){
+  const state={global:false,servers:new Map()};
+  const ensure=server=>{
+    if(!state.servers.has(server))state.servers.set(server,{wildcard:false,tools:new Set()});
+    return state.servers.get(server);
+  };
+  for(const raw of patterns||[]){
+    let p=canonicalToolGrant(raw);
+    if(p==='mcp.*'){state.global=true;continue}
+    if(!p.startsWith('mcp.'))continue;
+    const rest=p.slice(4);
+    if(rest.endsWith('.*')){ensure(rest.slice(0,-2)).wildcard=true;continue}
+    const dot=rest.indexOf('.');
+    if(dot<0){ensure(rest).wildcard=true;continue}
+    const server=rest.slice(0,dot);
+    ensure(server).tools.add('mcp.'+rest);
+  }
+  return state;
+}
+function collectMcpGrants(){
+  if(agentEditMcpState.global)return ['mcp.*'];
+  const grants=[];
+  for(const [server,entry] of agentEditMcpState.servers){
+    if(entry.wildcard){grants.push('mcp.'+server+'.*');continue}
+    for(const name of entry.tools){
+      if(!grants.includes(name))grants.push(name);
+    }
+  }
+  return grants;
+}
+function mcpStateSummary(){
+  if(agentEditMcpState.global)return {servers:0,tools:0,global:true};
+  let servers=0,tools=0;
+  for(const entry of agentEditMcpState.servers.values()){
+    if(entry.wildcard||entry.tools.size>0)servers++;
+    tools+=entry.tools.size;
+  }
+  return {servers,tools,global:false};
+}
+function renderAgentEditMcp(){
+  const container=$('agentEditMcpList'); if(!container)return;
+  const globalBox=$('agentEditMcpGlobal');
+  if(globalBox){globalBox.checked=agentEditMcpState.global;globalBox.disabled=!agentEditToolsEditable}
+  container.replaceChildren();
+  const installed=agentEditMcpCatalog||[];
+  const installedNames=new Set(installed.map(server=>server.name));
+  const servers=installed.map(server=>({name:server.name,tools:server.tools||[],installed:true}));
+  for(const [server,entry] of agentEditMcpState.servers){
+    if(installedNames.has(server))continue;
+    const tools=[];
+    for(const name of entry.tools){
+      const prefix='mcp.'+server+'.';
+      tools.push({name,tool:name.startsWith(prefix)?name.slice(prefix.length):name,description:'',requires_approval:false,missing:true});
+    }
+    servers.push({name:server,tools,installed:false});
+  }
+  if(!servers.length)container.append(el('span','muted small',I18N.t('MCP не установлены')));
+  for(const server of servers){
+    if(!agentEditMcpState.servers.has(server.name))agentEditMcpState.servers.set(server.name,{wildcard:false,tools:new Set()});
+    const entry=agentEditMcpState.servers.get(server.name);
+    const section=el('div','tool-group'); section.dataset.mcpServer=server.name;
+    const head=el('label','tool-group-head');
+    const serverBox=el('input'); serverBox.type='checkbox'; serverBox.className='mcp-server-toggle';
+    const selectedByServer=agentEditMcpState.global||entry.wildcard;
+    serverBox.checked=selectedByServer;
+    serverBox.indeterminate=!selectedByServer&&entry.tools.size>0;
+    serverBox.disabled=!agentEditToolsEditable||agentEditMcpState.global;
+    serverBox.addEventListener('change',()=>{entry.wildcard=serverBox.checked;renderAgentEditMcp()});
+    head.append(serverBox,el('span','',server.name),el('span','muted small',(server.installed?'':'('+I18N.t('не установлен')+') ')+I18N.t('инструментов: ')+server.tools.length));
+    const grid=el('div','tool-group-grid');
+    for(const tool of server.tools){
+      const fullName=tool.name||('mcp.'+server.name+'.'+tool.tool);
+      const label=el('label','check'); if(tool.description)label.title=tool.description;
+      if(tool.missing)label.classList.add('tool-missing');
+      const box=el('input'); box.type='checkbox'; box.value=fullName;
+      box.checked=agentEditMcpState.global||entry.wildcard||entry.tools.has(fullName);
+      box.disabled=!agentEditToolsEditable||agentEditMcpState.global||entry.wildcard;
+      box.addEventListener('change',()=>{
+        if(box.checked)entry.tools.add(fullName);else entry.tools.delete(fullName);
+        renderAgentEditMcp();
+      });
+      label.append(box,el('span','',fullName+(tool.requires_approval?' ⚠':'')));
+      grid.append(label);
+    }
+    section.append(head,grid);
+    container.append(section);
+  }
+  const status=$('agentEditMcpStatus');
+  if(status){
+    const summary=mcpStateSummary();
+    if(summary.global)status.textContent=I18N.t('все MCP (mcp.*)');
+    else status.textContent=I18N.t('подключено серверов: ')+summary.servers+' · '+I18N.t('инструментов: ')+summary.tools;
+  }
+}
+function agentEditAllPinnableTools(){
+  const tools=agentEditToolCatalog.map(tool=>({
+    name:tool.name,group:tool.group||'other',description:tool.description||'',
+    requires_approval:!!tool.requires_approval,critical:!!tool.critical
+  }));
+  for(const server of agentEditMcpCatalog||[]){
+    for(const tool of server.tools||[]){
+      tools.push({
+        name:tool.name||('mcp.'+server.name+'.'+tool.tool),
+        group:'mcp:'+server.name,
+        description:tool.description||'',
+        requires_approval:!!tool.requires_approval,
+        critical:false
+      });
+    }
+  }
+  return tools;
+}
+function updatePinnedHint(){
+  const hint=$('agentEditPinnedHint'); if(!hint)return;
+  const effective=agentEditPinnedOriginal!==null?agentEditPinnedOriginal:agentEditGlobalPinned;
+  const prefix=agentEditPinnedOriginal===null?I18N.t('Глобальный pinned: '):I18N.t('Персональный pinned (заменяет глобальный): ');
+  hint.textContent=prefix+(effective.length?effective.join(', '):I18N.t('(пусто)'));
+}
+function renderAgentEditPinned(){
+  const list=$('agentEditPinnedList'); if(!list)return;
+  const tools=agentEditAllPinnableTools();
+  const effective=agentEditPinnedOriginal!==null?agentEditPinnedOriginal:agentEditGlobalPinned;
+  const selected=new Set(tools.filter(tool=>effective.some(pattern=>toolGrantMatches(pattern,tool.name))).map(tool=>tool.name));
+  const groupEls=buildGroupedToolList(list,tools,selected,{
+    editable:agentEditToolsEditable,lockCritical:false,
+    onChange:()=>{agentEditPinnedTouched=true;updatePinnedHint()}
+  });
+  buildGroupFilter($('agentEditPinnedGroupsList'),groupEls);
+  updatePinnedHint();
+}
+function fillAgentEditTools(manifest,data,editable,lockCritical){
+  const list=$('agentEditToolList'); if(!list)return;
+  agentEditToolsEditable=!!editable;
+  const selectedCaps=(manifest.spec.capabilities||[]).filter(c=>c.type==='tool').map(c=>c.name);
+  const selectedRegular=new Set(selectedCaps.filter(name=>!String(name).startsWith('mcp.')));
+  const mcpGrants=selectedCaps.filter(name=>String(name).startsWith('mcp.'));
+  agentEditPinnedOriginal=data&&Object.prototype.hasOwnProperty.call(data,'pinned')&&Array.isArray(data.pinned)?data.pinned:null;
+  agentEditGlobalPinned=data&&Array.isArray(data.global_pinned)?data.global_pinned:[];
+  agentEditPinnedTouched=false;
+  list.replaceChildren(el('span','muted small','loading…'));
+  const loadTools=fetch('/api/agents/tools',{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('http '+r.status)))
+    .catch(e=>({error:String(e),tools:[]}));
+  const loadMcp=fetch('/api/agents/mcp',{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('http '+r.status)))
+    .catch(e=>({error:String(e),servers:[]}));
+  Promise.all([loadTools,loadMcp]).then(([toolData,mcpData])=>{
+    const tools=(toolData.tools||[]).filter(tool=>tool.name!=='mcp.*');
+    agentEditToolCatalog=tools;
+    agentEditMcpCatalog=mcpData.servers||[];
+    agentEditMcpState=parseMcpGrantState(mcpGrants);
+    const groupEls=buildGroupedToolList(list,tools,selectedRegular,{
+      editable,lockCritical,onChange:null
+    });
+    buildGroupFilter($('agentEditToolGroupsList'),groupEls);
+    renderAgentEditPinned();
+    renderAgentEditMcp();
+    if(mcpData.error)$('agentEditMcpStatus').textContent=I18N.t('MCP недоступны: ')+mcpData.error;
+    if(toolData.error)list.replaceChildren(el('span','err',I18N.t('инструменты недоступны: ')+toolData.error));
   }).catch(e=>list.replaceChildren(el('span','err',I18N.t('инструменты недоступны: ')+e)));
 }
 function setAgentEditReadonly(editable,toolsEditable){
   const form=$('agentEditForm'); if(!form)return;
+  agentEditFormEditable=!!editable;
+  agentEditToolsEditable=!!toolsEditable;
   form.querySelectorAll('input,select,textarea').forEach(node=>{
     if(node.id==='agentEditModel')return; // default model is mutable for every agent
     node.disabled=!editable;
   });
   const canSave=!!(editable||toolsEditable);
-  for(const id of ['agentEditToolsAll','agentEditToolsNone']){
+  for(const id of ['agentEditToolsAll','agentEditToolsNone','agentEditPinnedAll','agentEditPinnedNone','agentEditPinnedReset','agentEditMcpConnect','agentEditMcpDisconnect']){
     const button=$(id); if(button)button.disabled=!toolsEditable;
   }
   const save=$('agentEditSave'); if(save)save.hidden=!canSave;
   const note=$('agentEditReadonly'); if(note)note.hidden=canSave;
+}
+function setAgentEditListAll(containerId,checked,onChanged){
+  const list=$(containerId); if(!list)return;
+  list.querySelectorAll('.tool-group-grid input[type=checkbox]').forEach(box=>{if(!box.disabled)box.checked=checked});
+  list.querySelectorAll('.tool-group').forEach(syncToolGroupHeader);
+  if(onChanged)onChanged();
 }
 async function openAgentEdit(id){
   const overlay=$('agentEditOverlay'); if(!overlay)return;
@@ -4973,7 +5218,7 @@ async function openAgentEdit(id){
     $('agentEditTokensOut').value=String((spec.resources&&spec.resources.tokens_out)||20000);
     $('agentEditWall').value=String((spec.resources&&spec.resources.wall_ms)||600000);
     $('agentEditToolCalls').value=String((spec.resources&&spec.resources.tool_calls)||50);
-    fillAgentEditTools(manifest,editable||toolsEditable,!editable&&toolsEditable);
+    fillAgentEditTools(manifest,data,editable||toolsEditable,!editable&&toolsEditable);
   }catch(e){
     $('agentEditMeta').textContent=I18N.t('Не удалось загрузить настройки: ')+e;
   }
@@ -4984,11 +5229,24 @@ function closeAgentEdit(){
   overlay.hidden=true; const open=$('agentEditOpen'); if(open)open.focus();
 }
 function setAgentEditAllTools(checked){
-  const list=$('agentEditToolList'); if(!list)return;
-  list.querySelectorAll('input[type=checkbox]').forEach(box=>{ if(!box.disabled)box.checked=checked; });
+  setAgentEditListAll('agentEditToolList',checked);
 }
 if($('agentEditToolsAll'))$('agentEditToolsAll').addEventListener('click',()=>setAgentEditAllTools(true));
 if($('agentEditToolsNone'))$('agentEditToolsNone').addEventListener('click',()=>setAgentEditAllTools(false));
+if($('agentEditPinnedAll'))$('agentEditPinnedAll').addEventListener('click',()=>setAgentEditListAll('agentEditPinnedList',true,()=>{agentEditPinnedTouched=true;updatePinnedHint()}));
+if($('agentEditPinnedNone'))$('agentEditPinnedNone').addEventListener('click',()=>setAgentEditListAll('agentEditPinnedList',false,()=>{agentEditPinnedTouched=true;updatePinnedHint()}));
+if($('agentEditPinnedReset'))$('agentEditPinnedReset').addEventListener('click',()=>{agentEditPinnedOriginal=null;agentEditPinnedTouched=false;renderAgentEditPinned()});
+if($('agentEditMcpGlobal'))$('agentEditMcpGlobal').addEventListener('change',ev=>{agentEditMcpState.global=!!ev.target.checked;renderAgentEditMcp()});
+if($('agentEditMcpConnect'))$('agentEditMcpConnect').addEventListener('click',()=>{
+  if(!agentEditToolsEditable)return;
+  agentEditMcpState.global=false;
+  for(const server of agentEditMcpCatalog||[]){
+    if(!agentEditMcpState.servers.has(server.name))agentEditMcpState.servers.set(server.name,{wildcard:false,tools:new Set()});
+    agentEditMcpState.servers.get(server.name).wildcard=true;
+  }
+  renderAgentEditMcp();
+});
+if($('agentEditMcpDisconnect'))$('agentEditMcpDisconnect').addEventListener('click',()=>{agentEditMcpState={global:false,servers:new Map()};renderAgentEditMcp()});
 if($('agentEditClose'))$('agentEditClose').addEventListener('click',closeAgentEdit);
 if($('agentEditOverlay'))$('agentEditOverlay').addEventListener('click',ev=>{if(ev.target===$('agentEditOverlay'))closeAgentEdit()});
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&$('agentEditOverlay')&&!$('agentEditOverlay').hidden)closeAgentEdit()});
@@ -5497,7 +5755,12 @@ if($('agentEditForm'))$('agentEditForm').addEventListener('submit',async ev=>{
   const status=$('agentEditStatus'); status.textContent=I18N.t('сохранение…');
   const save=$('agentEditSave'); if(save)save.disabled=true;
   try{
-    const tools=[...$('agentEditToolList').querySelectorAll('input[type=checkbox]:checked')].map(box=>box.value);
+    const tools=[...$('agentEditToolList').querySelectorAll('.tool-group-grid input[type=checkbox]:checked')].map(box=>box.value);
+    for(const grant of collectMcpGrants()){
+      if(!tools.includes(grant))tools.push(grant);
+    }
+    const pinnedSelected=[...$('agentEditPinnedList').querySelectorAll('.tool-group-grid input[type=checkbox]:checked')].map(box=>box.value);
+    const pinned=agentEditPinnedTouched?pinnedSelected:agentEditPinnedOriginal;
     const paths=($('agentEditPaths').value||'').split(',').map(p=>p.trim()).filter(Boolean).map(path=>{
       const old=agentEditPathsRights.get(path);
       const rights=old&&old.rights?old.rights:{read:true,write:true,execute:false};
@@ -5517,6 +5780,7 @@ if($('agentEditForm'))$('agentEditForm').addEventListener('submit',async ev=>{
       thinking:think==='default'?null:think==='enabled',
       model:{profile:editModelProfile,max_tokens:Number($('agentEditMaxTokens').value)||8192},
       tools,
+      pinned,
       paths,
       limits:{
         cpu_ms:Number($('agentEditCpu').value)||120000,

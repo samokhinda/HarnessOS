@@ -460,12 +460,47 @@
       <label class="check"><input type="checkbox" id="agentEditSidebar"> боковая панель</label>
     </div>
     <label>Пути (через запятую)<input id="agentEditPaths" maxlength="512" placeholder="/work"></label>
-    <div><h3>Инструменты</h3>
+    <div class="tool-section">
+      <div class="tool-section-head">
+        <h3>Разрешённые инструменты</h3>
+        <span class="muted small">capability: что агенту разрешено; в промпт попадает только Pinned и загруженное</span>
+      </div>
       <div class="filters">
+        <details id="agentEditToolGroups" class="tool-groups-dropdown">
+          <summary>Группы</summary>
+          <div id="agentEditToolGroupsList" class="tool-groups-menu"></div>
+        </details>
         <button type="button" id="agentEditToolsAll" class="mini">отметить все</button>
         <button type="button" id="agentEditToolsNone" class="mini">снять все</button>
       </div>
-      <div id="agentEditToolList" class="model-grid"></div>
+      <div id="agentEditToolList" class="tool-groups"></div>
+    </div>
+    <div class="tool-section">
+      <div class="tool-section-head">
+        <h3>Pinned — всегда видны модели</h3>
+        <button type="button" id="agentEditPinnedReset" class="mini">сбросить к глобальному</button>
+      </div>
+      <p id="agentEditPinnedHint" class="muted small"></p>
+      <div class="filters">
+        <details id="agentEditPinnedGroups" class="tool-groups-dropdown">
+          <summary>Группы</summary>
+          <div id="agentEditPinnedGroupsList" class="tool-groups-menu"></div>
+        </details>
+        <button type="button" id="agentEditPinnedAll" class="mini">отметить все</button>
+        <button type="button" id="agentEditPinnedNone" class="mini">снять все</button>
+      </div>
+      <div id="agentEditPinnedList" class="tool-groups"></div>
+    </div>
+    <div class="tool-section">
+      <h3>MCP серверы</h3>
+      <p class="muted small">Установленные в системе MCP-серверы и инструменты; отмеченные инструменты добавляются в capability агента.</p>
+      <div class="filters">
+        <label class="check"><input type="checkbox" id="agentEditMcpGlobal"> все MCP (mcp.*)</label>
+        <button type="button" id="agentEditMcpConnect" class="mini">Подключить установленные MCP</button>
+        <button type="button" id="agentEditMcpDisconnect" class="mini">Отключить все MCP</button>
+        <span id="agentEditMcpStatus" class="muted small" role="status"></span>
+      </div>
+      <div id="agentEditMcpList" class="tool-groups"></div>
     </div>
     <div><h3>Лимиты</h3>
       <div class="model-grid">
