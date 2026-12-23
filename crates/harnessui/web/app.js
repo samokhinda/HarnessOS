@@ -8,6 +8,8 @@ const FULLSCREEN_EXIT_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" he
 const CLOSE_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg>';
 const MCP_FOLDER_ID='mcp-catalog';
 const MCP_FOLDER_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-folder" viewBox="0 0 16 16"><path d="M.54 3.87.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.826a2 2 0 0 1-1.991-1.819l-.637-7a2 2 0 0 1 .342-1.31zM2.19 4a1 1 0 0 0-.996 1.09l.637 7a1 1 0 0 0 .995.91h10.348a1 1 0 0 0 .995-.91l.637-7A1 1 0 0 0 13.81 4zm4.69-1.707A1 1 0 0 0 6.172 2H2.5a1 1 0 0 0-1 .981l.006.139q.323-.119.684-.12h5.396z"/></svg>';
+const CARET_DOWN_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-caret-down-fill" viewBox="0 0 16 16"><path d="M7.247 11.14 2.451 5.658C1.885 5.013 2.345 4 3.204 4h9.592a1 1 0 0 1 .753 1.659l-4.796 5.48a1 1 0 0 1-1.506 0z"/></svg>';
+const CARET_RIGHT_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-caret-right-fill" viewBox="0 0 16 16"><path d="m12.14 8.753-5.482 4.796c-.646.566-1.658.106-1.658-.753V3.204a1 1 0 0 1 1.659-.753l5.48 4.796a1 1 0 0 1 0 1.506z"/></svg>';
 // HiDPI guest panels: QEMU virtio-vga reports scale=1 with a panel-sized
 // framebuffer (e.g. 3024x1900), so 1 CSS px would be one device px and the UI
 // looks tiny. Browsers on Retina report devicePixelRatio=2 and are left alone.
@@ -4954,7 +4956,7 @@ async function loadMcpCatalog(){
       }
       section.append(head,rows);
       list.append(section);
-      bindToolGroupCollapse(section,rows,mcpCatalogCollapsed,'catalog:'+server.name);
+      bindToolGroupCollapse(section,rows,mcpCatalogExpanded,'catalog:'+server.name);
     }
     if(status)status.textContent=I18N.t('серверов: ')+servers.length+' · '+I18N.t('инструментов: ')+toolCount;
   }catch(e){
@@ -4975,8 +4977,8 @@ let agentEditMcpState={global:false,servers:new Map()};
 let agentEditPinnedOriginal=null;
 let agentEditGlobalPinned=[];
 let agentEditPinnedTouched=false;
-const agentEditCollapsedGroups=new Set();
-const mcpCatalogCollapsed=new Set();
+const agentEditExpandedGroups=new Set();
+const mcpCatalogExpanded=new Set();
 const AGENT_TOOL_GROUP_ORDER=['core','files','shell','jobs','web','network','git','memory','skills','team','schedule','goals','todos','session','audit','security','updates','storage','packages','agents','apps','ui','calc'];
 function canonicalToolGrant(pattern){
   let p=String(pattern||'').trim();
@@ -5001,25 +5003,25 @@ function compareToolGroups(a,b){
   }
   return String(a).localeCompare(String(b));
 }
-function applyToolGroupCollapsed(section,button,grid,collapsed){
-  section.classList.toggle('is-collapsed',collapsed);
-  grid.hidden=collapsed;
-  button.textContent=collapsed?'▸':'▾';
-  button.setAttribute('aria-expanded',collapsed?'false':'true');
-  const label=collapsed?I18N.t('Развернуть группу'):I18N.t('Свернуть группу');
+function applyToolGroupExpanded(section,button,grid,expanded){
+  section.classList.toggle('is-collapsed',!expanded);
+  grid.hidden=!expanded;
+  button.innerHTML=expanded?CARET_DOWN_SVG:CARET_RIGHT_SVG;
+  button.setAttribute('aria-expanded',expanded?'true':'false');
+  const label=expanded?I18N.t('Свернуть группу'):I18N.t('Развернуть группу');
   button.title=label;
   button.setAttribute('aria-label',label);
 }
-function bindToolGroupCollapse(section,grid,collapsedSet,key){
+function bindToolGroupCollapse(section,grid,expandedSet,key){
   const head=section.querySelector('.tool-group-head'); if(!head)return;
   const button=el('button','tool-group-collapse'); button.type='button';
   head.prepend(button);
-  const apply=collapsed=>applyToolGroupCollapsed(section,button,grid,collapsed);
-  apply(collapsedSet.has(key));
+  const apply=expanded=>applyToolGroupExpanded(section,button,grid,expanded);
+  apply(expandedSet.has(key));
   button.addEventListener('click',()=>{
-    const collapsed=!collapsedSet.has(key);
-    if(collapsed)collapsedSet.add(key);else collapsedSet.delete(key);
-    apply(collapsed);
+    const expanded=!expandedSet.has(key);
+    if(expanded)expandedSet.add(key);else expandedSet.delete(key);
+    apply(expanded);
   });
 }
 function syncToolGroupHeader(section){
@@ -5067,7 +5069,7 @@ function buildGroupedToolList(container,tools,selectedSet,options){
     section.append(head,grid);
     container.append(section);
     groupEls.set(group,section);
-    bindToolGroupCollapse(section,grid,agentEditCollapsedGroups,(options.collapsePrefix||'tools')+':'+group);
+    bindToolGroupCollapse(section,grid,agentEditExpandedGroups,(options.collapsePrefix||'tools')+':'+group);
     toggle.addEventListener('change',()=>{
       grid.querySelectorAll('input[type=checkbox]').forEach(box=>{if(!box.disabled)box.checked=toggle.checked});
       syncToolGroupHeader(section);
@@ -5181,7 +5183,7 @@ function renderAgentEditMcp(){
     }
     section.append(head,grid);
     container.append(section);
-    bindToolGroupCollapse(section,grid,agentEditCollapsedGroups,'mcp:'+server.name);
+    bindToolGroupCollapse(section,grid,agentEditExpandedGroups,'mcp:'+server.name);
   }
   const status=$('agentEditMcpStatus');
   if(status){
