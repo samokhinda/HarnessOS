@@ -7221,8 +7221,102 @@ fn is_degenerate_answer(text: &str) -> bool {
         })
 }
 
+/// Map an OpenAI-compatible wire tool name (for example `tool_search`) back
+/// to the internal dotted name (`tool.search`). Unknown names are preserved.
+fn normalize_wire_tool_name(name: &str) -> String {
+    if harnessos_toolhub::definition(name).is_some() {
+        return name.to_string();
+    }
+    let wire = |candidate: &str| -> String {
+        let mut out = String::with_capacity(candidate.len());
+        for character in candidate.chars() {
+            if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+                out.push(character);
+            } else {
+                out.push('_');
+            }
+        }
+        if out.is_empty() {
+            "tool".to_string()
+        } else {
+            out
+        }
+    };
+    for candidate in harnessos_toolhub::names() {
+        if wire(candidate) == name {
+            return candidate.to_string();
+        }
+    }
+    name.to_string()
+}
+
+/// Recover pseudo tool-call blocks some local models emit in `content`
+/// instead of native `tool_calls`, for example:
+/// `<tools>{"name":"tool_search","arguments":{"query":"..."}}</tools>`.
+fn parse_pseudo_tool_block(content: &str) -> Option<Vec<ToolAction>> {
+    for (open, close) in [
+        ("<tools>", "</tools>"),
+        ("<tool>", "</tool>"),
+        ("<tool_call>", "</tool_call>"),
+    ] {
+        let Some(start) = content.find(open) else {
+            continue;
+        };
+        let rest = &content[start + open.len()..];
+        let Some(end) = rest.find(close) else {
+            continue;
+        };
+        let inner = rest[..end].trim();
+        let Some(json_start) = inner.find(['{', '[']) else {
+            continue;
+        };
+        let mut calls = Vec::new();
+        let stream = serde_json::Deserializer::from_str(&inner[json_start..]).into_iter::<Value>();
+        for value in stream.flatten() {
+            let items: Vec<&Value> = match &value {
+                Value::Array(items) => items.iter().collect(),
+                other => vec![other],
+            };
+            for item in items {
+                let Some(name) = item
+                    .get("name")
+                    .or_else(|| item.get("tool"))
+                    .and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                let arguments = item
+                    .get("arguments")
+                    .cloned()
+                    .or_else(|| item.get("parameters").cloned())
+                    .unwrap_or_else(|| json!({}));
+                calls.push(ToolAction {
+                    name: normalize_wire_tool_name(name),
+                    arguments: normalize_tool_arguments(arguments),
+                });
+            }
+        }
+        if !calls.is_empty() {
+            return Some(calls);
+        }
+    }
+    None
+}
+
 pub fn parse_action(content: &str) -> Action {
     let trimmed = content.trim();
+    // Pseudo XML/JSON tool markup in plain content (small local models).
+    if let Some(calls) = parse_pseudo_tool_block(trimmed) {
+        return if calls.len() == 1 {
+            let call = calls.into_iter().next().expect("one call");
+            Action::Tool {
+                name: call.name,
+                arguments: call.arguments,
+            }
+        } else {
+            Action::Tools(calls)
+        };
+    }
     if let Some(value) = extract_json_object(trimmed) {
         if let Some(answer) = value.get("answer").and_then(Value::as_str) {
             return Action::Answer(answer.trim().to_string());
@@ -7232,17 +7326,31 @@ pub fn parse_action(content: &str) -> Action {
                 value.get("arguments").cloned().unwrap_or_else(|| json!({})),
             );
             return Action::Tool {
-                name: name.to_string(),
+                name: normalize_wire_tool_name(name),
                 arguments,
             };
+        }
+        // Some local models emit `{"name": "...", "arguments": {...}}` in
+        // content; accept it only when an arguments field makes the shape
+        // unambiguous (answers use `{"answer": ...}`).
+        if let Some(name) = value.get("name").and_then(Value::as_str) {
+            if let Some(arguments) = value.get("arguments") {
+                return Action::Tool {
+                    name: normalize_wire_tool_name(name),
+                    arguments: normalize_tool_arguments(arguments.clone()),
+                };
+            }
         }
         if let Some(items) = value.get("tools").and_then(Value::as_array) {
             let calls: Vec<ToolAction> = items
                 .iter()
                 .filter_map(|item| {
-                    let name = item.get("tool").and_then(Value::as_str)?;
+                    let name = item
+                        .get("tool")
+                        .or_else(|| item.get("name"))
+                        .and_then(Value::as_str)?;
                     Some(ToolAction {
-                        name: name.to_string(),
+                        name: normalize_wire_tool_name(name),
                         arguments: normalize_tool_arguments(
                             item.get("arguments").cloned().unwrap_or_else(|| json!({})),
                         ),
@@ -7263,7 +7371,7 @@ pub fn parse_action(content: &str) -> Action {
         let calls: Vec<ToolAction> = dsml_calls
             .into_iter()
             .map(|call| ToolAction {
-                name: call.name,
+                name: normalize_wire_tool_name(&call.name),
                 arguments: normalize_tool_arguments(call.arguments),
             })
             .collect();
@@ -8542,6 +8650,36 @@ mod tests {
         assert!(step.allows("fs.read"), "pinned survives the soft budget");
         assert!(!step.allows("web.search"), "{:?}", step.names());
         assert!(!step.allows("http.fetch"), "{:?}", step.names());
+    }
+
+    #[test]
+    fn parses_pseudo_tools_markup_and_wire_names() {
+        let action = parse_action(
+            "<tools>\n{\"name\": \"tool_search\", \"arguments\": {\"query\": \"search tools\"}}\n</tools>",
+        );
+        match action {
+            Action::Tool { name, arguments } => {
+                assert_eq!(name, "tool.search");
+                assert_eq!(arguments["query"], "search tools");
+            }
+            other => panic!("expected tool.search, got {other:?}"),
+        }
+        let multiple = parse_action(
+            r#"<tools>{"name":"tool_search","arguments":{"query":"a"}}{"name":"tool_load","arguments":{"names":["fs.read"]}}</tools>"#,
+        );
+        match multiple {
+            Action::Tools(calls) => {
+                assert_eq!(calls.len(), 2);
+                assert_eq!(calls[0].name, "tool.search");
+                assert_eq!(calls[1].name, "tool.load");
+            }
+            other => panic!("expected two calls, got {other:?}"),
+        }
+        let legacy = parse_action(r#"{"tool":"tool_search","arguments":{"query":"x"}}"#);
+        match legacy {
+            Action::Tool { name, .. } => assert_eq!(name, "tool.search"),
+            other => panic!("expected normalized legacy call, got {other:?}"),
+        }
     }
 
     #[test]
