@@ -1783,7 +1783,7 @@ mod tests {
         assert_eq!(value["jsonrpc"], "2.0");
         assert_eq!(value["id"], 1);
         assert_eq!(value["result"]["ready"], true);
-        assert_eq!(value["result"]["services"].as_array().unwrap().len(), 13);
+        assert_eq!(value["result"]["services"].as_array().unwrap().len(), 14);
         assert_eq!(value["result"]["autonomy"], "L1");
         assert_eq!(value["result"]["llm"]["ready"], false);
     }

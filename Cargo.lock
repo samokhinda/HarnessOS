@@ -509,6 +509,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "harnessos-servicegw"
+version = "1.12.6-beta.1"
+
+[[package]]
 name = "harnessos-session"
 version = "1.12.6-beta.1"
 dependencies = [

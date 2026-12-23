@@ -76,7 +76,7 @@ printf '/bin/sh\n/bin/bash\n' > "$ROOTFS/etc/shells"
 printf 'root:x:0:\nharness-agent:x:60042:\nharnessui:x:60043:\n' > "$ROOTFS/etc/group"
 
 # Harness core binaries, when already built on the host (stage 1+).
-for bin in pid1 harnessd agentd agent-runtime system-agent update-apply toold harnessctl harnessui harnessui-broker webgw; do
+for bin in pid1 harnessd agentd agent-runtime system-agent update-apply toold harnessctl harnessui harnessui-broker webgw servicegw; do
     if [ -x "$REPO_ROOT/target/release/$bin" ]; then
         mode=0755
         [ "$bin" = "update-apply" ] && mode=4755
