@@ -2716,6 +2716,7 @@ function createDesktopWindow(agent,index){
   const body=el('div','agent-window-body');
   let windowApps=null;
   let windowAppsList=null;
+  let windowAppsAdd=null;
   // The installed-applications list is the app-manager ("Install programs")
   // surface only; regular agent windows are just their app + chat.
   if(agent.id==='a-app-manager'){
@@ -2723,7 +2724,10 @@ function createDesktopWindow(agent,index){
     windowAppsList=el('div','agent-window-apps-list');
     windowAppsList.setAttribute('role','list');
     windowAppsList.setAttribute('aria-label',I18N.t('Установленные приложения'));
-    windowApps.append(windowAppsList);
+    windowAppsAdd=el('button','window-app-add mini','+ '+I18N.t('Добавить приложение'));
+    windowAppsAdd.type='button';
+    windowAppsAdd.setAttribute('aria-label',I18N.t('Добавить приложение'));
+    windowApps.append(windowAppsList,windowAppsAdd);
   }
   const appSlot=el('div','agent-window-app-slot'); appSlot.hidden=true;
   const sidebar=el('aside','agent-window-sidebar');
@@ -2738,10 +2742,7 @@ function createDesktopWindow(agent,index){
   const sidebarCollapse=el('button','agent-window-sidebar-collapse','‹');
   sidebarCollapse.type='button';
   sidebarHead.append(sidebarPin,sidebarCollapse);
-  const newChatLabel=agent.id==='a-app-manager'
-    ?('+ '+I18N.t('Добавить приложение'))
-    :('＋ '+I18N.t('Новый диалог'));
-  const sidebarNew=el('button','new-chat agent-window-sidebar-new',newChatLabel);
+  const sidebarNew=el('button','new-chat agent-window-sidebar-new','＋ '+I18N.t('Новый диалог'));
   sidebarNew.type='button';
   const sessionList=el('div','agent-window-sidebar-sessions');
   sessionList.setAttribute('aria-label',I18N.t('Диалоги'));
@@ -2828,12 +2829,12 @@ function createDesktopWindow(agent,index){
   sidebarExpand.addEventListener('click',ev=>{ev.stopPropagation();toggleWindowSidebarCollapse(entry);});
   sidebarNew.addEventListener('click',ev=>{
     ev.stopPropagation();
-    if(agent.id==='a-app-manager'){ openAppBuilder(entry); return; }
     resetWindowChat(entry);
     renderWindowSessions(entry);
     loadWindowSessions(entry);
     entry.chatInput.focus();
   });
+  if(windowAppsAdd)windowAppsAdd.addEventListener('click',ev=>{ev.stopPropagation();openAppBuilder(entry);});
   applyWindowSidebar(entry);
   renderWindowSessions(entry);
   loadWindowSessions(entry);

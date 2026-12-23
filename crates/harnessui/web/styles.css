@@ -505,6 +505,7 @@ button.agent-window-session:hover{border-color:var(--border);background:var(--ra
 .agent-window-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;flex:0 0 auto;padding-top:2px}
 .agent-window-actions .mini,.agent-window-actions .btn{min-height:26px}
 .agent-window-apps{display:flex;align-items:center;gap:8px;flex:0 0 auto;min-width:0;padding:4px 2px 6px;border-bottom:1px solid var(--border)}
+.window-app-add{flex:0 0 auto;min-height:34px;white-space:nowrap}
 .agent-window-apps-title{flex:0 0 auto;font:800 9px var(--mono);letter-spacing:.10em;text-transform:uppercase;color:var(--dim)}
 .agent-window-apps-list{display:flex;align-items:flex-start;gap:4px;min-width:0;overflow-x:auto;overflow-y:hidden;padding-bottom:2px;scrollbar-width:thin}
 .window-app-icon{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:2px;width:58px;padding:3px;border:1px solid transparent;
