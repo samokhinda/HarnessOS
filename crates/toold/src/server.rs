@@ -7,6 +7,7 @@
 use crate::capability::{FileCapability, JobCapability, ShellCapability};
 use crate::registry::{InstalledTool, Registry};
 use crate::sandbox;
+use harnessos_agent_core::cap::Capability;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -48,6 +49,21 @@ impl NetPolicy {
             .filter_map(|(_, port)| port.parse::<u64>().ok())
             .collect()
     }
+}
+
+/// Effective per-agent network allowlist: the agent's `Capability::Net`
+/// entries intersected with the global `policies.allow_net` ceiling.
+fn net_for_token(payload: &harnessos_cap_token::CapabilityToken, global: &NetPolicy) -> NetPolicy {
+    let mut allow = Vec::new();
+    for cap in payload.caps.as_slice() {
+        if let Capability::Net { host, port, .. } = cap {
+            let entry = format!("{host}:{port}");
+            if global.allows(&entry) && !allow.contains(&entry) {
+                allow.push(entry);
+            }
+        }
+    }
+    NetPolicy::new(allow)
 }
 
 /// Extract `host:port` from an http(s) URL for the allowlist check.
@@ -100,6 +116,7 @@ pub fn handle_line_with_identity(
         .and_then(Value::as_str)
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("call-{id}"));
+    let mut effective_net = net.clone();
     let capabilities = crate::capability::ToolCapabilities::<
         crate::capability::NativeFiles,
         crate::capability::NativeShell,
@@ -150,6 +167,7 @@ pub fn handle_line_with_identity(
                 format!("agent {} lacks tool cap '{name}'", payload.agent),
             );
         }
+        effective_net = net_for_token(&payload, net);
     }
 
     match method {
@@ -367,8 +385,12 @@ pub fn handle_line_with_identity(
                 };
             }
             if name.starts_with("mcp.") {
-                return match crate::mcp::McpManager::global().call(registry, name, &arguments, net)
-                {
+                return match crate::mcp::McpManager::global().call(
+                    registry,
+                    name,
+                    &arguments,
+                    &effective_net,
+                ) {
                     Ok(result) => ok(id, result),
                     Err(err) => error(id, -32000, format!("tool '{name}': {err}")),
                 };
@@ -515,7 +537,7 @@ pub fn handle_line_with_identity(
                     return error(id, -32000, format!("tool '{name}': {err}"));
                 }
             }
-            match call_tool(&tool, &arguments, net, session) {
+            match call_tool(&tool, &arguments, &effective_net, session) {
                 Ok(text) => {
                     if name == "fs.read" {
                         if let Some(path) = arguments.get("path").and_then(Value::as_str) {
