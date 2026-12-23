@@ -559,7 +559,8 @@
   "Установленные в системе MCP-серверы и их инструменты, доступные агентам-приложениям ОС.": "System-installed MCP servers and their tools available to OS agent applications.",
   "серверов: ": "servers: ",
   "Свернуть группу": "Collapse group",
-  "Развернуть группу": "Expand group"
+  "Развернуть группу": "Expand group",
+  " · всегда видны для роли: ": " · always visible for role: "
 };
 
   // Semantic keys that are not source strings (time units, states).

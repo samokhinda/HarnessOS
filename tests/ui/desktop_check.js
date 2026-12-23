@@ -140,6 +140,20 @@ const assert = (cond, message) => { if (!cond) throw new Error(message); };
   assert(await page.locator('#agentEditMcpList .mcp-server-toggle:checked').count() === 1, 'MCP connect button did not select installed server');
   await page.locator('#agentEditClose').click();
   assert(await page.locator('#agentEditOverlay').isHidden(), 'agent settings modal did not close');
+  // app-manager role-default forge tools must be visible and locked in Pinned.
+  await page.locator('.taskbar-item[data-agent-id="a-app-manager"] .taskbar-agent').evaluate(node => node.click());
+  await manager.locator('.agent-window-gear').evaluate(node => node.click());
+  await page.waitForSelector('#agentEditOverlay:not([hidden])', { timeout: 5000 });
+  await page.waitForSelector('#agentEditPinnedList .tool-group', { timeout: 5000 });
+  const roleDefine=page.locator('#agentEditPinnedList input[value="agent.define"]');
+  const roleVerify=page.locator('#agentEditPinnedList input[value="app.verify"]');
+  assert(await roleDefine.count() === 1 && await roleVerify.count() === 1, 'role-default pinned tools missing from Pinned');
+  assert(await roleDefine.isChecked() && await roleVerify.isChecked(), 'role-default pinned tools must be checked');
+  assert(await roleDefine.isDisabled() && await roleVerify.isDisabled(), 'role-default pinned tools must be locked');
+  assert((await page.locator('#agentEditPinnedHint').innerText()).includes('agent.define'), 'Pinned hint must mention role-default tools');
+  await page.locator('#agentEditClose').click();
+  assert(await page.locator('#agentEditOverlay').isHidden(), 'app-manager settings modal did not close');
+  await page.locator('.taskbar-item[data-agent-id="a-assistant"] .taskbar-agent').evaluate(node => node.click());
 
   // Every window has dialogue and prompt regions; the assistant greeting
   // matches the Chat view (brand mark, heading, description and suggestions).

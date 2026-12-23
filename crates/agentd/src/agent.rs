@@ -2393,13 +2393,10 @@ impl Agent {
         for core in CORE_TOOLS {
             push(core, &mut visible);
         }
-        // The built-in app-manager's primary job is creating applications via
-        // agent.define and verifying them via app.verify. Keep those two
-        // forge tools visible regardless of the global pinned list.
-        if self.agent_id.as_deref() == Some("a-app-manager") {
-            for name in ["agent.define", "app.verify"] {
-                push(name, &mut visible);
-            }
+        // Built-in role tools (for example the app-manager's forge tools) stay
+        // visible regardless of the operator's pinned list.
+        for name in harnessos_toolhub::role_pinned(self.agent_id.as_deref().unwrap_or("")) {
+            push(name, &mut visible);
         }
         let mut patterns = self.pinned.clone();
         if self.ui_agent && base.allows("ui.update") {

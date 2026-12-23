@@ -658,6 +658,10 @@ impl AgentManager {
             .ok_or_else(|| format!("unknown agent {id}"))?;
         if let Some(object) = value.as_object_mut() {
             object.insert("pinned".to_string(), json!(read_agent_pinned(id)));
+            object.insert(
+                "role_pinned".to_string(),
+                json!(harnessos_toolhub::role_pinned(id.as_str())),
+            );
         }
         Ok(value)
     }
@@ -1310,6 +1314,7 @@ impl AgentManager {
             "tools_editable": tools_editable,
             "running": self.processes.contains_key(id),
             "pinned": read_agent_pinned(id),
+            "role_pinned": harnessos_toolhub::role_pinned(id.as_str()),
             "default_model": default_model,
             "available_models": self.allowed_model_profiles(id, &manifest),
             "manifest": display.to_json(),

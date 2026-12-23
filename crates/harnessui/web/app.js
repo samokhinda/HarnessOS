@@ -4983,6 +4983,7 @@ let agentEditMcpState={global:false,servers:new Map()};
 let agentEditPinnedOriginal=null;
 let agentEditGlobalPinned=[];
 let agentEditPinnedMcpPatterns=[];
+let agentEditRolePinned=[];
 let agentEditPinnedTouched=false;
 const agentEditExpandedGroups=new Set();
 const mcpCatalogExpanded=new Set();
@@ -5065,9 +5066,13 @@ function buildGroupedToolList(container,tools,selectedSet,options){
       const label=el('label','check');
       if(tool.description)label.title=tool.description;
       const box=el('input'); box.type='checkbox'; box.value=tool.name; box.dataset.toolGroup=group; box.checked=selectedSet.has(tool.name);
+      const roleLocked=!!(options.lockedNames&&options.lockedNames.has(tool.name));
+      if(roleLocked)box.checked=true;
       if(!options.editable)box.disabled=true;
       if(options.lockCritical&&tool.critical)box.disabled=true;
-      const suffix=(tool.requires_approval?' ⚠':'')+((options.lockCritical&&tool.critical)?' 🔒':'');
+      if(roleLocked)box.disabled=true;
+      const lockSuffix=(options.lockCritical&&tool.critical)||roleLocked?' 🔒':'';
+      const suffix=(tool.requires_approval?' ⚠':'')+lockSuffix;
       label.append(box,el('span','',tool.name+suffix));
       grid.append(label);
     }
@@ -5209,15 +5214,18 @@ function updatePinnedHint(){
   const hint=$('agentEditPinnedHint'); if(!hint)return;
   const effective=agentEditPinnedOriginal!==null?agentEditPinnedOriginal:agentEditGlobalPinned;
   const prefix=agentEditPinnedOriginal===null?I18N.t('Глобальный pinned: '):I18N.t('Персональный pinned (заменяет глобальный): ');
-  hint.textContent=prefix+(effective.length?effective.join(', '):I18N.t('(пусто)'));
+  const roleText=agentEditRolePinned.length?I18N.t(' · всегда видны для роли: ')+agentEditRolePinned.join(', '):'';
+  hint.textContent=prefix+(effective.length?effective.join(', '):I18N.t('(пусто)'))+roleText;
 }
 function renderAgentEditPinned(){
   const list=$('agentEditPinnedList'); if(!list)return;
   const tools=agentEditAllPinnableTools();
   const effective=agentEditPinnedOriginal!==null?agentEditPinnedOriginal:agentEditGlobalPinned;
-  const selected=new Set(tools.filter(tool=>effective.some(pattern=>toolGrantMatches(pattern,tool.name))).map(tool=>tool.name));
+  const rolePinned=agentEditRolePinned||[];
+  const lockedNames=new Set(tools.filter(tool=>rolePinned.some(pattern=>toolGrantMatches(pattern,tool.name))).map(tool=>tool.name));
+  const selected=new Set(tools.filter(tool=>lockedNames.has(tool.name)||effective.some(pattern=>toolGrantMatches(pattern,tool.name))).map(tool=>tool.name));
   const groupEls=buildGroupedToolList(list,tools,selected,{
-    editable:agentEditToolsEditable,lockCritical:false,
+    editable:agentEditToolsEditable,lockCritical:false,lockedNames,
     collapsePrefix:'pinned',
     onChange:()=>{agentEditPinnedTouched=true;updatePinnedHint()}
   });
@@ -5232,6 +5240,7 @@ function fillAgentEditTools(manifest,data,editable,lockCritical){
   const mcpGrants=selectedCaps.filter(name=>String(name).startsWith('mcp.'));
   agentEditPinnedOriginal=data&&Object.prototype.hasOwnProperty.call(data,'pinned')&&Array.isArray(data.pinned)?data.pinned:null;
   agentEditGlobalPinned=data&&Array.isArray(data.global_pinned)?data.global_pinned:[];
+  agentEditRolePinned=data&&Array.isArray(data.role_pinned)?data.role_pinned.slice():[];
   const effectivePinned=agentEditPinnedOriginal!==null?agentEditPinnedOriginal:agentEditGlobalPinned;
   agentEditPinnedMcpPatterns=effectivePinned.filter(pattern=>String(pattern||'').trim().startsWith('mcp.'));
   agentEditPinnedTouched=false;
@@ -5282,6 +5291,10 @@ async function openAgentEdit(id){
   const overlay=$('agentEditOverlay'); if(!overlay)return;
   overlay.hidden=false; currentAgentEditId=id; $('agentEditStatus').textContent='';
   $('agentEditMeta').textContent=I18N.t('загрузка…');
+  for(const listId of ['agentEditToolList','agentEditPinnedList','agentEditMcpList']){
+    const list=$(listId);
+    if(list)list.replaceChildren(el('span','muted small','loading…'));
+  }
   try{
     const r=await fetch('/api/agents/settings?id='+encodeURIComponent(id),{cache:'no-store'});
     const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
@@ -5868,7 +5881,7 @@ if($('agentEditForm'))$('agentEditForm').addEventListener('submit',async ev=>{
     for(const grant of collectMcpGrants()){
       if(!tools.includes(grant))tools.push(grant);
     }
-    const pinnedSelected=[...$('agentEditPinnedList').querySelectorAll('.tool-group-grid input[type=checkbox]:checked')].map(box=>box.value);
+    const pinnedSelected=[...$('agentEditPinnedList').querySelectorAll('.tool-group-grid input[type=checkbox]:checked')].filter(box=>!box.disabled).map(box=>box.value);
     const pinned=agentEditPinnedTouched?[...new Set([...pinnedSelected,...agentEditPinnedMcpPatterns])]:agentEditPinnedOriginal;
     const paths=($('agentEditPaths').value||'').split(',').map(p=>p.trim()).filter(Boolean).map(path=>{
       const old=agentEditPathsRights.get(path);

@@ -1615,6 +1615,15 @@ impl ToolResult {
     }
 }
 
+/// Built-in role tools that are always visible to the model regardless of the
+/// operator's pinned list. The app-manager's forge tools are part of its role.
+pub fn role_pinned(agent_id: &str) -> &'static [&'static str] {
+    match agent_id {
+        "a-app-manager" => &["agent.define", "app.verify"],
+        _ => &[],
+    }
+}
+
 /// One compact argument description returned by tool.search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolParameter {

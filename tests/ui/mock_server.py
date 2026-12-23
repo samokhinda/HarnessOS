@@ -584,6 +584,8 @@ class Handler(BaseHTTPRequestHandler):
                     {"name": "fs.write", "group": "files", "enabled": True, "requires_approval": True},
                     {"name": "bash", "group": "shell", "enabled": True, "requires_approval": True},
                     {"name": "pkg.install", "group": "packages", "enabled": True, "requires_approval": True},
+                    {"name": "agent.define", "group": "agents", "enabled": True, "requires_approval": False},
+                    {"name": "app.verify", "group": "apps", "enabled": True, "requires_approval": False},
                 ]
             }
             body = json.dumps(tools).encode()
@@ -706,8 +708,9 @@ class Handler(BaseHTTPRequestHandler):
             status = _demo_status()
             resolution = next((item for item in status["harness"].get("model_resolutions", [])
                                if item.get("agent") == agent), {})
+            role_pinned = ["agent.define", "app.verify"] if agent == "a-app-manager" else []
             data = json.dumps({"id": agent, "editable": True, "tools_editable": True, "running": True,
-                               "pinned": None, "global_pinned": ["todo_write"],
+                               "pinned": None, "role_pinned": role_pinned, "global_pinned": ["todo_write"],
                                "default_model": AGENT_MODELS.get(agent, resolution.get("default_profile") or resolution.get("profile")),
                                "available_models": [p.get("name") for p in status.get("models", {}).get("profiles", [])],
                                "manifest": manifest}).encode()
