@@ -36,6 +36,44 @@ fn save(state_dir: &Path, tasks: &[Value]) {
     }
 }
 
+pub fn list_json(state_dir: &Path) -> Value {
+    json!({ "schedules": load(state_dir) })
+}
+
+/// Submit one prompt to the default assistant without touching next_ms.
+pub fn run_prompt(assistant: &Arc<Mutex<AgentManager>>, prompt: &str) {
+    let assistant = Arc::clone(assistant);
+    let prompt = prompt.to_string();
+    std::thread::spawn(move || {
+        let (socket, session) = {
+            let Ok(mut manager) = assistant.lock() else {
+                return;
+            };
+            let id = manager.default_agent().clone();
+            let session = match manager.create_session_model(&id, None) {
+                Ok(session) => session,
+                Err(err) => {
+                    eprintln!("harnessd: scheduled session failed: {err}");
+                    return;
+                }
+            };
+            (manager.worker_socket(&id), session)
+        };
+        let socket = match socket {
+            Ok(socket) => socket,
+            Err(err) => {
+                eprintln!("harnessd: scheduled prompt failed: {err}");
+                return;
+            }
+        };
+        if let Err(err) =
+            crate::agent_manager::rpc_chat_session(&socket, &prompt, None, Some(&session))
+        {
+            eprintln!("harnessd: scheduled prompt failed: {err}");
+        }
+    });
+}
+
 /// Advance due schedules and submit prompts to the default assistant.
 pub fn tick(assistant: &Arc<Mutex<AgentManager>>, state_dir: &Path) {
     let mut tasks = load(state_dir);
@@ -45,6 +83,12 @@ pub fn tick(assistant: &Arc<Mutex<AgentManager>>, state_dir: &Path) {
     let now = now_ms();
     let mut changed = false;
     let mut due = Vec::new();
+    let default_agent = {
+        let Ok(manager) = assistant.lock() else {
+            return;
+        };
+        manager.default_agent().as_str().to_string()
+    };
     for task in &mut tasks {
         if task.get("active").and_then(Value::as_bool) != Some(true) {
             continue;
@@ -60,46 +104,19 @@ pub fn tick(assistant: &Arc<Mutex<AgentManager>>, state_dir: &Path) {
             .and_then(Value::as_u64)
             .unwrap_or(60)
             .max(1);
-        if let Some(prompt) = task.get("prompt").and_then(Value::as_str) {
-            due.push(prompt.to_string());
+        let owner = task.get("agent").and_then(Value::as_str).unwrap_or("");
+        if owner.is_empty() || owner == default_agent {
+            if let Some(prompt) = task.get("prompt").and_then(Value::as_str) {
+                due.push(prompt.to_string());
+            }
+            task["next_ms"] = json!(now.saturating_add(every * 1000));
+            changed = true;
         }
-        task["next_ms"] = json!(now.saturating_add(every * 1000));
-        changed = true;
     }
     if changed {
         save(state_dir, &tasks);
     }
     for prompt in due {
-        let assistant = Arc::clone(assistant);
-        std::thread::spawn(move || {
-            // Socket lookup under a short lock; the RPC runs unlocked so a
-            // slow generation cannot stall the main loop heartbeat.
-            let (socket, session) = {
-                let Ok(mut manager) = assistant.lock() else {
-                    return;
-                };
-                let id = manager.default_agent().clone();
-                let session = match manager.create_session_model(&id, None) {
-                    Ok(session) => session,
-                    Err(err) => {
-                        eprintln!("harnessd: scheduled session failed: {err}");
-                        return;
-                    }
-                };
-                (manager.worker_socket(&id), session)
-            };
-            let socket = match socket {
-                Ok(socket) => socket,
-                Err(err) => {
-                    eprintln!("harnessd: scheduled prompt failed: {err}");
-                    return;
-                }
-            };
-            if let Err(err) =
-                crate::agent_manager::rpc_chat_session(&socket, &prompt, None, Some(&session))
-            {
-                eprintln!("harnessd: scheduled prompt failed: {err}");
-            }
-        });
+        run_prompt(assistant, &prompt);
     }
 }

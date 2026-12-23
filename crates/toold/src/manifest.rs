@@ -123,6 +123,13 @@ pub fn parse(text: &str) -> Result<ToolManifest, String> {
         return Err("missing required key 'name'".to_string());
     }
     validate_name(&name)?;
+    // MCP tools are namespaced as mcp.<server>.<tool>; a dot in the server
+    // name would make grants and calls ambiguous, so it is rejected.
+    if transport == "mcp" && name.contains('.') {
+        return Err(format!(
+            "invalid MCP server name '{name}': dots are not allowed"
+        ));
+    }
     if version.is_empty() {
         return Err("missing required key 'version'".to_string());
     }
@@ -277,6 +284,15 @@ mod tests {
             manifest.exec_in(Path::new("/var/lib/harness/tools/calc")),
             PathBuf::from("/var/lib/harness/tools/calc/calc")
         );
+    }
+
+    #[test]
+    fn rejects_mcp_server_names_with_dots() {
+        let manifest = include_str!("../../../tools/mcp-demo/tool.toml")
+            .replace("name = \"mcp-demo\"", "name = \"mcp.demo\"");
+        let error = parse(&manifest).unwrap_err();
+        assert!(error.contains("dots are not allowed"), "{error}");
+        parse(include_str!("../../../tools/mcp-demo/tool.toml")).expect("mcp-demo manifest");
     }
 
     #[test]

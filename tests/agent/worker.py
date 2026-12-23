@@ -102,6 +102,21 @@ def main():
         )
         assert "60042" in worker_uid, worker_uid[-500:]
 
+        # The worker manifest has no tool.search/core tools; the operator pins
+        # the two tools this gate exercises (visibility only, not capability).
+        pinned = run_agent(guest, f"pin {worker_id} calc bash", timeout=120)
+        assert f"agent {worker_id}: pinned" in pinned, pinned[-400:]
+        for _ in range(60):
+            ready = guest.run(
+                f"test -S /run/harness/agents/{worker_id}.sock && echo READY",
+                timeout=30,
+            )
+            if "READY" in ready:
+                break
+            time.sleep(2)
+        else:
+            raise GuestError("worker socket did not come back after pin")
+
         called = call_worker(
             guest,
             worker_id,
@@ -130,11 +145,14 @@ def main():
         if "WORKER_OK" not in written:
             print("worker: note: local model skipped bash edit; spawn/restart covered")
 
+        generation_before = parse_json(
+            run_agent(guest, f"inspect {worker_id}")
+        )["acb"]["generation"]
         restarted = run_agent(guest, f"restart {worker_id}")
         assert "true" in restarted, restarted[-800:]
         rebooted = parse_json(run_agent(guest, f"inspect {worker_id}"))["acb"]
         assert rebooted["state"] == "running", rebooted
-        assert rebooted["generation"] == 2, rebooted
+        assert rebooted["generation"] == generation_before + 1, rebooted
         assert rebooted["pid"] != acb["pid"], rebooted
 
         assert "agent stop" in run_agent(guest, f"stop {worker_id}")

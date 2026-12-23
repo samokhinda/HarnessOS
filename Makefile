@@ -124,7 +124,7 @@ docker-build:
 console:
 	REBUILD=$(REBUILD) ./scripts/console.sh
 
-.PHONY: ui-i18n-test ui-widget-test ui-ui-approval-test docker-agent-sandbox-test ui-chat-concurrency-test docker-ui-chat-concurrency-test spill-test docker-spill-test fs-tools-test docker-fs-tools-test patch-test docker-patch-test errors-test docker-errors-test mcp-test docker-mcp-test memory-test docker-memory-test observation-test docker-observation-test otlp-test docker-otlp-test pkg-test docker-pkg-test pkg-install-test docker-pkg-install-test skill-test docker-skill-test goal-test docker-goal-test team-test docker-team-test schedule-test docker-schedule-test storage-test docker-storage-test audit-test docker-audit-test agent-audit-test docker-agent-audit-test app-manager-test docker-app-manager-test app-manager-prompt-test docker-app-manager-prompt-test security-test docker-security-test security-freeze-test docker-security-freeze-test security-revoke-test docker-security-revoke-test system-agent-test docker-system-agent-test system-supervisor-test docker-system-supervisor-test stored-agent-test docker-stored-agent-test logd-agent-test docker-logd-agent-test guardd-agent-test docker-guardd-agent-test updated-agent-test docker-updated-agent-test netd-agent-test docker-netd-agent-test system-status-test docker-system-status-test system-fault-test docker-system-fault-test system-restart-test docker-system-restart-test ota-test docker-ota-test ota-apply-test docker-ota-apply-test ota-downgrade-test docker-ota-downgrade-test ota-rotation-test docker-ota-rotation-test ota-uefi-counter-test docker-ota-uefi-counter-test update-test docker-update-test
+.PHONY: ui-i18n-test ui-widget-test ui-ui-approval-test docker-agent-sandbox-test ui-chat-concurrency-test docker-ui-chat-concurrency-test spill-test docker-spill-test fs-tools-test docker-fs-tools-test patch-test docker-patch-test errors-test docker-errors-test mcp-test docker-mcp-test mcp-grants-test docker-mcp-grants-test tool-scopes-test docker-tool-scopes-test memory-test docker-memory-test observation-test docker-observation-test otlp-test docker-otlp-test pkg-test docker-pkg-test pkg-install-test docker-pkg-install-test skill-test docker-skill-test goal-test docker-goal-test team-test docker-team-test schedule-test docker-schedule-test storage-test docker-storage-test audit-test docker-audit-test agent-audit-test docker-agent-audit-test app-manager-test docker-app-manager-test app-manager-prompt-test docker-app-manager-prompt-test security-test docker-security-test security-freeze-test docker-security-freeze-test security-revoke-test docker-security-revoke-test system-agent-test docker-system-agent-test system-supervisor-test docker-system-supervisor-test stored-agent-test docker-stored-agent-test logd-agent-test docker-logd-agent-test guardd-agent-test docker-guardd-agent-test updated-agent-test docker-updated-agent-test netd-agent-test docker-netd-agent-test system-status-test docker-system-status-test system-fault-test docker-system-fault-test system-restart-test docker-system-restart-test ota-test docker-ota-test ota-apply-test docker-ota-apply-test ota-downgrade-test docker-ota-downgrade-test ota-rotation-test docker-ota-rotation-test ota-uefi-counter-test docker-ota-uefi-counter-test update-test docker-update-test
 docker-agent-sandbox-test:
 	$(DOCKER_RUN) python3 tests/agent/sandbox.py
 
@@ -172,7 +172,7 @@ tools:
 	@if [ "$${SKIP_BINARIES:-0}" = "1" ]; then \
 		echo "tools: skipped (SKIP_BINARIES=1)"; \
 	else \
-		for crate in tools/example-fs-read tools/fs-write tools/fs-edit tools/calc tools/http-fetch tools/http-download tools/git-fetch tools/net-ping tools/mcp-echo; do \
+		for crate in tools/example-fs-read tools/fs-write tools/fs-edit tools/calc tools/http-fetch tools/http-download tools/git-fetch tools/net-ping tools/mcp-demo; do \
 			CARGO_BUILD_RUSTFLAGS="$(HOST_RUSTFLAGS)" \
 			CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="$(STATIC_RUSTFLAGS)" \
 			cargo build --release --target $(STATIC_TARGET) \
@@ -525,6 +525,18 @@ mcp-test:
 
 docker-mcp-test:
 	$(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE) ./tests/agent/mcp.py
+
+mcp-grants-test:
+	./tests/agent/mcp_grants.py
+
+docker-mcp-grants-test:
+	$(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE) ./tests/agent/mcp_grants.py
+
+tool-scopes-test:
+	./tests/agent/tool_scopes.py
+
+docker-tool-scopes-test:
+	$(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE) ./tests/agent/tool_scopes.py
 
 memory-test:
 	./tests/agent/memory.py

@@ -27,7 +27,7 @@ cargo build --release --target "$TARGET" --workspace
 SKIP_TOOLS="${SKIP_TOOLS:-0}"
 FORCE_TOOLS="${FORCE_TOOLS:-0}"
 for crate in tools/example-fs-read tools/fs-write tools/fs-edit tools/calc \
-             tools/http-fetch tools/http-download tools/git-fetch tools/net-ping tools/mcp-echo; do
+             tools/http-fetch tools/http-download tools/git-fetch tools/net-ping tools/mcp-demo; do
     binary="$(basename "$crate")"
     case "$crate" in
         tools/example-fs-read) binary="fs-read" ;;

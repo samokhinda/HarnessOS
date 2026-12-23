@@ -580,10 +580,33 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/agents/tools"):
             tools = {
                 "tools": [
-                    {"name": "fs.read", "enabled": True, "requires_approval": False},
-                    {"name": "fs.write", "enabled": True, "requires_approval": True},
-                    {"name": "bash", "enabled": True, "requires_approval": True},
-                    {"name": "pkg.install", "enabled": True, "requires_approval": True},
+                    {"name": "fs.read", "group": "files", "enabled": True, "requires_approval": False},
+                    {"name": "fs.write", "group": "files", "enabled": True, "requires_approval": True},
+                    {"name": "bash", "group": "shell", "enabled": True, "requires_approval": True},
+                    {"name": "pkg.install", "group": "packages", "enabled": True, "requires_approval": True},
+                    {"name": "agent.define", "group": "agents", "enabled": True, "requires_approval": False},
+                    {"name": "app.verify", "group": "apps", "enabled": True, "requires_approval": False},
+                ]
+            }
+            body = json.dumps(tools).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path.startswith("/api/agents/mcp"):
+            tools = {
+                "servers": [
+                    {
+                        "name": "mcp-demo",
+                        "tools": [
+                            {"name": "mcp.mcp-demo.echo", "tool": "echo",
+                             "description": "Echo text back", "requires_approval": True},
+                            {"name": "mcp.mcp-demo.weather", "tool": "weather",
+                             "description": "Demo weather by city", "requires_approval": True}
+                        ],
+                    }
                 ]
             }
             body = json.dumps(tools).encode()
@@ -685,7 +708,9 @@ class Handler(BaseHTTPRequestHandler):
             status = _demo_status()
             resolution = next((item for item in status["harness"].get("model_resolutions", [])
                                if item.get("agent") == agent), {})
-            data = json.dumps({"id": agent, "editable": True, "running": True,
+            role_pinned = ["agent.define", "app.verify"] if agent == "a-app-manager" else []
+            data = json.dumps({"id": agent, "editable": True, "tools_editable": True, "running": True,
+                               "pinned": None, "role_pinned": role_pinned, "global_pinned": ["todo_write"],
                                "default_model": AGENT_MODELS.get(agent, resolution.get("default_profile") or resolution.get("profile")),
                                "available_models": [p.get("name") for p in status.get("models", {}).get("profiles", [])],
                                "manifest": manifest}).encode()

@@ -7,4 +7,5 @@ license.workspace = true
 description = "Deny-by-default capability policy engine for HarnessOS"
 
 [dependencies]
+harnessos-toolhub = { path = "../toolhub" }
 harnessos-net-policy = { path = "../net-policy" }

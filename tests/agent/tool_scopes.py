@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""QEMU gate: local and cloud agents receive the same routed ToolScope."""
+"""Stage 0 gate: default tool scope is core + pinned, not keyword-routed.
+
+Checks on the bundled assistant (no MCP grant):
+  1. the first model.request for local and cloud profiles exposes only
+     tool.search/tool.load/ask_user + global pinned (todo_write), no mcp.*;
+  2. both profiles get the same scope (the visible scope is model-independent);
+  3. per-agent pinned replaces the global list;
+  4. a pinned name outside capability is dropped and logged as tool.scope
+     reason=invalid;
+  5. clearing pinned restores the global default.
+"""
 import json
 import os
 import re
@@ -11,6 +21,8 @@ import time
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "tests", "guest"))
 from runner import Guest, GuestError  # noqa: E402
+
+DEFAULT_VISIBLE = {"tool.search", "tool.load", "ask_user", "todo_write"}
 
 
 def wait_ready(guest):
@@ -41,40 +53,34 @@ def request_tools(events):
     return []
 
 
-def wait_pending(guest, session):
-    for _ in range(120):
+def wait_request_tools(guest, session):
+    for _ in range(180):
         events = transcript(guest, session)
-        if any(event.get("type") == "approval.request" for event in events):
-            return events
+        tools = request_tools(events)
+        if tools:
+            return tools, events
         time.sleep(2)
-    raise GuestError("approval request did not appear")
+    raise GuestError("model.request did not appear")
 
 
-def test_model(guest, profile, prompt):
-    guest.run(f"harnessctl agent model a-assistant {profile}", timeout=60)
-    guest.run(f"harnessctl llm use {profile}", timeout=60)
+def run_prompt(guest, prompt, timeout=900):
     out = guest.run(
         f"harnessctl run --json '{prompt}' > /tmp/tool-scope-run.out 2>&1; "
         "echo EXIT=$?; cat /tmp/tool-scope-run.out",
-        timeout=1200,
+        timeout=timeout,
     )
     match = re.search(r'"session":\s*"(s-[0-9a-f]+)"', out)
     if not match:
         match = re.search(r'"session":\s*"([^"]+)"', out)
     assert match, out[-1200:]
-    session = match.group(1)
-    events = wait_pending(guest, session)
-    tools = request_tools(events)
-    assert "web.search" in tools, f"{profile}: web.search missing from {tools}"
-    assert "tool.search" in tools, f"{profile}: tool.search missing from {tools}"
-    assert "ask_user" in tools, f"{profile}: ask_user missing from {tools}"
-    assert len(tools) <= 16, f"{profile}: scope too large: {tools}"
-    approvals = [
-        (event.get("data") or {}).get("tool")
-        for event in events
-        if event.get("type") == "approval.request"
-    ]
-    assert "web.search" in approvals, f"{profile}: {approvals}"
+    return match.group(1)
+
+
+def model_scope(guest, profile):
+    guest.run(f"harnessctl agent model a-assistant {profile}", timeout=60)
+    guest.run(f"harnessctl llm use {profile}", timeout=60)
+    session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
+    tools, _events = wait_request_tools(guest, session)
     return tools
 
 
@@ -86,7 +92,9 @@ def main():
             continue
         copies[name] = tempfile.mktemp(prefix=f"tool-scopes-{name}-", suffix=".img")
         shutil.copyfile(src, copies[name])
-    env = {"HARNESSOS_MODEL_IMG": copies["models.img"]}
+    env = {}
+    if "models.img" in copies:
+        env["HARNESSOS_MODEL_IMG"] = copies["models.img"]
     if "harnessos.img" in copies:
         env["HARNESSOS_DISK"] = copies["harnessos.img"]
     if "state.img" in copies:
@@ -101,7 +109,7 @@ def main():
             time.sleep(3)
         else:
             raise GuestError("a-assistant missing")
-        prompt = "поищи в интернете информацию про 1С:Документооборот"
+
         requested = [
             profile.strip()
             for profile in os.environ.get(
@@ -109,12 +117,46 @@ def main():
             ).split(",")
             if profile.strip()
         ]
-        scopes = {profile: test_model(guest, profile, prompt) for profile in requested}
+        scopes = {}
+        for profile in requested:
+            tools = model_scope(guest, profile)
+            assert set(tools) == DEFAULT_VISIBLE, (
+                f"{profile}: default scope must be core+pinned, got {tools}"
+            )
+            assert not any(tool.startswith("mcp.") for tool in tools), tools
+            scopes[profile] = tools
         if "local" in scopes and "deepseek" in scopes:
             assert set(scopes["local"]) == set(scopes["deepseek"]), (
                 f"local/cloud scope mismatch: {scopes}"
             )
-        print("tool_scopes: profiles:", scopes)
+
+        # Per-agent pinned replaces the global list.
+        guest.run("harnessctl agent pin a-assistant web.search", timeout=60)
+        session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
+        tools, _ = wait_request_tools(guest, session)
+        assert "web.search" in tools, tools
+        assert "todo_write" not in tools, f"pinned must replace global: {tools}"
+        assert "tool.search" in tools and "tool.load" in tools, tools
+
+        # A known tool outside capability is dropped and logged as invalid.
+        guest.run("harnessctl agent pin a-assistant app.install", timeout=60)
+        session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
+        tools, _ = wait_request_tools(guest, session)
+        assert "app.install" not in tools, tools
+        audit = guest.run(
+            "grep -Ec '\"reason\"[[:space:]]*:[[:space:]]*\"invalid\"' "
+            "/var/lib/harness/audit.jsonl 2>/dev/null || true",
+            timeout=30,
+        )
+        assert re.search(r"\b[1-9]\d*\b", audit), f"tool.scope invalid missing: {audit[-300:]}"
+
+        # Clearing the per-agent list restores the global pinned default.
+        guest.run("harnessctl agent pin a-assistant --clear", timeout=60)
+        session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
+        tools, _ = wait_request_tools(guest, session)
+        assert set(tools) == DEFAULT_VISIBLE, tools
+
+        print("tool_scopes: profiles:", {k: len(v) for k, v in scopes.items()})
         print("tool_scopes: PASS")
         guest.poweroff()
     finally:

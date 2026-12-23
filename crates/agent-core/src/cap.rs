@@ -196,7 +196,9 @@ impl Capability {
                     proto: parent_proto,
                 },
             ) => host == parent_host && port == parent_port && proto == parent_proto,
-            (Self::Tool { name }, Self::Tool { name: parent_name }) => name == parent_name,
+            (Self::Tool { name }, Self::Tool { name: parent_name }) => {
+                harnessos_toolhub::tool_grant_covers(parent_name, name)
+            }
             (
                 Self::Model {
                     profile,
@@ -523,6 +525,34 @@ mod tests {
             name: "bash".to_string(),
         }]);
         assert!(!extra.is_subset_of(&parent));
+    }
+
+    #[test]
+    fn tool_grants_attenuate_with_patterns() {
+        let parent = Capability::Tool {
+            name: "mcp.echo.*".to_string(),
+        };
+        let child_tool = Capability::Tool {
+            name: "mcp.echo.echo".to_string(),
+        };
+        let child_server = Capability::Tool {
+            name: "mcp.echo.*".to_string(),
+        };
+        let child_all = Capability::Tool {
+            name: "mcp.*".to_string(),
+        };
+        assert!(child_tool.covered_by(&parent));
+        assert!(child_server.covered_by(&parent));
+        assert!(!child_all.covered_by(&parent));
+        let all = Capability::Tool {
+            name: "mcp.*".to_string(),
+        };
+        assert!(child_server.covered_by(&all));
+        assert!(child_all.covered_by(&all));
+        let parent_alias = Capability::Tool {
+            name: "mcp.echo".to_string(),
+        };
+        assert!(child_tool.covered_by(&parent_alias));
     }
 
     #[test]

@@ -45,6 +45,8 @@ pub struct ToolPermissions {
 pub struct ToolDefinition {
     pub name: &'static str,
     pub description: &'static str,
+    /// Russian/English search keywords for tool.search (not duplicated in descriptions).
+    pub keywords: &'static [&'static str],
     /// JSON Schema for model arguments, as a compact JSON document.
     pub input_schema: &'static str,
     /// Optional canonical output schema. Legacy tools leave this `None`;
@@ -99,6 +101,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "fs.read",
         description: "Read a UTF-8 file under /work with an optional line window.",
+        keywords: &["файл", "прочитай", "читать", "file", "read", "open"],
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_READ_WORK,
@@ -110,6 +113,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "fs.write",
         description: "Create or replace a file under /work. Requires approval.",
+        keywords: &["файл", "запиши", "записать", "создать", "file", "write", "create", "save"],
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"expected_version":{"type":"string"}},"required":["path","content"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -121,6 +125,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "fs.edit",
         description: "Replace one exact substring in a /work file. Requires approval.",
+        keywords: &["файл", "редактируй", "измени", "замени", "edit", "replace", "modify"],
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"expected_version":{"type":"string"}},"required":["path","old_string","new_string"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -132,6 +137,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "fs.list",
         description: "List a directory under /work with names, types, sizes and mtimes.",
+        keywords: &["файл", "список", "директория", "list", "dir", "files"],
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"max":{"type":"integer","minimum":1,"maximum":1000},"hidden":{"type":"boolean"}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_READ_WORK,
@@ -143,6 +149,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "fs.mkdir",
         description: "Create a directory under /work. Requires approval.",
+        keywords: &["папка", "директория", "создай", "mkdir", "directory", "folder"],
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"parents":{"type":"boolean"}},"required":["path"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -154,6 +161,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "fs.delete",
         description: "Delete a file or directory under /work. Requires approval.",
+        keywords: &["файл", "удали", "удалить", "delete", "remove"],
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"recursive":{"type":"boolean"}},"required":["path"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -165,6 +173,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "fs.move",
         description: "Move a file or directory under /work. Requires approval.",
+        keywords: &["файл", "перемести", "переименуй", "move", "rename"],
         input_schema: r#"{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"},"overwrite":{"type":"boolean"}},"required":["from","to"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -176,6 +185,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "apply_patch",
         description: "Apply an atomic add/update/delete/move patch under /work. Requires approval.",
+        keywords: &["патч", "изменения", "patch", "apply", "diff", "edit"],
         input_schema: r#"{"type":"object","properties":{"operations":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"},"from":{"type":"string"},"to":{"type":"string"},"overwrite":{"type":"boolean"}},"required":["op"],"additionalProperties":false}}},"required":["operations"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -187,6 +197,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "memory.write",
         description: "Write a durable key/value note (key+content) or a hierarchical memory cell (scope/type/content).",
+        keywords: &["память", "запомни", "записать", "memory", "remember", "note"],
         input_schema: r#"{"type":"object","properties":{"key":{"type":"string"},"content":{},"scope":{"enum":["session","agent","team","os"]},"type":{"type":"string"},"score":{"type":"number"}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -198,6 +209,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "memory.read",
         description: "Read a durable key/value memory note (key), a hierarchical memory cell (cell_id), or a stored artifact (artifact digest).",
+        keywords: &["память", "вспомни", "прочитай", "memory", "recall", "read"],
         input_schema: r#"{"type":"object","properties":{"key":{"type":"string"},"cell_id":{"type":"string"},"artifact":{"type":"string"},"scope":{"enum":["session","agent","team","os"]}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -209,6 +221,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "memory.search",
         description: "Search the agent's hierarchical session memory (facts, decisions, tasks) by text.",
+        keywords: &["память", "поиск", "memory", "search"],
         input_schema: r#"{"type":"object","properties":{"query":{"type":"string"},"scope":{"enum":["session","agent","team","os"]},"limit":{"type":"integer","minimum":1,"maximum":64}},"required":["query"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -220,6 +233,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "memory.recall",
         description: "Recall active goals and relevant hierarchical memory cells for this session.",
+        keywords: &["память", "вспомни", "memory", "recall"],
         input_schema: r#"{"type":"object","properties":{"query":{"type":"string"},"scope":{"enum":["session","agent","team","os"]},"k":{"type":"integer","minimum":1,"maximum":64}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -231,6 +245,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "skill.list",
         description: "List available skills (name and description).",
+        keywords: &["навык", "скилл", "список", "skill", "list"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -242,6 +257,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "skill",
         description: "Load the full instructions of a skill by name.",
+        keywords: &["навык", "скилл", "инструкция", "skill", "instructions"],
         input_schema: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -253,6 +269,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "goal.set",
         description: "Set the current session objective and optional round budget.",
+        keywords: &["цель", "задача", "goal", "objective", "set"],
         input_schema: r#"{"type":"object","properties":{"objective":{"type":"string"},"max_rounds":{"type":"integer"}},"required":["objective"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -264,6 +281,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "goal.status",
         description: "Read the current session goal.",
+        keywords: &["цель", "статус", "goal", "status"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -275,6 +293,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "goal.clear",
         description: "Clear the current session goal.",
+        keywords: &["цель", "очистить", "goal", "clear"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -286,6 +305,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "team.read",
         description: "Read the shared team task board.",
+        keywords: &["команда", "задачи", "team", "read", "board"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -297,6 +317,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "team.write",
         description: "Replace the shared team task board.",
+        keywords: &["команда", "задачи", "team", "write", "board"],
         input_schema: r#"{"type":"object","properties":{"tasks":{"type":"array"}},"required":["tasks"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -308,6 +329,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "schedule.create",
         description: "Create a recurring prompt schedule for the assistant.",
+        keywords: &["расписание", "таймер", "schedule", "timer", "cron"],
         input_schema: r#"{"type":"object","properties":{"prompt":{"type":"string"},"every_s":{"type":"integer"},"name":{"type":"string"}},"required":["prompt","every_s"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -319,6 +341,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "schedule.list",
         description: "List recurring prompt schedules.",
+        keywords: &["расписание", "список", "schedule", "list"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -330,6 +353,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "schedule.delete",
         description: "Delete a recurring prompt schedule.",
+        keywords: &["расписание", "удали", "schedule", "delete"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -341,6 +365,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "storage.status",
         description: "Report checkpoint and /work storage status.",
+        keywords: &["хранилище", "статус", "storage", "status", "checkpoint"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -352,6 +377,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "storage.list",
         description: "List checkpoints.",
+        keywords: &["хранилище", "список", "чекпоинт", "storage", "list", "checkpoints"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -363,6 +389,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "storage.checkpoint",
         description: "Create a checkpoint of /work.",
+        keywords: &["хранилище", "чекпоинт", "сохрани", "storage", "checkpoint", "backup"],
         input_schema: r#"{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -374,6 +401,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "storage.cleanup",
         description: "Remove old checkpoints, keeping the newest N.",
+        keywords: &["хранилище", "очистка", "storage", "cleanup", "prune"],
         input_schema: r#"{"type":"object","properties":{"keep":{"type":"integer"}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -385,6 +413,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "storage.restore",
         description: "Restore a checkpoint into /work. Requires approval.",
+        keywords: &["хранилище", "восстанови", "storage", "restore", "rollback"],
         input_schema: r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -396,6 +425,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "audit.verify",
         description: "Verify the audit hash chain.",
+        keywords: &["аудит", "проверка", "audit", "verify"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -407,6 +437,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "audit.tail",
         description: "Read the last audit events.",
+        keywords: &["аудит", "журнал", "audit", "tail", "log"],
         input_schema: r#"{"type":"object","properties":{"limit":{"type":"integer"}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -418,6 +449,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "audit.rotate",
         description: "Rotate the audit log and start a new chain.",
+        keywords: &["аудит", "ротация", "audit", "rotate"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -429,6 +461,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "audit.export",
         description: "Export the audit log as JSON.",
+        keywords: &["аудит", "экспорт", "audit", "export"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -440,6 +473,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "security.freeze",
         description: "Freeze a child agent. Requires approval.",
+        keywords: &["безопасность", "заморозить", "агент", "security", "freeze"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -451,6 +485,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "security.resume",
         description: "Resume a frozen child agent. Requires approval.",
+        keywords: &["безопасность", "разморозить", "агент", "security", "resume"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -462,6 +497,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "security.revoke",
         description: "Revoke and terminate a child agent. Requires approval.",
+        keywords: &["безопасность", "отозвать", "агент", "security", "revoke"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -473,6 +509,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "security.status",
         description: "Report registered agents and their security state.",
+        keywords: &["безопасность", "статус", "агенты", "security", "status"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -484,6 +521,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "update.status",
         description: "Report active root, kernel and staged update artifacts.",
+        keywords: &["обновление", "статус", "версия", "update", "status"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -495,6 +533,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "update.list",
         description: "List staged update artifacts.",
+        keywords: &["обновление", "список", "версия", "update", "list"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -506,6 +545,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "update.verify",
         description: "Compute the SHA-256 of an update artifact under /work.",
+        keywords: &["обновление", "проверка", "хэш", "update", "verify", "hash"],
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -517,6 +557,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "glob",
         description: "Find files under /work by shell-style glob.",
+        keywords: &["файлы", "шаблон", "найди", "glob", "files", "find"],
         input_schema: r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"max":{"type":"integer","minimum":1}},"required":["pattern"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_READ_WORK,
@@ -528,6 +569,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "grep",
         description: "Search text files under /work by substring/regex.",
+        keywords: &["файлы", "поиск", "текст", "grep", "search", "regex"],
         input_schema: r#"{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"glob":{"type":"string"},"case_insensitive":{"type":"boolean"},"max":{"type":"integer","minimum":1}},"required":["pattern"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_READ_WORK,
@@ -539,6 +581,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "bash",
         description: "Run one bash command under /work; persistent uses a PTY. Requires approval.",
+        keywords: &["команда", "терминал", "shell", "bash", "command", "run"],
         input_schema: r#"{"type":"object","properties":{"command":{"type":"string"},"run_in_background":{"type":"boolean"},"persistent":{"type":"boolean"}},"required":["command"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -550,6 +593,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "shell_close",
         description: "Close the session's persistent shell.",
+        keywords: &["терминал", "закрыть", "shell", "close"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -561,6 +605,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "shell_list",
         description: "List live persistent shells in this toold.",
+        keywords: &["терминал", "список", "shell", "list"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -572,6 +617,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "shell_signal",
         description: "Send INT/TERM/KILL to the persistent shell.",
+        keywords: &["терминал", "сигнал", "shell", "signal"],
         input_schema: r#"{"type":"object","properties":{"signal":{"type":"string"}},"required":["signal"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -583,6 +629,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "shell_resize",
         description: "Resize the persistent PTY shell.",
+        keywords: &["терминал", "размер", "shell", "resize"],
         input_schema: r#"{"type":"object","properties":{"cols":{"type":"integer","minimum":1},"rows":{"type":"integer","minimum":1}},"required":["cols","rows"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -594,6 +641,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "job_output",
         description: "Read a background job output.",
+        keywords: &["задача", "фон", "вывод", "job", "background", "output"],
         input_schema: r#"{"type":"object","properties":{"job_id":{"type":"string"},"wait":{"type":"boolean"},"timeout_ms":{"type":"integer","minimum":0}},"required":["job_id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -605,6 +653,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "job_list",
         description: "List background jobs.",
+        keywords: &["задача", "фон", "список", "job", "background", "list"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -616,6 +665,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "job_kill",
         description: "Stop a background job.",
+        keywords: &["задача", "фон", "останови", "job", "background", "kill"],
         input_schema: r#"{"type":"object","properties":{"job_id":{"type":"string"}},"required":["job_id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -627,6 +677,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "calc",
         description: "Evaluate an arithmetic expression.",
+        keywords: &["калькулятор", "посчитай", "вычисли", "calc", "calculator", "math"],
         input_schema: r#"{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"],"additionalProperties":false}"#,
         output_schema: Some(r#"{"type":"string"}"#),
         permissions: ToolPermissions {
@@ -642,6 +693,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "http.fetch",
         description: "Fetch an allowlisted URL with GET/POST, headers, body/form/json and response headers/cookies. Carries cookies across same-origin redirects. Requires approval.",
+        keywords: &["интернет", "сайт", "запрос", "http", "fetch", "url", "web"],
         input_schema: r#"{"type":"object","properties":{"url":{"type":"string"},"method":{"type":"string","enum":["GET","POST","PUT","PATCH","DELETE","HEAD"]},"headers":{"type":"object","additionalProperties":{"type":"string"}},"body":{"type":"string"},"form":{"type":"object","additionalProperties":{"type":"string"}},"json":{"type":"object"}},"required":["url"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NET,
@@ -653,6 +705,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "http.download",
         description: "Download an allowlisted URL into /work with a byte quota and SHA-256. Requires approval.",
+        keywords: &["скачай", "файл", "интернет", "download", "http", "url"],
         input_schema: r#"{"type":"object","properties":{"url":{"type":"string"},"path":{"type":"string"},"max_bytes":{"type":"integer","minimum":1,"maximum":268435456},"sha256":{"type":"string"},"overwrite":{"type":"boolean"}},"required":["url","path"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NET,
@@ -664,6 +717,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "git.fetch",
         description: "Fetch a repository snapshot archive into /work with safe extraction. Requires approval.",
+        keywords: &["git", "репозиторий", "github", "clone", "fetch"],
         input_schema: r#"{"type":"object","properties":{"url":{"type":"string"},"ref":{"type":"string"},"path":{"type":"string"},"max_bytes":{"type":"integer","minimum":1,"maximum":268435456},"sha256":{"type":"string"},"overwrite":{"type":"boolean"}},"required":["url","path"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NET,
@@ -675,6 +729,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "web.search",
         description: "Search the web through the root web search provider. Requires approval.",
+        keywords: &["интернет", "поиск", "поищи", "найди", "web", "search", "internet"],
         input_schema: r#"{"type":"object","properties":{"queries":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":10},"max_results":{"type":"integer","minimum":1,"maximum":10}},"required":["queries"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NET,
@@ -686,6 +741,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "net.ping",
         description: "TCP-ping an allowlisted http(s) URL and report latency.",
+        keywords: &["сеть", "пинг", "network", "ping", "latency"],
         input_schema: r#"{"type":"object","properties":{"url":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":5},"timeout_ms":{"type":"integer","minimum":100,"maximum":5000}},"required":["url"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NET,
@@ -697,6 +753,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "session.search",
         description: "Search the current session transcript for a case-insensitive substring.",
+        keywords: &["история", "сессия", "поиск", "session", "history", "search"],
         input_schema: r#"{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":50}},"required":["query"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -708,6 +765,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "todo_write",
         description: "Replace the current task checklist for this session.",
+        keywords: &["задачи", "план", "список", "todo", "tasks", "plan"],
         input_schema: r#"{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"status":{"type":"string"}},"required":["content","status"],"additionalProperties":false}}},"required":["todos"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -719,6 +777,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "ui.update",
         description: "Update the agent's A2UI application surface. Messages must be valid A2UI 1.0 envelopes.",
+        keywords: &["интерфейс", "окно", "виджет", "ui", "update", "widget"],
         input_schema: r#"{"type":"object","properties":{"messages":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object"}}},"required":["messages"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -730,6 +789,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "ask_user",
         description: "Ask the user a question and end the current run; the answer arrives as the next message.",
+        keywords: &["спроси", "пользователь", "вопрос", "ask", "user", "question"],
         input_schema: r#"{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}}},"required":["question"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -740,8 +800,9 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     },
     ToolDefinition {
         name: "tool.search",
-        description: "Search the allowed tool catalog by task or capability and return compact names and summaries.",
-        input_schema: r#"{"type":"object","properties":{"query":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":10}},"required":["query"],"additionalProperties":false}"#,
+        description: "Search the allowed tool catalog by task or capability and return compact names, summaries and parameters. Hits are loaded for the next model step unless load=false.",
+        keywords: &["инструмент", "поиск", "найди", "tool", "search", "catalog"],
+        input_schema: r#"{"type":"object","properties":{"query":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":10},"load":{"type":"boolean"}},"required":["query"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
         requires_approval: false,
@@ -752,6 +813,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "tool.load",
         description: "Make selected tools from the allowed catalog available on the next model step.",
+        keywords: &["инструмент", "загрузи", "подключи", "tool", "load", "enable"],
         input_schema: r#"{"type":"object","properties":{"names":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":8}},"required":["names"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -763,6 +825,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "agent.wait",
         description: "Wait for a child agent to reach a terminal state.",
+        keywords: &["агент", "ждать", "wait", "agent"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":300000}},"required":["id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -774,6 +837,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "agent.interrupt",
         description: "Interrupt/stop a child agent.",
+        keywords: &["агент", "прервать", "interrupt", "agent"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -787,6 +851,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "pkg.list",
         description: "List installed signed agent packages.",
+        keywords: &["пакет", "список", "package", "pkg", "list"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -798,6 +863,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "pkg.install",
         description: "Verify and install a signed OCI agent package under /work. Requires approval.",
+        keywords: &["пакет", "установить", "package", "pkg", "install"],
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -809,6 +875,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "agent.list",
         description: "List child agents visible to this assistant.",
+        keywords: &["агент", "список", "agent", "list"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -820,6 +887,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "agent.define",
         description: "Define and install a new agent from a draft. The OS compiles the draft against your own capabilities (tools, paths, network, runtimes, services, schedule, dependencies, model, resources), signs it with the OS-local T3 key and asks the operator for approval; nothing is created until approved. Returns {id, digest, spawnable}. Use agent.spawn to start it. You cannot request exposure=user: an operator promotes agents explicitly.",
+        keywords: &["агент", "приложение", "прилож", "создать", "определить", "blueprint", "ui", "app", "application", "agent", "define", "create", "spawn"],
         // Compact on purpose: the full draft schema ships in
         // schemas/agent-draft.schema.json for the GUI/docs, but the model
         // context is small (2048 tokens on the local profile).
@@ -834,6 +902,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.list",
         description: "List installed apps and available packages from the trusted package directory; includes update availability and permissions summary.",
+        keywords: &["приложение", "список", "app", "list"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -845,6 +914,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.search",
         description: "Search available packages by name, version, vendor or description.",
+        keywords: &["приложение", "поиск", "app", "search"],
         input_schema: r#"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -856,6 +926,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.show",
         description: "Show package/installed app details: version, description, digest, permissions (tools/paths), UI protocol and update state.",
+        keywords: &["приложение", "показать", "app", "show", "info"],
         input_schema: r#"{"type":"object","properties":{"name":{"type":"string"},"id":{"type":"string"}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -867,6 +938,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.check-updates",
         description: "List available package updates for installed apps.",
+        keywords: &["приложение", "обновление", "app", "updates", "check"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -878,6 +950,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.verify",
         description: "Read-only preflight for an app draft, installed app id, or package/local-bundle path. Returns capabilities, tools, paths, UI protocol and validation errors; nothing is installed or signed.",
+        keywords: &["приложение", "проверка", "app", "verify", "validate"],
         input_schema: r#"{"type":"object","properties":{"draft":{"type":"object"},"id":{"type":"string"},"name":{"type":"string"},"path":{"type":"string"}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -889,6 +962,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.pack",
         description: "Pack an installed app. format=local creates a local T3 bundle signed by the OS local key (same-OS restore); format=portable creates an unsigned staging directory (manifest+rootfs) for offline release signing. Requires approval.",
+        keywords: &["приложение", "упаковать", "app", "pack", "bundle"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"format":{"enum":["local","portable"]},"out":{"type":"string"},"rootfs":{"type":"string"}},"required":["id","format"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -900,6 +974,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.install",
         description: "Verify and install an app from a local T3 bundle or a release-signed OCI package under /work. Requires approval.",
+        keywords: &["приложение", "установить", "app", "install"],
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"name":{"type":"string"}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -911,6 +986,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.update",
         description: "Update an installed app from a local T3 bundle or release-signed OCI package; keeps history for rollback. Requires approval.",
+        keywords: &["приложение", "обновить", "app", "update"],
         input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"name":{"type":"string"}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
@@ -922,6 +998,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.rollback",
         description: "Roll an installed app back to its previous version. Requires approval.",
+        keywords: &["приложение", "откат", "app", "rollback"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -933,6 +1010,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.remove",
         description: "Remove an installed app (manifest, rootfs, history). Refuses assistant, app-manager, the default agent and system agents. Requires approval.",
+        keywords: &["приложение", "удалить", "app", "remove"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -944,6 +1022,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "app.promote",
         description: "Promote a locally created (T3) app to exposure=user so the operator can make it the default chat agent. T2 package exposure is fixed by its author. Requires approval.",
+        keywords: &["приложение", "продвинуть", "app", "promote"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -955,6 +1034,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "agent.catalog",
         description: "List installed agent manifests (name, id, digest, origin, exposure, lifecycle, running). Read-only; requires a spawn capability.",
+        keywords: &["агент", "каталог", "agent", "catalog", "list"],
         input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -966,6 +1046,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "agent.spawn",
         description: "Start an installed child agent by name/id/digest. Requires a spawn capability for that exact manifest digest, or a 24h spawn grant issued when the agent was created with agent.define {spawn: true}.",
+        keywords: &["агент", "запустить", "agent", "spawn", "start"],
         input_schema: r#"{"type":"object","properties":{"manifest":{"type":"string"}},"required":["manifest"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -977,6 +1058,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "agent.call",
         description: "Send a task to a spawned child agent; optional goal_ref attaches a memory goal as context.",
+        keywords: &["агент", "вызвать", "сообщение", "agent", "call", "message"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"},"message":{"type":"string"},"goal_ref":{"type":"string"}},"required":["id","message"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -988,6 +1070,7 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "agent.stop",
         description: "Stop a spawned child agent.",
+        keywords: &["агент", "остановить", "agent", "stop"],
         input_schema: r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_NONE,
@@ -1016,6 +1099,7 @@ impl ToolDefinition {
         serde_json::json!({
             "name": self.name,
             "description": self.description,
+            "keywords": self.keywords,
             "input_schema": input_schema,
             "output_schema": output_schema,
             "permissions": {
@@ -1141,6 +1225,51 @@ impl ExternalTool {
     }
 }
 
+fn schema_for(name: &str) -> Option<&'static Value> {
+    static CACHE: std::sync::OnceLock<std::collections::HashMap<&'static str, Value>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        DEFINITIONS
+            .iter()
+            .map(|definition| {
+                let schema = serde_json::from_str::<Value>(definition.input_schema)
+                    .unwrap_or_else(|_| json!({"type": "object"}));
+                (definition.name, schema)
+            })
+            .collect()
+    });
+    cache.get(name)
+}
+
+/// Cached compact schema size used for the per-step prompt budget.
+fn wire_size_for(definition: &ToolDefinition, schema: &Value) -> usize {
+    let entry = json!({
+        "name": definition.name,
+        "description": wire_description(definition.description),
+        "parameters": schema,
+    });
+    serde_json::to_string(&entry)
+        .map(|text| text.len())
+        .unwrap_or(0)
+}
+
+/// Precomputed wire sizes of built-in definitions.
+fn wire_sizes() -> &'static std::collections::HashMap<&'static str, usize> {
+    static CACHE: std::sync::OnceLock<std::collections::HashMap<&'static str, usize>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        DEFINITIONS
+            .iter()
+            .map(|definition| {
+                let size = schema_for(definition.name)
+                    .map(|schema| wire_size_for(definition, schema))
+                    .unwrap_or(0);
+                (definition.name, size)
+            })
+            .collect()
+    })
+}
+
 /// Immutable tool set admitted for one model step (A1).
 ///
 /// Capturing a snapshot before the step means a registration/config change
@@ -1181,38 +1310,90 @@ impl ToolStep {
     }
 
     /// Model-facing tool schemas for this step, in declaration order.
+    /// Wire descriptions are trimmed to a ≤120-char summary without the
+    /// approval marker; parsed JSON schemas come from a cached table.
     pub fn schema_entries(&self) -> Vec<(String, String, Value)> {
         let mut entries = Vec::new();
         for name in &self.names {
             if let Some(tool) = self.external.get(name) {
                 entries.push((
                     tool.name.clone(),
-                    tool.description.clone(),
+                    wire_description(&tool.description),
                     tool.input_schema.clone(),
                 ));
             } else if let Some(definition) = definition(name) {
-                let parameters = serde_json::from_str::<Value>(definition.input_schema)
-                    .unwrap_or_else(|_| json!({"type": "object"}));
-                entries.push((
-                    definition.name.to_string(),
-                    definition.description.to_string(),
-                    parameters,
-                ));
+                if let Some(parameters) = schema_for(name) {
+                    entries.push((
+                        definition.name.to_string(),
+                        wire_description(definition.description),
+                        parameters.clone(),
+                    ));
+                }
             }
         }
         entries
     }
 
-    /// Compact catalog entries for this step: name, group and one-line summary.
+    /// Compact catalog entries for this step: name, group, one-line summary
+    /// and compact parameters.
     pub fn catalog_entries(&self) -> Vec<ToolCatalogEntry> {
         self.schema_entries()
             .into_iter()
-            .map(|(name, description, _)| ToolCatalogEntry {
+            .map(|(name, description, schema)| ToolCatalogEntry {
                 group: group(&name),
                 summary: summary_of(&description),
+                parameters: parameters_of(&schema),
                 name,
             })
             .collect()
+    }
+
+    /// Compact parameter schema like `path:string, offset?:integer` for
+    /// auto-promote validation errors.
+    pub fn compact_parameters(&self, name: &str) -> Option<String> {
+        let schema = if let Some(tool) = self.external.get(name) {
+            tool.input_schema.clone()
+        } else {
+            schema_for(name)?.clone()
+        };
+        let parameters = parameters_of(&schema);
+        if parameters.is_empty() {
+            return Some("{}".to_string());
+        }
+        Some(
+            parameters
+                .iter()
+                .map(|parameter| {
+                    format!(
+                        "{}{}:{}",
+                        parameter.name,
+                        if parameter.required { "" } else { "?" },
+                        parameter.schema_type
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+    }
+
+    /// Serialized wire size of a selected visible set (budget/metrics).
+    pub fn visible_wire_bytes(&self, names: &[String]) -> usize {
+        let mut bytes = 0usize;
+        for name in names {
+            if let Some(tool) = self.external.get(name) {
+                let entry = json!({
+                    "name": tool.name,
+                    "description": wire_description(&tool.description),
+                    "parameters": tool.input_schema,
+                });
+                bytes += serde_json::to_string(&entry)
+                    .map(|text| text.len())
+                    .unwrap_or(0);
+            } else if let Some(size) = wire_sizes().get(name.as_str()) {
+                bytes += size;
+            }
+        }
+        bytes
     }
 
     /// Add dynamic external descriptors (MCP). The names become part of this
@@ -1434,28 +1615,47 @@ impl ToolResult {
     }
 }
 
+/// Built-in role tools that are always visible to the model regardless of the
+/// operator's pinned list. The app-manager's forge tools are part of its role.
+pub fn role_pinned(agent_id: &str) -> &'static [&'static str] {
+    match agent_id {
+        "a-app-manager" => &["agent.define", "app.verify"],
+        _ => &[],
+    }
+}
+
+/// One compact argument description returned by tool.search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolParameter {
+    pub name: String,
+    pub schema_type: String,
+    pub required: bool,
+}
+
 /// Compact, model-facing tool catalog entry used by the router and tool.search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCatalogEntry {
     pub name: String,
     pub group: &'static str,
     pub summary: String,
+    pub parameters: Vec<ToolParameter>,
 }
 
 /// One group per built-in tool. External tools use `external`.
 pub fn group(name: &str) -> &'static str {
     match name {
-        "tool.search" | "tool.load" | "ask_user" | "todo_write" | "session.search" => "core",
+        "tool.search" | "tool.load" | "ask_user" => "core",
+        "todo_write" => "todos",
+        "session.search" => "session",
         "fs.read" | "fs.write" | "fs.edit" | "fs.list" | "fs.mkdir" | "fs.delete" | "fs.move"
         | "apply_patch" | "glob" | "grep" => "files",
-        "bash" | "job_output" | "job_list" | "job_kill" | "shell_close" | "shell_list"
-        | "shell_signal" | "shell_resize" => "shell",
+        "bash" | "shell_close" | "shell_list" | "shell_signal" | "shell_resize" => "shell",
+        "job_output" | "job_list" | "job_kill" => "jobs",
         "http.fetch" | "http.download" | "web.search" => "web",
         "git.fetch" => "git",
         "net.ping" => "network",
-        "agent.list" | "agent.inspect" | "agent.wait" | "agent.interrupt" | "agent.spawn"
-        | "agent.call" | "agent.stop" | "agent.define" | "agent.catalog" | "agent.grant"
-        | "agent.settings" | "agent.update" => "agents",
+        "agent.list" | "agent.wait" | "agent.interrupt" | "agent.spawn" | "agent.call"
+        | "agent.stop" | "agent.define" | "agent.catalog" => "agents",
         "app.list" | "app.search" | "app.show" | "app.check-updates" | "app.verify"
         | "app.pack" | "app.install" | "app.update" | "app.rollback" | "app.remove"
         | "app.promote" => "apps",
@@ -1524,16 +1724,17 @@ pub fn group_terms(group: &str) -> &'static [&'static str] {
         "shell" => &[
             "bash",
             "shell",
-            "команд",
-            "command",
+            "командная строка",
             "терминал",
             "запуст",
+            "command",
             "run",
             "тест",
             "test",
             "собер",
             "build",
         ],
+        "jobs" => &["job", "фон", "background", "задача"],
         "agents" => &[
             "агент",
             "agent",
@@ -1554,38 +1755,101 @@ pub fn group_terms(group: &str) -> &'static [&'static str] {
             "pkg",
         ],
         "ui" => &["ui", "интерфейс", "виджет", "widget", "окно"],
-        "storage" => &["хранилище", "storage", "storage", "чекпоинт", "checkpoint"],
+        "storage" => &["хранилище", "storage", "чекпоинт", "checkpoint"],
         "audit" => &["аудит", "audit", "журнал"],
         "security" => &["безопас", "security", "freeze", "блокир"],
         "schedule" => &["расписан", "schedule", "таймер", "cron"],
         "memory" => &["памят", "memory", "запомн"],
         "skills" => &["skill", "навык", "инструкц"],
-        "team" => &["команд", "team", "задач"],
+        "team" => &["команда", "team", "задач"],
         "goals" => &["цель", "goal", "задача"],
-        "jobs" => &["job", "фон", "background"],
         "updates" => &["обнов", "update", "версия", "version"],
         "packages" => &["пакет", "package", "pkg"],
         "network" => &["пинг", "ping", "сеть", "network"],
+        "todos" => &["todo", "задач", "план", "чеклист"],
+        "session" => &["сессия", "история", "session", "transcript"],
         "calc" => &["калькулятор", "calc", "посчитай", "математ"],
         _ => &[],
     }
 }
 
-/// Deterministic tool-group routing. Returns at most two best matching groups;
-/// the same decision is made for every model profile.
+/// Tokenize text into lowercase Unicode alphanumeric words.
+pub fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Coarse RU/EN stem used by deterministic routing and catalog search.
+pub fn stem(word: &str) -> String {
+    let word = word.to_lowercase();
+    const SUFFIXES_RU: &[&str] = &[
+        "ами", "ями", "ого", "его", "ому", "ему", "ыми", "ими", "ать", "ять", "ить", "еть", "уть",
+        "ыть", "ной", "ний", "ный", "ная", "ное", "ние", "ский", "ская", "ское", "ских", "ской",
+        "ов", "ев", "ам", "ям", "ах", "ях", "ом", "ем", "ей", "ий", "ый", "ая", "ое", "ые", "ие",
+        "ую", "юю", "а", "я", "ы", "и", "е", "о", "у", "ю", "ь",
+    ];
+    const SUFFIXES_EN: &[&str] = &["ing", "ed", "es", "s"];
+    for suffix in SUFFIXES_RU {
+        if word.chars().count() > suffix.chars().count() + 2 && word.ends_with(suffix) {
+            return word[..word.len() - suffix.len()].to_string();
+        }
+    }
+    for suffix in SUFFIXES_EN {
+        if word.chars().count() > suffix.chars().count() + 2 && word.ends_with(suffix) {
+            return word[..word.len() - suffix.len()].to_string();
+        }
+    }
+    word
+}
+
+/// True when a group term occurs on a word boundary (prefix stems allowed:
+/// `файл` matches `файлы`, but `test` does not match `latest`).
+fn text_matches_terms(text: &str, terms: &[&str]) -> usize {
+    let haystack = words(text);
+    let hay_words: Vec<String> = haystack.iter().map(|word| stem(word)).collect();
+    let hay_joined = hay_words.join(" ");
+    let mut matched = 0usize;
+    for term in terms {
+        let term = term.to_lowercase();
+        let term_words = words(&term);
+        if term_words.is_empty() {
+            continue;
+        }
+        let hit = if term_words.len() > 1 {
+            let needle: Vec<String> = term_words.iter().map(|word| stem(word)).collect();
+            let needle = needle.join(" ");
+            hay_joined.contains(&needle)
+        } else {
+            let needle = stem(&term_words[0]);
+            hay_words.iter().any(|word| {
+                word == &needle
+                    || (needle.len() >= 3 && word.starts_with(&needle))
+                    || (word.len() >= 3 && needle.starts_with(word))
+            })
+        };
+        if hit {
+            matched += 1;
+        }
+    }
+    matched
+}
+
+/// Deterministic tool-group routing kept for skills/catalog grouping. The hot
+/// agent path never calls it: visible tools come from core + pinned + on-demand.
 pub fn route_groups(text: &str) -> Vec<&'static str> {
     const GROUPS: &[&str] = &[
-        "web", "git", "files", "shell", "agents", "apps", "ui", "storage", "audit", "security",
-        "schedule", "memory", "skills", "team", "goals", "jobs", "packages", "network", "calc",
+        "web", "git", "files", "shell", "jobs", "agents", "apps", "ui", "storage", "audit",
+        "security", "schedule", "memory", "skills", "team", "goals", "updates", "packages",
+        "network", "todos", "session", "calc",
     ];
-    let lower = text.to_lowercase();
     let mut scored: Vec<(&'static str, usize)> = GROUPS
         .iter()
         .filter_map(|group| {
-            let score = group_terms(group)
-                .iter()
-                .filter(|term| lower.contains(&term.to_lowercase()))
-                .count();
+            let terms = group_terms(group);
+            let score = text_matches_terms(text, terms);
             (score > 0).then_some((*group, score))
         })
         .collect();
@@ -1599,43 +1863,101 @@ fn summary_of(description: &str) -> String {
         .next()
         .unwrap_or(description)
         .trim();
-    first.chars().take(160).collect()
+    first.chars().take(120).collect()
+}
+
+/// Model-facing wire description: one short summary line, without the
+/// approval marker (approval stays in policy/UI, not prompt tokens).
+pub fn wire_description(description: &str) -> String {
+    let cleaned = description.replace("Requires approval.", "");
+    summary_of(cleaned.trim())
 }
 
 /// Search the allowed built-in catalog. The caller must pass the names that
 /// are actually available to the agent; this function never widens access.
 pub fn catalog_search(query: &str, allowed: &[String], limit: usize) -> Vec<ToolCatalogEntry> {
-    let terms: Vec<String> = query
-        .to_lowercase()
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|term| !term.is_empty())
-        .map(ToString::to_string)
-        .collect();
-    if terms.is_empty() {
+    let step = ToolStep::from_names(allowed.iter().cloned());
+    catalog_search_in_step(&step, query, limit)
+}
+
+/// Search the allowed catalog of a ToolStep, including real external (MCP)
+/// descriptions and compact parameter lists.
+pub fn catalog_search_in_step(step: &ToolStep, query: &str, limit: usize) -> Vec<ToolCatalogEntry> {
+    let query_words: Vec<String> = words(query).iter().map(|word| stem(word)).collect();
+    if query_words.is_empty() {
         return Vec::new();
     }
+    let normalized_query = query.trim().to_lowercase();
     let mut scored = Vec::new();
-    for name in allowed {
-        let Some(description) = definition(name)
-            .map(|tool| tool.description)
-            .or_else(|| allowed_external_description(name))
-        else {
+    for name in step.names() {
+        if name.contains('*') {
+            continue;
+        }
+        let (description, keywords, parameters) = if let Some(external) = step.external(name) {
+            (
+                external.description.clone(),
+                Vec::<String>::new(),
+                parameters_of(&external.input_schema),
+            )
+        } else if let Some(definition) = definition(name) {
+            (
+                definition.description.to_string(),
+                definition
+                    .keywords
+                    .iter()
+                    .map(|word| word.to_string())
+                    .collect(),
+                parameters_of(&schema_for(name).cloned().unwrap_or(Value::Null)),
+            )
+        } else {
             continue;
         };
         let group = group(name);
+        let mut score = 0usize;
+        let lower_name = name.to_lowercase();
+        if lower_name == normalized_query {
+            score += 100;
+        } else if lower_name.contains(&normalized_query) || normalized_query.contains(&lower_name) {
+            score += 25;
+        }
+        let name_stems: Vec<String> = words(name).iter().map(|word| stem(word)).collect();
+        if !name_stems.is_empty()
+            && query_words.iter().all(|word| {
+                name_stems
+                    .iter()
+                    .any(|stem| stem == word || stem.starts_with(word) || word.starts_with(stem))
+            })
+        {
+            score += 20;
+        }
         let haystack = format!(
-            "{} {} {}",
+            "{} {} {} {} {}",
             name.to_lowercase(),
             description.to_lowercase(),
-            group_terms(group).join(" ")
-        );
-        let mut score = 0usize;
-        for term in &terms {
-            if haystack.contains(term) {
-                score += 1;
+            keywords.join(" ").to_lowercase(),
+            group_terms(group).join(" ").to_lowercase(),
+            if group == "external" {
+                name.replace("mcp.", " ").replace('.', " ")
+            } else {
+                String::new()
             }
-            if name.to_lowercase().contains(term) {
-                score += 2;
+        );
+        let hay_words: Vec<String> = words(&haystack).iter().map(|word| stem(word)).collect();
+        for word in &query_words {
+            if name_stems.iter().any(|name_stem| name_stem == word) {
+                score += 12;
+            } else if keywords
+                .iter()
+                .map(|keyword| stem(keyword))
+                .any(|keyword| keyword == *word || keyword.starts_with(word))
+            {
+                score += 7;
+            } else if hay_words.iter().any(|hay| {
+                hay == word
+                    || (word.len() >= 3 && hay.starts_with(word))
+                    || (hay.len() >= 3 && word.starts_with(hay))
+            }) {
+                score += 3;
             }
         }
         if score > 0 {
@@ -1644,7 +1966,8 @@ pub fn catalog_search(query: &str, allowed: &[String], limit: usize) -> Vec<Tool
                 ToolCatalogEntry {
                     name: name.clone(),
                     group,
-                    summary: summary_of(description),
+                    summary: summary_of(&description),
+                    parameters,
                 },
             ));
         }
@@ -1652,16 +1975,156 @@ pub fn catalog_search(query: &str, allowed: &[String], limit: usize) -> Vec<Tool
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
     scored
         .into_iter()
-        .take(limit.max(1))
+        .take(limit.clamp(1, 10))
         .map(|(_, entry)| entry)
         .collect()
 }
 
-fn allowed_external_description(name: &str) -> Option<&'static str> {
-    if name.starts_with("mcp.") {
-        Some("external MCP tool")
-    } else {
-        None
+fn parameters_of(schema: &Value) -> Vec<ToolParameter> {
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    properties
+        .iter()
+        .map(|(name, schema)| ToolParameter {
+            name: name.clone(),
+            schema_type: schema
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("any")
+                .to_string(),
+            required: required.contains(&name.as_str()),
+        })
+        .collect()
+}
+
+/// Top-N similar allowed tool names for an UNKNOWN_TOOL hint.
+pub fn suggest_tools(query: &str, allowed: &[String], limit: usize) -> Vec<String> {
+    let wanted = words(query)
+        .iter()
+        .map(|word| stem(word))
+        .collect::<Vec<_>>();
+    let mut scored: Vec<(usize, String)> = allowed
+        .iter()
+        .filter(|name| !name.contains('*'))
+        .map(|name| {
+            let candidate_words: Vec<String> = words(name).iter().map(|word| stem(word)).collect();
+            let mut score = 0usize;
+            for word in &wanted {
+                if candidate_words.iter().any(|candidate| {
+                    candidate == word || candidate.starts_with(word) || word.starts_with(candidate)
+                }) {
+                    score += 4;
+                }
+            }
+            if name.to_lowercase().contains(&query.to_lowercase()) {
+                score += 6;
+            }
+            // Simple character-level similarity on the full name.
+            let common = name
+                .chars()
+                .filter(|character| {
+                    query
+                        .to_lowercase()
+                        .contains(character.to_ascii_lowercase())
+                })
+                .count();
+            score += common / 3;
+            (score, name.clone())
+        })
+        .filter(|(score, _)| *score > 0)
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, name)| name)
+        .collect()
+}
+
+/// Canonicalize an MCP grant alias: `mcp.<server>` → `mcp.<server>.*`.
+/// Other patterns (exact names, `*`, `mcp.*`, `mcp.<server>.*`,
+/// `mcp.<server>.<tool>`) are returned unchanged.
+pub fn canonicalize_grant(pattern: &str) -> String {
+    let pattern = pattern.trim();
+    if let Some(rest) = pattern.strip_prefix("mcp.") {
+        if !rest.is_empty() && !rest.contains('.') && !rest.contains('*') {
+            return format!("mcp.{rest}.*");
+        }
+    }
+    pattern.to_string()
+}
+
+/// True when a grant pattern (exact, `*`, `mcp.*`, `mcp.<server>.*` or
+/// `mcp.<server>.<tool>`) admits the concrete tool name.
+pub fn tool_grant_matches(pattern: &str, name: &str) -> bool {
+    let canonical = canonicalize_grant(pattern);
+    if canonical == "*" || canonical == name {
+        return true;
+    }
+    if let Some(prefix) = canonical.strip_suffix(".*") {
+        if prefix.is_empty() {
+            return true;
+        }
+        return name.starts_with(&format!("{prefix}."));
+    }
+    false
+}
+
+/// Attenuation: true when every concrete tool admitted by `child` is also
+/// admitted by `parent`.
+pub fn tool_grant_covers(parent: &str, child: &str) -> bool {
+    let parent = canonicalize_grant(parent);
+    let child = canonicalize_grant(child);
+    if parent == "*" || parent == child {
+        return true;
+    }
+    if let Some(prefix) = parent.strip_suffix(".*") {
+        if prefix.is_empty() {
+            return true;
+        }
+        if child == prefix || child == format!("{prefix}.*") {
+            return true;
+        }
+        return child.starts_with(&format!("{prefix}."));
+    }
+    false
+}
+
+/// Validate the shape of an operator-supplied tool grant.
+pub fn valid_tool_grant(pattern: &str) -> bool {
+    let pattern = pattern.trim();
+    if pattern == "*" || definition(pattern).is_some() {
+        return true;
+    }
+    if pattern == "mcp.*" {
+        return true;
+    }
+    let Some(rest) = pattern.strip_prefix("mcp.") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(char::is_whitespace) {
+        return false;
+    }
+    if rest == "*" {
+        return true;
+    }
+    let (server, tail) = match rest.split_once('.') {
+        Some((server, tail)) => (server, Some(tail)),
+        None => (rest, None),
+    };
+    if server.is_empty() || server == "*" || server.contains('*') {
+        return false;
+    }
+    match tail {
+        None => true,
+        Some("*") => true,
+        Some(tool) => !tool.is_empty() && !tool.contains(char::is_whitespace),
     }
 }
 
@@ -1754,10 +2217,13 @@ pub fn validate_call(name: &str, arguments: &Value) -> Result<(), ToolError> {
     let Some(definition) = definition(name) else {
         return Ok(());
     };
-    let schema: Value = serde_json::from_str(definition.input_schema).map_err(|err| {
-        ToolError::new(codes::ARGS_INVALID, format!("invalid tool schema: {err}"))
-    })?;
-    validate_schema(&schema, arguments).map_err(|message| {
+    let Some(schema) = schema_for(definition.name) else {
+        return Err(ToolError::new(
+            codes::ARGS_INVALID,
+            "invalid tool schema".to_string(),
+        ));
+    };
+    validate_schema(schema, arguments).map_err(|message| {
         ToolError::new(codes::ARGS_INVALID, format!("invalid arguments: {message}"))
     })?;
     if serde_json::to_string(arguments)
@@ -2045,7 +2511,15 @@ mod tests {
         assert!(route_groups("проверь GitHub").contains(&"git"));
         assert!(route_groups("посмотри расписание").contains(&"schedule"));
         assert!(route_groups("проверь аудит").contains(&"audit"));
+        assert_eq!(route_groups("обнови систему"), vec!["updates"]);
+        assert_eq!(route_groups("проверь команду"), vec!["team"]);
         assert_eq!(route_groups("привет"), Vec::<&str>::new());
+        // Substring false positives from the old router must stay gone.
+        assert_eq!(
+            route_groups("latest specialist recall happy"),
+            Vec::<&str>::new()
+        );
+        assert!(!route_groups("проверь профиль").contains(&"files"));
         for definition in DEFINITIONS {
             assert_ne!(
                 group(definition.name),
@@ -2055,19 +2529,112 @@ mod tests {
             );
             assert_eq!(definition.group(), group(definition.name));
             assert!(!definition.summary().is_empty());
+            assert!(definition.summary().chars().count() <= 120);
+            assert!(!definition.keywords.is_empty(), "{}", definition.name);
             if definition.group() != "core" {
                 assert!(!definition.router_terms().is_empty());
             }
         }
+        assert_eq!(group("agent.grant"), "external");
+        assert_eq!(group("agent.settings"), "external");
+        assert_eq!(group("job_output"), "jobs");
+        assert_eq!(group("todo_write"), "todos");
+        assert_eq!(group("session.search"), "session");
+        assert!(!group_terms("updates").is_empty());
+        assert!(!group_terms("jobs").is_empty());
         let allowed = vec![
             "web.search".to_string(),
             "http.fetch".to_string(),
             "fs.read".to_string(),
         ];
         let hits = catalog_search("поиск в интернете", &allowed, 5);
-        assert!(hits.iter().any(|entry| entry.name == "web.search"));
+        let web = hits
+            .iter()
+            .find(|entry| entry.name == "web.search")
+            .expect("web.search hit");
+        assert!(web
+            .parameters
+            .iter()
+            .any(|parameter| parameter.name == "queries"
+                && parameter.required
+                && parameter.schema_type == "array"));
         assert!(hits.iter().all(|entry| allowed.contains(&entry.name)));
         assert!(catalog_search("интернет", &["fs.read".to_string()], 5).is_empty());
+    }
+
+    #[test]
+    fn wire_descriptions_trim_approval_marker_and_cap_length() {
+        let long = format!("{} Requires approval.", "x".repeat(200));
+        let trimmed = wire_description(&long);
+        assert!(!trimmed.contains("Requires approval"));
+        assert!(trimmed.chars().count() <= 120);
+        assert_eq!(
+            wire_description("Write a file. Requires approval."),
+            "Write a file"
+        );
+        let step = ToolStep::from_names(["fs.write".to_string()]);
+        let entries = step.schema_entries();
+        assert!(!entries[0].1.contains("Requires approval"));
+        assert!(step
+            .compact_parameters("fs.write")
+            .unwrap()
+            .contains("path:string"));
+        let bytes = step.visible_wire_bytes(step.names());
+        assert!(bytes > 0);
+    }
+
+    #[test]
+    fn tool_grant_matcher_coverage_and_canonicalization() {
+        assert_eq!(canonicalize_grant("mcp.echo"), "mcp.echo.*");
+        assert_eq!(canonicalize_grant("mcp.echo.*"), "mcp.echo.*");
+        assert_eq!(canonicalize_grant("mcp.echo.echo"), "mcp.echo.echo");
+        assert_eq!(canonicalize_grant("fs.read"), "fs.read");
+        assert!(tool_grant_matches("mcp.*", "mcp.echo.echo"));
+        assert!(!tool_grant_matches("mcp.*", "mcp"));
+        assert!(tool_grant_matches("mcp.echo.*", "mcp.echo.echo"));
+        assert!(!tool_grant_matches("mcp.echo.*", "mcp.other.echo"));
+        assert!(tool_grant_matches("mcp.echo", "mcp.echo.echo"));
+        assert!(tool_grant_matches("mcp.echo.echo", "mcp.echo.echo"));
+        assert!(!tool_grant_matches("mcp.echo.echo", "mcp.echo.other"));
+        assert!(tool_grant_matches("fs.read", "fs.read"));
+        assert!(tool_grant_matches("*", "anything"));
+        assert!(tool_grant_covers("mcp.*", "mcp.echo.*"));
+        assert!(tool_grant_covers("mcp.*", "mcp.echo.echo"));
+        assert!(tool_grant_covers("mcp.echo.*", "mcp.echo.echo"));
+        assert!(tool_grant_covers("mcp.echo", "mcp.echo.*"));
+        assert!(!tool_grant_covers("mcp.echo.*", "mcp.*"));
+        assert!(!tool_grant_covers("mcp.echo.echo", "mcp.echo.other"));
+        assert!(tool_grant_covers("fs.read", "fs.read"));
+        assert!(!tool_grant_covers("mcp.echo.*", "fs.read"));
+        assert!(valid_tool_grant("mcp.mcp-demo.*"));
+        assert!(valid_tool_grant("mcp.mcp-demo.echo"));
+        assert!(valid_tool_grant("mcp.mcp-demo"));
+        assert!(!valid_tool_grant("mcp..echo"));
+        assert!(!valid_tool_grant("nope"));
+    }
+
+    #[test]
+    fn catalog_search_uses_external_descriptions_and_parameters() {
+        let step = ToolStep::from_names(["tool.search".to_string()]).with_external([json!({
+            "name": "mcp.mcp-demo.echo",
+            "description": "Echo greeting text back to the caller",
+            "inputSchema": {"type":"object","properties":{"text":{"type":"string"}},"required":["text"]},
+            "permissions": {"read": [], "write": [], "net": false},
+            "requires_approval": true
+        })]);
+        let hits = catalog_search_in_step(&step, "echo greeting", 5);
+        let hit = hits
+            .iter()
+            .find(|entry| entry.name == "mcp.mcp-demo.echo")
+            .expect("MCP hit from real description");
+        assert_eq!(hit.parameters.len(), 1);
+        assert!(hit.parameters[0].required);
+        let similar = suggest_tools(
+            "web.serch",
+            &["web.search".to_string(), "fs.read".to_string()],
+            3,
+        );
+        assert_eq!(similar.first().map(String::as_str), Some("web.search"));
     }
 
     #[test]

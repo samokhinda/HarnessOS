@@ -86,6 +86,17 @@ def main():
             time.sleep(2)
         else:
             raise GuestError("app-manager socket did not become ready")
+        pinned = run(
+            "harnessctl agent pin a-app-manager app.verify agent.define", 120
+        )
+        assert "agent a-app-manager: pinned" in pinned, pinned[-400:]
+        for _ in range(60):
+            sock = run("test -S /run/harness/agent.sock && echo SOCK_READY", 30)
+            if "SOCK_READY" in sock:
+                break
+            time.sleep(2)
+        else:
+            raise GuestError("app-manager socket did not come back after pin")
         health_ready()
 
         # 1. Read-only catalog/verify tool through the manager's own token.

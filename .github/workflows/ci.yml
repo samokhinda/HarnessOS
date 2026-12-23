@@ -102,6 +102,14 @@ jobs:
       - name: Agent Forge gate (define -> sign -> spawn)
         run: make docker-agent-forge-test
 
+      - name: Tool scope gate (core + pinned, no keyword routing)
+        env:
+          TOOL_SCOPES_PROFILES: "local"
+        run: make docker-tool-scopes-test
+
+      - name: MCP grant gate (no default, explicit grants)
+        run: make docker-mcp-grants-test
+
       - name: App manager package gate
         run: make docker-app-manager-test
 

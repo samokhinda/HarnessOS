@@ -21,13 +21,24 @@ def main():
         else:
             raise GuestError(f"health did not become ok: {health[-600:]}")
         tools = guest.run("harnessctl tools", timeout=120)
-        assert "mcp.mcp-echo.echo" in tools, tools[-1200:]
-        result = guest.run(
-            "harnessctl tool-call mcp.mcp-echo.echo '{\"text\":\"hello\"}'",
+        assert "mcp.mcp-demo.echo" in tools, tools[-1200:]
+        assert "mcp.mcp-demo.weather" in tools, tools[-1200:]
+        # Global catalog keeps MCP, but the default assistant has no grant.
+        inspect = guest.run("harnessctl agent inspect a-assistant", timeout=60)
+        assert "mcp." not in inspect, inspect[-1200:]
+        # Preinstalled demo MCP server: echo + deterministic offline weather.
+        echo = guest.run(
+            "harnessctl tool-call mcp.mcp-demo.echo '{\"text\":\"hello\"}'",
             timeout=120,
         )
-        assert "echo: hello" in result, result[-1200:]
-        print("mcp: PASS (framed MCP server, namespaced tool)")
+        assert "echo: hello" in echo, echo[-1200:]
+        weather = guest.run(
+            "harnessctl tool-call mcp.mcp-demo.weather '{\"city\":\"Moscow\"}'",
+            timeout=120,
+        )
+        assert "Weather in Moscow" in weather, weather[-1200:]
+        assert "12" in weather, weather[-1200:]
+        print("mcp: PASS (framed MCP server, namespaced tools, echo + weather)")
         guest.poweroff()
     finally:
         guest.close()

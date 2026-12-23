@@ -6,6 +6,10 @@ const GEAR_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" f
 const FULLSCREEN_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-fullscreen" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 1a.5.5 0 0 0-.5.5v4a.5.5 0 0 1-1 0v-4A1.5 1.5 0 0 1 1.5 0h4a.5.5 0 0 1 0 1zM10 .5a.5.5 0 0 1 .5-.5h4A1.5 1.5 0 0 1 16 1.5v4a.5.5 0 0 1-1 0v-4a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 1-.5-.5M.5 10a.5.5 0 0 1 .5.5v4a.5.5 0 0 0 .5.5h4a.5.5 0 0 1 0 1h-4A1.5 1.5 0 0 1 0 14.5v-4a.5.5 0 0 1 .5-.5m15 0a.5.5 0 0 1 .5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a.5.5 0 0 1 0-1h4a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 1 .5-.5"/></svg>';
 const FULLSCREEN_EXIT_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-fullscreen-exit" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 0a.5.5 0 0 1 .5.5v4A1.5 1.5 0 0 1 4.5 6h-4a.5.5 0 0 1 0-1h4a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 1 .5-.5m5 0a.5.5 0 0 1 .5.5v4a.5.5 0 0 0 .5.5h4a.5.5 0 0 1 0 1h-4A1.5 1.5 0 0 1 10 4.5v-4a.5.5 0 0 1 .5-.5M0 10.5a.5.5 0 0 1 .5-.5h4A1.5 1.5 0 0 1 6 11.5v4a.5.5 0 0 1-1 0v-4a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 1-.5-.5m10 1a1.5 1.5 0 0 1 1.5-1.5h4a.5.5 0 0 1 0 1h-4a.5.5 0 0 0-.5.5v4a.5.5 0 0 1-1 0z"/></svg>';
 const CLOSE_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg>';
+const MCP_FOLDER_ID='mcp-catalog';
+const MCP_FOLDER_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-folder" viewBox="0 0 16 16"><path d="M.54 3.87.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.826a2 2 0 0 1-1.991-1.819l-.637-7a2 2 0 0 1 .342-1.31zM2.19 4a1 1 0 0 0-.996 1.09l.637 7a1 1 0 0 0 .995.91h10.348a1 1 0 0 0 .995-.91l.637-7A1 1 0 0 0 13.81 4zm4.69-1.707A1 1 0 0 0 6.172 2H2.5a1 1 0 0 0-1 .981l.006.139q.323-.119.684-.12h5.396z"/></svg>';
+const CARET_DOWN_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-caret-down-fill" viewBox="0 0 16 16"><path d="M7.247 11.14 2.451 5.658C1.885 5.013 2.345 4 3.204 4h9.592a1 1 0 0 1 .753 1.659l-4.796 5.48a1 1 0 0 1-1.506 0z"/></svg>';
+const CARET_RIGHT_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-caret-right-fill" viewBox="0 0 16 16"><path d="m12.14 8.753-5.482 4.796c-.646.566-1.658.106-1.658-.753V3.204a1 1 0 0 1 1.659-.753l5.48 4.796a1 1 0 0 1 0 1.506z"/></svg>';
 // HiDPI guest panels: QEMU virtio-vga reports scale=1 with a panel-sized
 // framebuffer (e.g. 3024x1900), so 1 CSS px would be one device px and the UI
 // looks tiny. Browsers on Retina report devicePixelRatio=2 and are left alone.
@@ -1278,11 +1282,22 @@ function collectDesktopIcons(h,catalogData,da,m){
     // applications; keep them out of the launcher/icons.
     if(!acb.parent&&acb.state==='running'&&!icons.has(id))add(id,acb,byId.get(id)||null);
   }
-  return [...icons.values()].sort((a,b)=>{
+  const sorted=[...icons.values()].sort((a,b)=>{
     if(a.default!==b.default)return a.default?-1:1;
     if(a.running!==b.running)return a.running?-1:1;
     return String(a.name||a.id).localeCompare(String(b.name||b.id));
   });
+  return [{
+    id:MCP_FOLDER_ID,
+    name:I18N.t('MCP-серверы'),
+    default:false,
+    running:false,
+    hasUi:false,
+    window:null,
+    icon:null,
+    manifest:null,
+    kind:'mcp-folder'
+  },...sorted];
 }
 
 function desktopStateLabel(agent){
@@ -1379,16 +1394,31 @@ function renderDesktopIcons(icons){
       desktopIcons.set(agent.id,item);
     }
     item.agent=agent;
-    setIconGlyph(item.glyph,agent,String(agent.name||agent.id).trim().charAt(0).toUpperCase()||'A');
+    const isFolder=agent.kind==='mcp-folder';
+    if(isFolder){
+      if(item.glyph.dataset.iconSig!=='mcp-folder'){
+        item.glyph.dataset.iconSig='mcp-folder';
+        item.glyph.innerHTML=MCP_FOLDER_SVG;
+      }
+    }else{
+      setIconGlyph(item.glyph,agent,String(agent.name||agent.id).trim().charAt(0).toUpperCase()||'A');
+    }
     if(item.label.textContent!==(agent.name||agent.id))item.label.textContent=agent.name||agent.id;
     const launching=desktopLaunching.has(agent.id);
-    item.btn.classList.toggle('is-running',!!agent.running);
+    item.btn.classList.toggle('is-folder',isFolder);
+    item.btn.classList.toggle('is-running',!!agent.running&&!isFolder);
     item.btn.classList.toggle('is-launching',launching);
     item.btn.classList.toggle('is-selected',selectedDesktopIcon===agent.id);
     item.btn.setAttribute('aria-busy',launching?'true':'false');
-    const action=agent.running?I18N.t('Двойной клик — открыть окно'):I18N.t('Двойной клик — запустить и открыть');
-    item.btn.title=(agent.name||agent.id)+' · '+(agent.running?I18N.t('запущен'):I18N.t('остановлен'))+' · '+action;
-    item.btn.setAttribute('aria-label',(agent.name||agent.id)+' · '+(agent.running?I18N.t('запущен'):I18N.t('остановлен'))+' · '+action);
+    if(isFolder){
+      const text=(agent.name||agent.id)+' · '+I18N.t('Двойной клик — открыть каталог');
+      item.btn.title=text;
+      item.btn.setAttribute('aria-label',text);
+    }else{
+      const action=agent.running?I18N.t('Двойной клик — открыть окно'):I18N.t('Двойной клик — запустить и открыть');
+      item.btn.title=(agent.name||agent.id)+' · '+(agent.running?I18N.t('запущен'):I18N.t('остановлен'))+' · '+action;
+      item.btn.setAttribute('aria-label',(agent.name||agent.id)+' · '+(agent.running?I18N.t('запущен'):I18N.t('остановлен'))+' · '+action);
+    }
   }
   const order=[...box.children].map(node=>node.dataset.agentId).join('|');
   const wanted=icons.map(a=>a.id).join('|');
@@ -1401,8 +1431,9 @@ function renderWindowApps(entry,icons){
   const box=entry.windowAppsList;
   if(!box)return;
   const all=Array.isArray(icons)?icons:[];
-  // The app-manager installs other applications; it does not list itself.
-  const list=(entry.agent&&entry.agent.id==='a-app-manager')?all.filter(agent=>agent.id!=='a-app-manager'):all;
+  // The app-manager installs other applications; it does not list itself or
+  // the synthetic MCP catalog folder.
+  const list=all.filter(agent=>agent.kind!=='mcp-folder'&&!((entry.agent&&entry.agent.id==='a-app-manager')&&agent.id==='a-app-manager'));
   const sig=list.map(agent=>agent.id+':'+(agent.running?'1':'0')+':'+(agent.name||'')).join('|');
   if(entry.appsSig===sig)return;
   entry.appsSig=sig;
@@ -1432,6 +1463,7 @@ function renderWindowApps(entry,icons){
 }
 
 async function openDesktopIcon(id){
+  if(id===MCP_FOLDER_ID){openMcpCatalog();return;}
   if(isAgentClosing(id))return;
   const item=desktopIcons.get(id);
   const agent=(item&&item.agent)||lastDesktopIcons.find(entry=>entry.id===id);
@@ -2684,6 +2716,7 @@ function createDesktopWindow(agent,index){
   const body=el('div','agent-window-body');
   let windowApps=null;
   let windowAppsList=null;
+  let windowAppsAdd=null;
   // The installed-applications list is the app-manager ("Install programs")
   // surface only; regular agent windows are just their app + chat.
   if(agent.id==='a-app-manager'){
@@ -2691,7 +2724,15 @@ function createDesktopWindow(agent,index){
     windowAppsList=el('div','agent-window-apps-list');
     windowAppsList.setAttribute('role','list');
     windowAppsList.setAttribute('aria-label',I18N.t('Установленные приложения'));
-    windowApps.append(windowAppsList);
+    windowAppsAdd=el('button','window-app-add');
+    windowAppsAdd.type='button';
+    windowAppsAdd.title=I18N.t('Добавить приложение');
+    windowAppsAdd.setAttribute('aria-label',I18N.t('Добавить приложение'));
+    const addMark=el('span','window-app-icon-mark','+');
+    addMark.setAttribute('aria-hidden','true');
+    const addLabel=el('span','window-app-add-label',I18N.t('Добавить приложение'));
+    windowAppsAdd.append(addMark,addLabel);
+    windowApps.append(windowAppsAdd,windowAppsList);
   }
   const appSlot=el('div','agent-window-app-slot'); appSlot.hidden=true;
   const sidebar=el('aside','agent-window-sidebar');
@@ -2706,10 +2747,7 @@ function createDesktopWindow(agent,index){
   const sidebarCollapse=el('button','agent-window-sidebar-collapse','‹');
   sidebarCollapse.type='button';
   sidebarHead.append(sidebarPin,sidebarCollapse);
-  const newChatLabel=agent.id==='a-app-manager'
-    ?('+ '+I18N.t('Добавить приложение'))
-    :('＋ '+I18N.t('Новый диалог'));
-  const sidebarNew=el('button','new-chat agent-window-sidebar-new',newChatLabel);
+  const sidebarNew=el('button','new-chat agent-window-sidebar-new','＋ '+I18N.t('Новый диалог'));
   sidebarNew.type='button';
   const sessionList=el('div','agent-window-sidebar-sessions');
   sessionList.setAttribute('aria-label',I18N.t('Диалоги'));
@@ -2796,12 +2834,12 @@ function createDesktopWindow(agent,index){
   sidebarExpand.addEventListener('click',ev=>{ev.stopPropagation();toggleWindowSidebarCollapse(entry);});
   sidebarNew.addEventListener('click',ev=>{
     ev.stopPropagation();
-    if(agent.id==='a-app-manager'){ openAppBuilder(entry); return; }
     resetWindowChat(entry);
     renderWindowSessions(entry);
     loadWindowSessions(entry);
     entry.chatInput.focus();
   });
+  if(windowAppsAdd)windowAppsAdd.addEventListener('click',ev=>{ev.stopPropagation();openAppBuilder(entry);});
   applyWindowSidebar(entry);
   renderWindowSessions(entry);
   loadWindowSessions(entry);
@@ -4885,49 +4923,378 @@ async function openAgentCreate(){
   }catch(e){list.replaceChildren(el('span','err',I18N.t('инструменты недоступны: ')+e))}
   $('agentCreateClose').focus();
 }
+function openMcpCatalog(){
+  const overlay=$('mcpCatalogOverlay'); if(!overlay)return;
+  overlay.hidden=false;
+  loadMcpCatalog();
+  const close=$('mcpCatalogClose'); if(close)close.focus();
+}
+function closeMcpCatalog(){
+  const overlay=$('mcpCatalogOverlay'); if(!overlay)return;
+  overlay.hidden=true;
+}
+async function loadMcpCatalog(){
+  const list=$('mcpCatalogList'); if(!list)return;
+  const status=$('mcpCatalogStatus'); if(status)status.textContent='';
+  list.replaceChildren(el('span','muted small','loading…'));
+  try{
+    const r=await fetch('/api/agents/mcp',{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error(data.error||text);
+    const servers=Array.isArray(data.servers)?data.servers:[];
+    list.replaceChildren();
+    if(!servers.length){list.append(el('span','muted small',I18N.t('MCP не установлены')));return;}
+    let toolCount=0;
+    for(const server of servers){
+      const tools=Array.isArray(server.tools)?server.tools:[];
+      toolCount+=tools.length;
+      const section=el('div','tool-group');
+      section.dataset.mcpServer=server.name;
+      const head=el('div','tool-group-head');
+      const title=el('span','tool-group-title');
+      title.append(el('span','',server.name),el('span','muted small',I18N.t('инструментов: ')+tools.length));
+      head.append(title);
+      const rows=el('div','mcp-catalog-tools');
+      for(const tool of tools){
+        const row=el('div','mcp-tool-row');
+        row.append(el('span','mcp-tool-name mono',tool.name||''),el('span','muted small',(tool.description||'')+(tool.requires_approval?' ⚠':'')));
+        rows.append(row);
+      }
+      section.append(head,rows);
+      list.append(section);
+      bindToolGroupCollapse(section,rows,mcpCatalogExpanded,'catalog:'+server.name);
+    }
+    if(status)status.textContent=I18N.t('серверов: ')+servers.length+' · '+I18N.t('инструментов: ')+toolCount;
+  }catch(e){
+    list.replaceChildren(el('span','err',I18N.t('MCP недоступны: ')+e));
+  }
+}
+if($('mcpCatalogClose'))$('mcpCatalogClose').addEventListener('click',closeMcpCatalog);
+if($('mcpCatalogRefresh'))$('mcpCatalogRefresh').addEventListener('click',loadMcpCatalog);
+if($('mcpCatalogOverlay'))$('mcpCatalogOverlay').addEventListener('click',ev=>{if(ev.target===$('mcpCatalogOverlay'))closeMcpCatalog()});
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&$('mcpCatalogOverlay')&&!$('mcpCatalogOverlay').hidden)closeMcpCatalog()});
 let currentAgentEditId="";
 const agentEditPathsRights=new Map();
-function agentEditToolFilter(tool,editable){
-  // Agent settings are the authoritative tool list for local T3 agents;
-  // show every catalog entry (including orchestration/admin groups and mcp.*).
-  void tool; void editable;
-  return true;
+let agentEditToolsEditable=false;
+let agentEditFormEditable=false;
+let agentEditToolCatalog=[];
+let agentEditMcpCatalog=[];
+let agentEditMcpState={global:false,servers:new Map()};
+let agentEditPinnedOriginal=null;
+let agentEditGlobalPinned=[];
+let agentEditPinnedMcpPatterns=[];
+let agentEditRolePinned=[];
+let agentEditPinnedTouched=false;
+const agentEditExpandedGroups=new Set();
+const mcpCatalogExpanded=new Set();
+const AGENT_TOOL_GROUP_ORDER=['core','files','shell','jobs','web','network','git','memory','skills','team','schedule','goals','todos','session','audit','security','updates','storage','packages','agents','apps','ui','calc'];
+function canonicalToolGrant(pattern){
+  let p=String(pattern||'').trim();
+  if(p.startsWith('mcp.')){
+    const rest=p.slice(4);
+    if(rest&&rest!=='*'&&!rest.endsWith('.*')&&rest.indexOf('.')<0)return p+'.*';
+  }
+  return p;
 }
-function fillAgentEditTools(manifest,editable,lockCritical){
-  const list=$('agentEditToolList'); if(!list)return;
-  const selected=new Set((manifest.spec.capabilities||[]).filter(c=>c.type==='tool').map(c=>c.name));
-  list.replaceChildren(el('span','muted small','loading…'));
-  fetch('/api/agents/tools',{cache:'no-store'}).then(r=>r.ok?r.json():Promise.reject(new Error('http '+r.status))).then(data=>{
-    const tools=(data.tools||[]).filter(t=>agentEditToolFilter(t,editable));
-    list.replaceChildren();
-    if(!tools.length){list.append(el('span','muted small',I18N.t('нет доступных инструментов')));return;}
-    tools.forEach(t=>{
+function toolGrantMatches(pattern,name){
+  const p=canonicalToolGrant(pattern);
+  if(p==='*'||p===name)return true;
+  if(p.endsWith('.*'))return String(name).startsWith(p.slice(0,-1));
+  return false;
+}
+function compareToolGroups(a,b){
+  const ia=AGENT_TOOL_GROUP_ORDER.indexOf(a), ib=AGENT_TOOL_GROUP_ORDER.indexOf(b);
+  if(ia!==-1||ib!==-1){
+    if(ia===-1)return 1;
+    if(ib===-1)return -1;
+    return ia-ib;
+  }
+  return String(a).localeCompare(String(b));
+}
+function applyToolGroupExpanded(section,button,grid,expanded){
+  section.classList.toggle('is-collapsed',!expanded);
+  grid.hidden=!expanded;
+  button.innerHTML=expanded?CARET_DOWN_SVG:CARET_RIGHT_SVG;
+  button.setAttribute('aria-expanded',expanded?'true':'false');
+  const label=expanded?I18N.t('Свернуть группу'):I18N.t('Развернуть группу');
+  button.title=label;
+  button.setAttribute('aria-label',label);
+}
+function bindToolGroupCollapse(section,grid,expandedSet,key){
+  const head=section.querySelector('.tool-group-head'); if(!head)return;
+  const button=el('button','tool-group-collapse'); button.type='button';
+  head.prepend(button);
+  const apply=expanded=>applyToolGroupExpanded(section,button,grid,expanded);
+  apply(expandedSet.has(key));
+  button.addEventListener('click',()=>{
+    const expanded=!expandedSet.has(key);
+    if(expanded)expandedSet.add(key);else expandedSet.delete(key);
+    apply(expanded);
+  });
+}
+function syncToolGroupHeader(section){
+  const boxes=[...section.querySelectorAll('.tool-group-grid input[type=checkbox]')];
+  const selectable=boxes.filter(box=>!box.disabled);
+  const toggle=section.querySelector('.tool-group-head input[type=checkbox]');
+  if(toggle){
+    toggle.disabled=selectable.length===0;
+    toggle.checked=selectable.length>0&&selectable.every(box=>box.checked);
+    toggle.indeterminate=selectable.some(box=>box.checked)&&!toggle.checked;
+  }
+  const count=section.querySelector('.tool-group-count');
+  if(count)count.textContent=boxes.filter(box=>box.checked).length+'/'+boxes.length;
+}
+function buildGroupedToolList(container,tools,selectedSet,options){
+  container.replaceChildren();
+  const groups=new Map();
+  for(const tool of tools){
+    const group=tool.group||'other';
+    if(!groups.has(group))groups.set(group,[]);
+    groups.get(group).push(tool);
+  }
+  const groupNames=[...groups.keys()].sort(compareToolGroups);
+  const groupEls=new Map();
+  if(!groupNames.length){container.append(el('span','muted small',I18N.t('нет доступных инструментов')));return groupEls;}
+  for(const group of groupNames){
+    const groupTools=groups.get(group).slice().sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+    const section=el('div','tool-group'); section.dataset.group=group;
+    const head=el('div','tool-group-head');
+    const title=el('label','check tool-group-title');
+    const toggle=el('input'); toggle.type='checkbox'; toggle.className='tool-group-toggle'; toggle.dataset.toolGroupToggle=group;
+    const grid=el('div','tool-group-grid');
+    for(const tool of groupTools){
       const label=el('label','check');
-      const box=el('input'); box.type='checkbox'; box.value=t.name; box.checked=selected.has(t.name);
-      if(!editable)box.disabled=true;
-      if(lockCritical&&t.critical)box.disabled=true;
-      label.append(box,el('span','',t.name+(t.requires_approval?' ⚠':'')+(lockCritical&&t.critical?' 🔒':'')));
-      list.append(label);
+      if(tool.description)label.title=tool.description;
+      const box=el('input'); box.type='checkbox'; box.value=tool.name; box.dataset.toolGroup=group; box.checked=selectedSet.has(tool.name);
+      const roleLocked=!!(options.lockedNames&&options.lockedNames.has(tool.name));
+      if(roleLocked)box.checked=true;
+      if(!options.editable)box.disabled=true;
+      if(options.lockCritical&&tool.critical)box.disabled=true;
+      if(roleLocked)box.disabled=true;
+      const lockSuffix=(options.lockCritical&&tool.critical)||roleLocked?' 🔒':'';
+      const suffix=(tool.requires_approval?' ⚠':'')+lockSuffix;
+      label.append(box,el('span','',tool.name+suffix));
+      grid.append(label);
+    }
+    title.append(toggle,el('span','',group),el('span','tool-group-count muted small'));
+    head.append(title);
+    section.append(head,grid);
+    container.append(section);
+    groupEls.set(group,section);
+    bindToolGroupCollapse(section,grid,agentEditExpandedGroups,(options.collapsePrefix||'tools')+':'+group);
+    toggle.addEventListener('change',()=>{
+      grid.querySelectorAll('input[type=checkbox]').forEach(box=>{if(!box.disabled)box.checked=toggle.checked});
+      syncToolGroupHeader(section);
+      if(options.onChange)options.onChange();
     });
+    grid.addEventListener('change',ev=>{
+      if(!ev.target||ev.target.type!=='checkbox')return;
+      syncToolGroupHeader(section);
+      if(options.onChange)options.onChange();
+    });
+    syncToolGroupHeader(section);
+  }
+  return groupEls;
+}
+function buildGroupFilter(menu,groupEls){
+  if(!menu)return;
+  menu.replaceChildren();
+  for(const [group,section] of groupEls){
+    const label=el('label','check');
+    const box=el('input'); box.type='checkbox'; box.checked=true;
+    box.addEventListener('change',()=>{section.hidden=!box.checked});
+    label.append(box,el('span','',group));
+    menu.append(label);
+  }
+}
+function parseMcpGrantState(patterns){
+  const state={global:false,servers:new Map()};
+  const ensure=server=>{
+    if(!state.servers.has(server))state.servers.set(server,{wildcard:false,tools:new Set()});
+    return state.servers.get(server);
+  };
+  for(const raw of patterns||[]){
+    let p=canonicalToolGrant(raw);
+    if(p==='mcp.*'){state.global=true;continue}
+    if(!p.startsWith('mcp.'))continue;
+    const rest=p.slice(4);
+    if(rest.endsWith('.*')){ensure(rest.slice(0,-2)).wildcard=true;continue}
+    const dot=rest.indexOf('.');
+    if(dot<0){ensure(rest).wildcard=true;continue}
+    const server=rest.slice(0,dot);
+    ensure(server).tools.add('mcp.'+rest);
+  }
+  return state;
+}
+function collectMcpGrants(){
+  if(agentEditMcpState.global)return ['mcp.*'];
+  const grants=[];
+  for(const [server,entry] of agentEditMcpState.servers){
+    if(entry.wildcard){grants.push('mcp.'+server+'.*');continue}
+    for(const name of entry.tools){
+      if(!grants.includes(name))grants.push(name);
+    }
+  }
+  return grants;
+}
+function mcpStateSummary(){
+  if(agentEditMcpState.global)return {servers:0,tools:0,global:true};
+  let servers=0,tools=0;
+  for(const entry of agentEditMcpState.servers.values()){
+    if(entry.wildcard||entry.tools.size>0)servers++;
+    tools+=entry.tools.size;
+  }
+  return {servers,tools,global:false};
+}
+function renderAgentEditMcp(){
+  const container=$('agentEditMcpList'); if(!container)return;
+  const globalBox=$('agentEditMcpGlobal');
+  if(globalBox){globalBox.checked=agentEditMcpState.global;globalBox.disabled=!agentEditToolsEditable}
+  container.replaceChildren();
+  const installed=agentEditMcpCatalog||[];
+  const installedNames=new Set(installed.map(server=>server.name));
+  const servers=installed.map(server=>({name:server.name,tools:server.tools||[],installed:true}));
+  for(const [server,entry] of agentEditMcpState.servers){
+    if(installedNames.has(server))continue;
+    const tools=[];
+    for(const name of entry.tools){
+      const prefix='mcp.'+server+'.';
+      tools.push({name,tool:name.startsWith(prefix)?name.slice(prefix.length):name,description:'',requires_approval:false,missing:true});
+    }
+    servers.push({name:server,tools,installed:false});
+  }
+  if(!servers.length)container.append(el('span','muted small',I18N.t('MCP не установлены')));
+  for(const server of servers){
+    if(!agentEditMcpState.servers.has(server.name))agentEditMcpState.servers.set(server.name,{wildcard:false,tools:new Set()});
+    const entry=agentEditMcpState.servers.get(server.name);
+    const section=el('div','tool-group'); section.dataset.mcpServer=server.name;
+    const head=el('div','tool-group-head');
+    const title=el('label','check tool-group-title');
+    const serverBox=el('input'); serverBox.type='checkbox'; serverBox.className='mcp-server-toggle';
+    const selectedByServer=agentEditMcpState.global||entry.wildcard;
+    serverBox.checked=selectedByServer;
+    serverBox.indeterminate=!selectedByServer&&entry.tools.size>0;
+    serverBox.disabled=!agentEditToolsEditable||agentEditMcpState.global;
+    serverBox.addEventListener('change',()=>{entry.wildcard=serverBox.checked;renderAgentEditMcp()});
+    title.append(serverBox,el('span','',server.name),el('span','muted small',(server.installed?'':'('+I18N.t('не установлен')+') ')+I18N.t('инструментов: ')+server.tools.length));
+    head.append(title);
+    const grid=el('div','tool-group-grid');
+    for(const tool of server.tools){
+      const fullName=tool.name||('mcp.'+server.name+'.'+tool.tool);
+      const label=el('label','check'); if(tool.description)label.title=tool.description;
+      if(tool.missing)label.classList.add('tool-missing');
+      const box=el('input'); box.type='checkbox'; box.value=fullName;
+      box.checked=agentEditMcpState.global||entry.wildcard||entry.tools.has(fullName);
+      box.disabled=!agentEditToolsEditable||agentEditMcpState.global||entry.wildcard;
+      box.addEventListener('change',()=>{
+        if(box.checked)entry.tools.add(fullName);else entry.tools.delete(fullName);
+        renderAgentEditMcp();
+      });
+      label.append(box,el('span','',fullName+(tool.requires_approval?' ⚠':'')));
+      grid.append(label);
+    }
+    section.append(head,grid);
+    container.append(section);
+    bindToolGroupCollapse(section,grid,agentEditExpandedGroups,'mcp:'+server.name);
+  }
+  const status=$('agentEditMcpStatus');
+  if(status){
+    const summary=mcpStateSummary();
+    if(summary.global)status.textContent=I18N.t('все MCP (mcp.*)');
+    else status.textContent=I18N.t('подключено серверов: ')+summary.servers+' · '+I18N.t('инструментов: ')+summary.tools;
+  }
+}
+function agentEditAllPinnableTools(){
+  return agentEditToolCatalog.map(tool=>({
+    name:tool.name,group:tool.group||'other',description:tool.description||'',
+    requires_approval:!!tool.requires_approval,critical:!!tool.critical
+  }));
+}
+function updatePinnedHint(){
+  const hint=$('agentEditPinnedHint'); if(!hint)return;
+  const effective=agentEditPinnedOriginal!==null?agentEditPinnedOriginal:agentEditGlobalPinned;
+  const prefix=agentEditPinnedOriginal===null?I18N.t('Глобальный pinned: '):I18N.t('Персональный pinned (заменяет глобальный): ');
+  const roleText=agentEditRolePinned.length?I18N.t(' · всегда видны для роли: ')+agentEditRolePinned.join(', '):'';
+  hint.textContent=prefix+(effective.length?effective.join(', '):I18N.t('(пусто)'))+roleText;
+}
+function renderAgentEditPinned(){
+  const list=$('agentEditPinnedList'); if(!list)return;
+  const tools=agentEditAllPinnableTools();
+  const effective=agentEditPinnedOriginal!==null?agentEditPinnedOriginal:agentEditGlobalPinned;
+  const rolePinned=agentEditRolePinned||[];
+  const lockedNames=new Set(tools.filter(tool=>rolePinned.some(pattern=>toolGrantMatches(pattern,tool.name))).map(tool=>tool.name));
+  const selected=new Set(tools.filter(tool=>lockedNames.has(tool.name)||effective.some(pattern=>toolGrantMatches(pattern,tool.name))).map(tool=>tool.name));
+  const groupEls=buildGroupedToolList(list,tools,selected,{
+    editable:agentEditToolsEditable,lockCritical:false,lockedNames,
+    collapsePrefix:'pinned',
+    onChange:()=>{agentEditPinnedTouched=true;updatePinnedHint()}
+  });
+  buildGroupFilter($('agentEditPinnedGroupsList'),groupEls);
+  updatePinnedHint();
+}
+function fillAgentEditTools(manifest,data,editable,lockCritical){
+  const list=$('agentEditToolList'); if(!list)return;
+  agentEditToolsEditable=!!editable;
+  const selectedCaps=(manifest.spec.capabilities||[]).filter(c=>c.type==='tool').map(c=>c.name);
+  const selectedRegular=new Set(selectedCaps.filter(name=>!String(name).startsWith('mcp.')));
+  const mcpGrants=selectedCaps.filter(name=>String(name).startsWith('mcp.'));
+  agentEditPinnedOriginal=data&&Object.prototype.hasOwnProperty.call(data,'pinned')&&Array.isArray(data.pinned)?data.pinned:null;
+  agentEditGlobalPinned=data&&Array.isArray(data.global_pinned)?data.global_pinned:[];
+  agentEditRolePinned=data&&Array.isArray(data.role_pinned)?data.role_pinned.slice():[];
+  const effectivePinned=agentEditPinnedOriginal!==null?agentEditPinnedOriginal:agentEditGlobalPinned;
+  agentEditPinnedMcpPatterns=effectivePinned.filter(pattern=>String(pattern||'').trim().startsWith('mcp.'));
+  agentEditPinnedTouched=false;
+  list.replaceChildren(el('span','muted small','loading…'));
+  const loadTools=fetch('/api/agents/tools',{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('http '+r.status)))
+    .catch(e=>({error:String(e),tools:[]}));
+  const loadMcp=fetch('/api/agents/mcp',{cache:'no-store'})
+    .then(r=>r.ok?r.json():Promise.reject(new Error('http '+r.status)))
+    .catch(e=>({error:String(e),servers:[]}));
+  Promise.all([loadTools,loadMcp]).then(([toolData,mcpData])=>{
+    const tools=(toolData.tools||[]).filter(tool=>tool.name!=='mcp.*');
+    agentEditToolCatalog=tools;
+    agentEditMcpCatalog=mcpData.servers||[];
+    agentEditMcpState=parseMcpGrantState(mcpGrants);
+    const groupEls=buildGroupedToolList(list,tools,selectedRegular,{
+      editable,lockCritical,onChange:null
+    });
+    buildGroupFilter($('agentEditToolGroupsList'),groupEls);
+    renderAgentEditPinned();
+    renderAgentEditMcp();
+    if(mcpData.error)$('agentEditMcpStatus').textContent=I18N.t('MCP недоступны: ')+mcpData.error;
+    if(toolData.error)list.replaceChildren(el('span','err',I18N.t('инструменты недоступны: ')+toolData.error));
   }).catch(e=>list.replaceChildren(el('span','err',I18N.t('инструменты недоступны: ')+e)));
 }
 function setAgentEditReadonly(editable,toolsEditable){
   const form=$('agentEditForm'); if(!form)return;
+  agentEditFormEditable=!!editable;
+  agentEditToolsEditable=!!toolsEditable;
   form.querySelectorAll('input,select,textarea').forEach(node=>{
     if(node.id==='agentEditModel')return; // default model is mutable for every agent
     node.disabled=!editable;
   });
   const canSave=!!(editable||toolsEditable);
-  for(const id of ['agentEditToolsAll','agentEditToolsNone']){
+  for(const id of ['agentEditToolsAll','agentEditToolsNone','agentEditPinnedAll','agentEditPinnedNone','agentEditPinnedReset','agentEditMcpConnect','agentEditMcpDisconnect']){
     const button=$(id); if(button)button.disabled=!toolsEditable;
   }
   const save=$('agentEditSave'); if(save)save.hidden=!canSave;
   const note=$('agentEditReadonly'); if(note)note.hidden=canSave;
 }
+function setAgentEditListAll(containerId,checked,onChanged){
+  const list=$(containerId); if(!list)return;
+  list.querySelectorAll('.tool-group-grid input[type=checkbox]').forEach(box=>{if(!box.disabled)box.checked=checked});
+  list.querySelectorAll('.tool-group').forEach(syncToolGroupHeader);
+  if(onChanged)onChanged();
+}
 async function openAgentEdit(id){
   const overlay=$('agentEditOverlay'); if(!overlay)return;
   overlay.hidden=false; currentAgentEditId=id; $('agentEditStatus').textContent='';
   $('agentEditMeta').textContent=I18N.t('загрузка…');
+  for(const listId of ['agentEditToolList','agentEditPinnedList','agentEditMcpList']){
+    const list=$(listId);
+    if(list)list.replaceChildren(el('span','muted small','loading…'));
+  }
   try{
     const r=await fetch('/api/agents/settings?id='+encodeURIComponent(id),{cache:'no-store'});
     const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
@@ -4973,7 +5340,7 @@ async function openAgentEdit(id){
     $('agentEditTokensOut').value=String((spec.resources&&spec.resources.tokens_out)||20000);
     $('agentEditWall').value=String((spec.resources&&spec.resources.wall_ms)||600000);
     $('agentEditToolCalls').value=String((spec.resources&&spec.resources.tool_calls)||50);
-    fillAgentEditTools(manifest,editable||toolsEditable,!editable&&toolsEditable);
+    fillAgentEditTools(manifest,data,editable||toolsEditable,!editable&&toolsEditable);
   }catch(e){
     $('agentEditMeta').textContent=I18N.t('Не удалось загрузить настройки: ')+e;
   }
@@ -4984,11 +5351,24 @@ function closeAgentEdit(){
   overlay.hidden=true; const open=$('agentEditOpen'); if(open)open.focus();
 }
 function setAgentEditAllTools(checked){
-  const list=$('agentEditToolList'); if(!list)return;
-  list.querySelectorAll('input[type=checkbox]').forEach(box=>{ if(!box.disabled)box.checked=checked; });
+  setAgentEditListAll('agentEditToolList',checked);
 }
 if($('agentEditToolsAll'))$('agentEditToolsAll').addEventListener('click',()=>setAgentEditAllTools(true));
 if($('agentEditToolsNone'))$('agentEditToolsNone').addEventListener('click',()=>setAgentEditAllTools(false));
+if($('agentEditPinnedAll'))$('agentEditPinnedAll').addEventListener('click',()=>setAgentEditListAll('agentEditPinnedList',true,()=>{agentEditPinnedTouched=true;updatePinnedHint()}));
+if($('agentEditPinnedNone'))$('agentEditPinnedNone').addEventListener('click',()=>setAgentEditListAll('agentEditPinnedList',false,()=>{agentEditPinnedTouched=true;updatePinnedHint()}));
+if($('agentEditPinnedReset'))$('agentEditPinnedReset').addEventListener('click',()=>{agentEditPinnedOriginal=null;agentEditPinnedTouched=false;renderAgentEditPinned()});
+if($('agentEditMcpGlobal'))$('agentEditMcpGlobal').addEventListener('change',ev=>{agentEditMcpState.global=!!ev.target.checked;renderAgentEditMcp()});
+if($('agentEditMcpConnect'))$('agentEditMcpConnect').addEventListener('click',()=>{
+  if(!agentEditToolsEditable)return;
+  agentEditMcpState.global=false;
+  for(const server of agentEditMcpCatalog||[]){
+    if(!agentEditMcpState.servers.has(server.name))agentEditMcpState.servers.set(server.name,{wildcard:false,tools:new Set()});
+    agentEditMcpState.servers.get(server.name).wildcard=true;
+  }
+  renderAgentEditMcp();
+});
+if($('agentEditMcpDisconnect'))$('agentEditMcpDisconnect').addEventListener('click',()=>{agentEditMcpState={global:false,servers:new Map()};renderAgentEditMcp()});
 if($('agentEditClose'))$('agentEditClose').addEventListener('click',closeAgentEdit);
 if($('agentEditOverlay'))$('agentEditOverlay').addEventListener('click',ev=>{if(ev.target===$('agentEditOverlay'))closeAgentEdit()});
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&$('agentEditOverlay')&&!$('agentEditOverlay').hidden)closeAgentEdit()});
@@ -5452,7 +5832,7 @@ function appBuilderBuildPrompt(){
   };
   const intro=existing
     ?'Обнови приложение '+existing+' по визуальному blueprint ниже. Сохрани его id и подписанный манифест; при необходимости обнови spec.model, spec.window и spec.ui, выполни app.verify и покажи изменение оператору.'
-    :'Создай новое приложение HarnessOS по визуальному blueprint ниже. Собери манифест с указанными spec.model, spec.window, spec.access и spec.ui (blueprint + messages), проверь app.verify, затем создай через agent.define.';
+    :'Создай новое приложение HarnessOS по визуальному blueprint ниже. Собери манифест с указанными spec.model, spec.window, spec.access и spec.ui (blueprint + messages), затем создай приложение через agent.define и проверь результат через app.verify. Не используй app.install для создания нового приложения: он предназначен только для установки уже готового bundle/OCI-пакета и требует подтверждения оператора.';
   const context = description
     ? '\n\nДополнительный контекст для app-manager (не для модели приложения):\n'+description+'\n'
     : '';
@@ -5497,7 +5877,12 @@ if($('agentEditForm'))$('agentEditForm').addEventListener('submit',async ev=>{
   const status=$('agentEditStatus'); status.textContent=I18N.t('сохранение…');
   const save=$('agentEditSave'); if(save)save.disabled=true;
   try{
-    const tools=[...$('agentEditToolList').querySelectorAll('input[type=checkbox]:checked')].map(box=>box.value);
+    const tools=[...$('agentEditToolList').querySelectorAll('.tool-group-grid input[type=checkbox]:checked')].map(box=>box.value);
+    for(const grant of collectMcpGrants()){
+      if(!tools.includes(grant))tools.push(grant);
+    }
+    const pinnedSelected=[...$('agentEditPinnedList').querySelectorAll('.tool-group-grid input[type=checkbox]:checked')].filter(box=>!box.disabled).map(box=>box.value);
+    const pinned=agentEditPinnedTouched?[...new Set([...pinnedSelected,...agentEditPinnedMcpPatterns])]:agentEditPinnedOriginal;
     const paths=($('agentEditPaths').value||'').split(',').map(p=>p.trim()).filter(Boolean).map(path=>{
       const old=agentEditPathsRights.get(path);
       const rights=old&&old.rights?old.rights:{read:true,write:true,execute:false};
@@ -5517,6 +5902,7 @@ if($('agentEditForm'))$('agentEditForm').addEventListener('submit',async ev=>{
       thinking:think==='default'?null:think==='enabled',
       model:{profile:editModelProfile,max_tokens:Number($('agentEditMaxTokens').value)||8192},
       tools,
+      pinned,
       paths,
       limits:{
         cpu_ms:Number($('agentEditCpu').value)||120000,

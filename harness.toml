@@ -33,6 +33,11 @@ top_k = 40
 repeat_penalty = 1.1
 repeat_last_n = 128
 
+[storage]
+work_quota_mb = 512          # soft quota for /work contents (MiB)
+checkpoint_max_files = 50000
+checkpoint_max_bytes = 1073741824
+
 [agent]
 max_steps = 1000
 max_tool_calls = 1000
@@ -80,6 +85,12 @@ tool_calls = 1000000000
 # require_approval = ["fs.write", "fs.edit", "fs.mkdir", "fs.delete", "fs.move", "apply_patch", "bash", "http.fetch", "http.download", "git.fetch", "web.search", "agent.define", "app.pack", "app.install", "app.update", "app.rollback", "app.remove", "app.promote", "storage.cleanup", "storage.restore", "audit.rotate", "security.freeze", "security.resume", "security.revoke", "pkg.install"]
 enabled = ["*"]
 require_approval = []
+# Always visible to the model (per-agent pinned.json replaces this list).
+pinned = ["todo_write"]
+# On-demand tools loaded via tool.search/tool.load/auto-promote/skills.
+max_on_demand = 8
+# Soft budget for the model-facing `tools` JSON; oldest on-demand is evicted.
+scope_budget_bytes = 6000
 
 
 [policies]

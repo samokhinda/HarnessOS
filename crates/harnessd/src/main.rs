@@ -38,10 +38,13 @@ macro_rules! eprintln {
 
 mod agent_forge;
 mod agent_manager;
+mod app_services;
 mod control;
 mod ipc;
+mod runtime;
 mod schedule;
 mod services;
+mod storage;
 
 /// Best-effort stdout line (ignores ENOSPC/closed pipes).
 pub fn say(args: std::fmt::Arguments<'_>) {
@@ -411,6 +414,23 @@ fn run(config_path: PathBuf, config: config::Config) -> ExitCode {
         });
     }
 
+    let runtime = Arc::new(Mutex::new(runtime::RuntimeManager::new(PathBuf::from(
+        "/usr/lib/harness/runtimes",
+    ))));
+
+    let app_services = Arc::new(Mutex::new(app_services::AppServiceManager::new(
+        PathBuf::from(&state_dir),
+    )));
+
+    let storage = Arc::new(Mutex::new(storage::StorageManager::new(
+        PathBuf::from(&state_dir),
+        PathBuf::from("/work"),
+        storage::StorageLimits {
+            work_quota_bytes: config.storage.work_quota_mb.saturating_mul(1024 * 1024),
+            ..storage::StorageLimits::default()
+        },
+    )));
+
     let state = Arc::new(ControlState {
         started: Instant::now(),
         config_path: config_path.display().to_string(),
@@ -420,7 +440,37 @@ fn run(config_path: PathBuf, config: config::Config) -> ExitCode {
         assistant: assistant.clone(),
         llm: llm_state.clone(),
         audit_rate: std::sync::Mutex::new(std::collections::HashMap::new()),
+        storage: storage.clone(),
+        app_services: app_services.clone(),
+        runtime: runtime.clone(),
     });
+
+    // Bring up declared services for already-installed, running applications
+    // (reconcile after boot or a harnessd restart).
+    if let Ok(mut services) = app_services.lock() {
+        if let Ok(manager) = assistant.lock() {
+            let ids: Vec<harnessos_agent_core::AgentId> = manager
+                .catalog_json()
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            item.get("id")
+                                .and_then(serde_json::Value::as_str)
+                                .and_then(|id| harnessos_agent_core::AgentId::parse(id).ok())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for id in ids {
+                let specs = manager.service_specs(&id);
+                if !specs.is_empty() {
+                    let _ = services.reconcile(&id, &specs, manager.is_running(&id));
+                }
+            }
+        }
+    }
 
     let mut last_heartbeat = Instant::now() - Duration::from_secs(5);
     println!("harnessd: ready");
@@ -439,6 +489,9 @@ fn run(config_path: PathBuf, config: config::Config) -> ExitCode {
             guard.tick();
         }
         if let Ok(mut guard) = assistant.lock() {
+            guard.tick();
+        }
+        if let Ok(mut guard) = app_services.lock() {
             guard.tick();
         }
         schedule::tick(&assistant, Path::new(&state_dir));

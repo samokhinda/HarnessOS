@@ -104,7 +104,7 @@ const fail = (message) => {
   assert(exposure.includes('hidden — task only (none)'), 'exposure options are not EN');
   await page.waitForFunction(() => document.querySelectorAll('#agentToolList input[type=checkbox]').length > 0, null, { timeout: 5000 });
   const tools = await page.locator('#agentToolList input[type=checkbox]').count();
-  assert(tools === 3, 'privileged tools must be filtered, got ' + tools);
+  assert(tools === 4, 'privileged tools must be filtered, got ' + tools);
   const checked = await page.locator('#agentToolList input:checked').evaluateAll(
     (nodes) => nodes.map((node) => node.value)
   );

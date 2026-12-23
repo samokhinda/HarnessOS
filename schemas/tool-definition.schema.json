@@ -24,6 +24,12 @@
       "type": "string",
       "minLength": 1
     },
+    "keywords": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "input_schema": {
       "type": "object"
     },

@@ -599,6 +599,10 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
         respond_rpc(&mut stream, rpc(broker, "agent.tools"));
         return;
     }
+    if path == "/api/agents/mcp" && method == "GET" {
+        respond_rpc(&mut stream, rpc(broker, "tools.mcp"));
+        return;
+    }
     if path == "/api/agents/template" && method == "GET" {
         respond_rpc(&mut stream, rpc(broker, "agent.template"));
         return;

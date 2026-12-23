@@ -29,6 +29,7 @@ members = [
     "crates/harnessctl",
     "crates/llmgw",
     "crates/webgw",
+    "crates/servicegw",
     "crates/secret",
     "installer",
 ]

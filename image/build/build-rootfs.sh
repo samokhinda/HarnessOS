@@ -76,7 +76,7 @@ printf '/bin/sh\n/bin/bash\n' > "$ROOTFS/etc/shells"
 printf 'root:x:0:\nharness-agent:x:60042:\nharnessui:x:60043:\n' > "$ROOTFS/etc/group"
 
 # Harness core binaries, when already built on the host (stage 1+).
-for bin in pid1 harnessd agentd agent-runtime system-agent update-apply toold harnessctl harnessui harnessui-broker webgw; do
+for bin in pid1 harnessd agentd agent-runtime system-agent update-apply toold harnessctl harnessui harnessui-broker webgw servicegw; do
     if [ -x "$REPO_ROOT/target/release/$bin" ]; then
         mode=0755
         [ "$bin" = "update-apply" ] && mode=4755
@@ -367,7 +367,7 @@ install_tool tools/http-fetch http-fetch http.fetch
 install_tool tools/http-download http-download http.download
 install_tool tools/git-fetch git-fetch git.fetch
 install_tool tools/net-ping net-ping net.ping
-install_tool tools/mcp-echo mcp-echo mcp-echo
+install_tool tools/mcp-demo mcp-demo mcp-demo
 
 # LLM gateway (local llama-server on 8081, optional cloud profile).
 if [ -x "$REPO_ROOT/target/release/llmgw" ]; then

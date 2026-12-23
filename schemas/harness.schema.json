@@ -10,7 +10,8 @@
     "agent",
     "budget",
     "tools",
-    "policies"
+    "policies",
+    "storage"
   ],
   "properties": {
     "system": {
@@ -235,6 +236,26 @@
           "items": {
             "type": "string"
           }
+        },
+        "pinned": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*|[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)*(\\.\\*)?)$"
+          }
+        },
+        "max_on_demand": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64,
+          "default": 8
+        },
+        "scope_budget_bytes": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 1048576,
+          "default": 6000
         }
       }
     },
@@ -386,6 +407,32 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 1048576
+        }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "work_quota_mb",
+        "checkpoint_max_files",
+        "checkpoint_max_bytes"
+      ],
+      "properties": {
+        "work_quota_mb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "checkpoint_max_files": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "checkpoint_max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1099511627776
         }
       }
     }

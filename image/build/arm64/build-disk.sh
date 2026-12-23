@@ -19,7 +19,8 @@ SLOT_MB="${SLOT_MB:-${IMAGE_SIZE:-768M}}"
 SLOT_MB="${SLOT_MB%M}"
 STATE_MB=128
 BOOT_MB=8
-TOTAL_MB=$((1 + ESP_MB + SLOT_MB + SLOT_MB + STATE_MB + BOOT_MB + 1))
+WORK_MB="${WORK_MB:-512}"
+TOTAL_MB=$((1 + ESP_MB + SLOT_MB + SLOT_MB + STATE_MB + BOOT_MB + WORK_MB + 1))
 
 [ -f "$OUT/Image" ] || die "missing $OUT/Image (run arm64-kernel)"
 [ -d "$OUT/rootfs-a" ] || die "missing $OUT/rootfs-a (run arm64-slots)"
@@ -68,6 +69,12 @@ else
 fi
 truncate -s "${BOOT_MB}M" "$STAGE/boot.img"
 mkfs.ext2 -q -F -L harnessos-boot "$STAGE/boot.img"
+mkdir -p "$OUT/work-stage"
+[ -f "$OUT/work-stage/ok.txt" ] || printf 'hello from HarnessOS work
+' > "$OUT/work-stage/ok.txt"
+chmod 0644 "$OUT/work-stage/ok.txt"
+truncate -s "${WORK_MB}M" "$STAGE/work.img"
+mkfs.ext4 -q -F -L harnessos-work -d "$OUT/work-stage" "$STAGE/work.img"
 
 log "assembling GPT disk (${TOTAL_MB}M)"
 rm -f "$DISK"
@@ -84,12 +91,15 @@ S_START=$((B_END + 1))
 S_END=$((S_START + STATE_MB * 2048 - 1))
 T_START=$((S_END + 1))
 T_END=$((T_START + BOOT_MB * 2048 - 1))
+W_START=$((T_END + 1))
+W_END=$((W_START + WORK_MB * 2048 - 1))
 sgdisk -a 2048 \
     -n "1:${ESP_START}:${ESP_END}" -t 1:ef00 -c 1:"ESP" \
     -n "2:${A_START}:${A_END}" -t 2:8300 -c 2:"HarnessOS A" \
     -n "3:${B_START}:${B_END}" -t 3:8300 -c 3:"HarnessOS B" \
     -n "4:${S_START}:${S_END}" -t 4:8300 -c 4:"HarnessOS state" \
     -n "5:${T_START}:${T_END}" -t 5:8300 -c 5:"HarnessOS boot-state" \
+    -n "6:${W_START}:${W_END}" -t 6:8300 -c 6:"HarnessOS work" \
     "$DISK" >/dev/null
 
 dd if="$STAGE/esp.img" of="$DISK" bs=1M seek=1 conv=notrunc status=none
@@ -97,6 +107,7 @@ dd if="$STAGE/slot-a.img" of="$DISK" bs=1M seek=$((1 + ESP_MB)) conv=notrunc sta
 dd if="$STAGE/slot-b.img" of="$DISK" bs=1M seek=$((1 + ESP_MB + SLOT_MB)) conv=notrunc status=none
 dd if="$STAGE/state.img" of="$DISK" bs=1M seek=$((1 + ESP_MB + SLOT_MB + SLOT_MB)) conv=notrunc status=none
 dd if="$STAGE/boot.img" of="$DISK" bs=1M seek=$((1 + ESP_MB + SLOT_MB + SLOT_MB + STATE_MB)) conv=notrunc status=none
+dd if="$STAGE/work.img" of="$DISK" bs=1M seek=$((1 + ESP_MB + SLOT_MB + SLOT_MB + STATE_MB + BOOT_MB)) conv=notrunc status=none
 
 sgdisk -v "$DISK" | tail -2
-log "disk: $DISK (${TOTAL_MB}M, GPT: ESP + slots + state + boot-state)"
+log "disk: $DISK (${TOTAL_MB}M, GPT: ESP + slots + state + boot-state + work)"

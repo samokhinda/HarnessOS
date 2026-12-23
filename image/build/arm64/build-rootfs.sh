@@ -58,7 +58,7 @@ printf 'root:x:0:\nharness-agent:x:60042:\nharnessui:x:60043:\n' > "$ROOTFS/etc/
 
 # Core binaries (static Rust, built by build-rust.sh).
 installed=0
-for bin in pid1 harnessd agentd agent-runtime toold harnessctl llmgw webgw system-agent update-apply harnessui harnessui-broker; do
+for bin in pid1 harnessd agentd agent-runtime toold harnessctl llmgw webgw servicegw system-agent update-apply harnessui harnessui-broker; do
     src="$RUST/$bin"
     [ -x "$src" ] || { warn "missing ARM64 binary: $bin"; continue; }
     mode=0755
@@ -262,7 +262,7 @@ install_tool tools/http-fetch http-fetch http.fetch
 install_tool tools/http-download http-download http.download
 install_tool tools/git-fetch git-fetch git.fetch
 install_tool tools/net-ping net-ping net.ping
-install_tool tools/mcp-echo mcp-echo mcp-echo
+install_tool tools/mcp-demo mcp-demo mcp-demo
 
 # Commands on PATH.
 for alias in harnessctl harnessd toold agentd harnessui harnessui-broker llmgw system-agent update-apply; do

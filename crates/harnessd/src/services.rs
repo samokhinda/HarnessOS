@@ -34,6 +34,7 @@ pub const SSHD_CANDIDATES: [&str; 2] = ["/usr/sbin/dropbear", "/sbin/dropbear"];
 pub const LLM_PORT: u16 = 8081;
 pub const LLMGW_BIN: &str = "/usr/lib/harness/llmgw";
 pub const WEBGW_BIN: &str = "/usr/lib/harness/webgw";
+pub const SERVICEGW_BIN: &str = "/usr/lib/harness/servicegw";
 pub const HARNESSUI_BROKER_BIN: &str = "/usr/lib/harness/harnessui-broker";
 pub const HARNESSUI_BIN: &str = "/usr/lib/harness/start-ui";
 pub const SYSTEM_AGENT_BIN: &str = "/usr/lib/harness/system-agent";
@@ -340,6 +341,13 @@ impl Supervisor {
                 existing(WEBGW_BIN),
                 Vec::new(),
                 missing_error(WEBGW_BIN),
+            )
+            .with_cgroup("/sys/fs/cgroup/harness/system", None),
+            Service::new(
+                "servicegw",
+                existing(SERVICEGW_BIN),
+                Vec::new(),
+                missing_error(SERVICEGW_BIN),
             )
             .with_cgroup("/sys/fs/cgroup/harness/system", None),
             Service::new(
@@ -714,20 +722,21 @@ mod tests {
     #[test]
     fn discovery_never_panics_without_binaries() {
         let supervisor = Supervisor::discover(&Config::default());
-        assert_eq!(supervisor.services.len(), 13);
+        assert_eq!(supervisor.services.len(), 14);
         assert_eq!(supervisor.services[0].name(), "llama-server");
         assert_eq!(supervisor.services[1].name(), "llmgw");
         assert_eq!(supervisor.services[2].name(), "webgw");
-        assert_eq!(supervisor.services[3].name(), "toold");
-        assert_eq!(supervisor.services[4].name(), "harnessui-broker");
-        assert_eq!(supervisor.services[5].name(), "harnessui");
-        assert_eq!(supervisor.services[6].name(), "sshd");
-        assert_eq!(supervisor.services[7].name(), "system-stored");
-        assert_eq!(supervisor.services[8].name(), "system-logd");
-        assert_eq!(supervisor.services[9].name(), "system-guardd");
-        assert_eq!(supervisor.services[10].name(), "system-updated");
-        assert_eq!(supervisor.services[11].name(), "system-netd");
-        assert_eq!(supervisor.services[12].name(), "system-memd");
+        assert_eq!(supervisor.services[3].name(), "servicegw");
+        assert_eq!(supervisor.services[4].name(), "toold");
+        assert_eq!(supervisor.services[5].name(), "harnessui-broker");
+        assert_eq!(supervisor.services[6].name(), "harnessui");
+        assert_eq!(supervisor.services[7].name(), "sshd");
+        assert_eq!(supervisor.services[8].name(), "system-stored");
+        assert_eq!(supervisor.services[9].name(), "system-logd");
+        assert_eq!(supervisor.services[10].name(), "system-guardd");
+        assert_eq!(supervisor.services[11].name(), "system-updated");
+        assert_eq!(supervisor.services[12].name(), "system-netd");
+        assert_eq!(supervisor.services[13].name(), "system-memd");
         assert_eq!(supervisor.running(), 0);
     }
 
@@ -748,7 +757,7 @@ mod tests {
         let supervisor = Supervisor::discover(&Config::default());
         let status = supervisor.status();
         let services = status["services"].as_array().expect("services array");
-        assert_eq!(services.len(), 13);
+        assert_eq!(services.len(), 14);
         assert!(services[0].get("name").is_some());
         assert!(services[0].get("state").is_some());
         assert!(services[0].get("pid").is_some());
@@ -761,7 +770,7 @@ mod tests {
         config.model.ctx = 8192;
         config.model.temperature = 0.2;
         assert!(supervisor.reload_llama(&config));
-        assert_eq!(supervisor.services.len(), 13);
+        assert_eq!(supervisor.services.len(), 14);
         assert_eq!(supervisor.services[0].name(), "llama-server");
         assert_eq!(supervisor.services[1].name(), "llmgw");
         // Missing binaries in the test environment keep the service stopped,
@@ -788,7 +797,7 @@ mod tests {
         managed.model.path = "/definitely/missing.gguf".to_string();
         assert!(supervisor.reload_llama(&managed));
         assert_ne!(supervisor.services[0].state_str(), "external");
-        assert_eq!(supervisor.services.len(), 13);
+        assert_eq!(supervisor.services.len(), 14);
     }
 
     #[test]

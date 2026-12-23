@@ -84,6 +84,7 @@ const GRUBENV_PATH: &str = "/boot/EFI/BOOT/grubenv";
 const GRUBENV_SIZE: usize = 1024;
 const GRUBENV_SIGNATURE: &str = "# GRUB Environment Block\n";
 const STATE_DEVICES: &[&str] = &["/dev/vda4", "/dev/sda4", "/dev/vdc"];
+const WORK_DEVICES: &[&str] = &["/dev/vda6", "/dev/sda6"];
 const SHELL: &str = "/bin/sh";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const CGROUP_HARNESS: &str = "/sys/fs/cgroup/harness";
@@ -116,6 +117,7 @@ fn main() {
     let model_state = mount_model_layer();
     install_state_key();
     let state_state = mount_state_layer();
+    let _work_state = mount_work_layer();
     let esp_state = mount_esp();
     prepare_ssh();
     install_llm_keys();
@@ -889,6 +891,41 @@ fn mount_state_layer() -> &'static str {
         }
         Err(code) => {
             log(&format!("state layer: {source} mount failed: errno {code}"));
+            "fail"
+        }
+    }
+}
+
+/// Mount the dedicated work partition (ext4) at /work so application data is
+/// independent of the read-only A/B slots. Falls back to the slot's /work
+/// directory when no work device is present (scaffold/test images).
+fn mount_work_layer() -> &'static str {
+    let mut device = None;
+    for _ in 0..50 {
+        if let Some(found) = WORK_DEVICES
+            .iter()
+            .find(|device| Path::new(device).exists())
+        {
+            device = Some(*found);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let Some(device) = device else {
+        log("work layer: no work device present (using slot /work)");
+        return "absent";
+    };
+    if fs::create_dir_all("/work").is_err() {
+        log("work layer: cannot create /work");
+        return "fail";
+    }
+    match mount_fs(device, "/work", "ext4") {
+        Ok(()) | Err(libc::EBUSY) => {
+            log(&format!("work layer: {device} mounted at /work"));
+            "ok"
+        }
+        Err(code) => {
+            log(&format!("work layer: {device} mount failed: errno {code}"));
             "fail"
         }
     }

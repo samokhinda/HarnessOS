@@ -1,0 +1,34 @@
+# Reference scenarios for tools/tool_scope_report.py (before/after Stage 0).
+# Deterministic setup snippets are executed in /work by the operator/eval
+# harness; each scenario records a transcript used by the report.
+
+[[scenario]]
+id = "s1-file-read-edit"
+prompt = "Read /work/a.txt, replace the word draft with final in /work/a.txt, then report the new content."
+setup = "printf 'draft\\n' > /work/a.txt"
+
+[[scenario]]
+id = "s2-grep"
+prompt = "Find TODO markers under /work/src and list the matching lines."
+setup = "mkdir -p /work/src && printf 'TODO one\\n' > /work/src/a.rs"
+
+[[scenario]]
+id = "s3-bash-build"
+prompt = "Run the project build command under /work and report the exit status."
+
+[[scenario]]
+id = "s4-web"
+prompt = "поищи в интернете информацию про Rust 1.90"
+setup = ""
+
+[[scenario]]
+id = "s5-memory"
+prompt = "Remember that the release codename is aurora under key codename, then recall it."
+
+[[scenario]]
+id = "s6-mcp"
+prompt = "Call mcp.mcp-demo.echo with text hello and report the result."
+
+[[scenario]]
+id = "s7-skill"
+prompt = "Load the harnessos-basics skill and list the files under /work."

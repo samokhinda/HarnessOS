@@ -7,6 +7,7 @@
 use crate::capability::{FileCapability, JobCapability, ShellCapability};
 use crate::registry::{InstalledTool, Registry};
 use crate::sandbox;
+use harnessos_agent_core::cap::Capability;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -48,6 +49,21 @@ impl NetPolicy {
             .filter_map(|(_, port)| port.parse::<u64>().ok())
             .collect()
     }
+}
+
+/// Effective per-agent network allowlist: the agent's `Capability::Net`
+/// entries intersected with the global `policies.allow_net` ceiling.
+fn net_for_token(payload: &harnessos_cap_token::CapabilityToken, global: &NetPolicy) -> NetPolicy {
+    let mut allow = Vec::new();
+    for cap in payload.caps.as_slice() {
+        if let Capability::Net { host, port, .. } = cap {
+            let entry = format!("{host}:{port}");
+            if global.allows(&entry) && !allow.contains(&entry) {
+                allow.push(entry);
+            }
+        }
+    }
+    NetPolicy::new(allow)
 }
 
 /// Extract `host:port` from an http(s) URL for the allowlist check.
@@ -100,6 +116,8 @@ pub fn handle_line_with_identity(
         .and_then(Value::as_str)
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("call-{id}"));
+    let mut effective_net = net.clone();
+    let mut agent = String::new();
     let capabilities = crate::capability::ToolCapabilities::<
         crate::capability::NativeFiles,
         crate::capability::NativeShell,
@@ -150,6 +168,8 @@ pub fn handle_line_with_identity(
                 format!("agent {} lacks tool cap '{name}'", payload.agent),
             );
         }
+        agent = payload.agent.clone();
+        effective_net = net_for_token(&payload, net);
     }
 
     match method {
@@ -163,7 +183,27 @@ pub fn handle_line_with_identity(
                 items.extend(shell_descriptors());
                 items.extend(capabilities.jobs.descriptors());
                 items.extend(capabilities.files.descriptors());
-                items.extend(crate::mcp::McpManager::global().descriptors(registry, net));
+                let include_mcp = params
+                    .get("include_mcp")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if include_mcp {
+                    let requested: Option<Vec<String>> = params
+                        .get("mcp_servers")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(ToString::to_string)
+                                .collect()
+                        });
+                    items.extend(crate::mcp::McpManager::global().descriptors_for(
+                        registry,
+                        net,
+                        requested.as_deref(),
+                    ));
+                }
                 ok(id, json!({ "tools": items }))
             }
             Err(err) => error(id, -32000, err),
@@ -347,8 +387,12 @@ pub fn handle_line_with_identity(
                 };
             }
             if name.starts_with("mcp.") {
-                return match crate::mcp::McpManager::global().call(registry, name, &arguments, net)
-                {
+                return match crate::mcp::McpManager::global().call(
+                    registry,
+                    name,
+                    &arguments,
+                    &effective_net,
+                ) {
                     Ok(result) => ok(id, result),
                     Err(err) => error(id, -32000, format!("tool '{name}': {err}")),
                 };
@@ -459,7 +503,7 @@ pub fn handle_line_with_identity(
                 // successful write/edit leaves the file observed at its new
                 // version; without this the read-before-write check below would
                 // reject every overwrite from a non-root caller.
-                return match capabilities.files.call(name, &arguments) {
+                return match capabilities.files.call_with_agent(name, &arguments, &agent) {
                     Ok(text) => {
                         crate::observation::note_success(session, name, &arguments);
                         ok(
@@ -495,7 +539,7 @@ pub fn handle_line_with_identity(
                     return error(id, -32000, format!("tool '{name}': {err}"));
                 }
             }
-            match call_tool(&tool, &arguments, net, session) {
+            match call_tool(&tool, &arguments, &effective_net, session) {
                 Ok(text) => {
                     if name == "fs.read" {
                         if let Some(path) = arguments.get("path").and_then(Value::as_str) {

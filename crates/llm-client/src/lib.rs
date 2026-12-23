@@ -298,12 +298,48 @@ fn wire_tool_name(name: &str) -> String {
     }
 }
 
+/// Deterministic internal→wire map for the current tool list, disambiguating
+/// collisions such as `a.b` vs `a_b` with a stable numeric suffix.
+fn wire_name_map(tools: &[ToolSchema]) -> std::collections::HashMap<String, String> {
+    let mut used: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut map = std::collections::HashMap::new();
+    for tool in tools {
+        let base = wire_tool_name(&tool.name);
+        let mut candidate = base.clone();
+        let mut suffix = 2usize;
+        while used.contains_key(&candidate) {
+            candidate = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        used.insert(candidate.clone(), tool.name.clone());
+        map.insert(tool.name.clone(), candidate);
+    }
+    map
+}
+
+fn wire_name_for(name: &str, tools: &[ToolSchema]) -> String {
+    wire_name_map(tools)
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| wire_tool_name(name))
+}
+
 fn internal_tool_name(wire: &str, tools: &[ToolSchema]) -> String {
-    tools
-        .iter()
-        .find(|tool| wire_tool_name(&tool.name) == wire)
-        .map(|tool| tool.name.clone())
-        .unwrap_or_else(|| wire.to_string())
+    let mut used: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for tool in tools {
+        let base = wire_tool_name(&tool.name);
+        let mut candidate = base.clone();
+        let mut suffix = 2usize;
+        while used.contains_key(&candidate) {
+            candidate = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        if candidate == wire {
+            return tool.name.clone();
+        }
+        used.insert(candidate, tool.name.clone());
+    }
+    wire.to_string()
 }
 
 /// Whether the active model profile runs in thinking mode. DeepSeek rejects a
@@ -358,7 +394,11 @@ fn profile_thinking_enabled_from(path: &Path, profile: Option<&str>) -> Option<b
     })
 }
 
-fn native_request_messages(messages: &[ChatMessage], profile: Option<&str>) -> Vec<Value> {
+fn native_request_messages(
+    messages: &[ChatMessage],
+    profile: Option<&str>,
+    tools: &[ToolSchema],
+) -> Vec<Value> {
     // DeepSeek thinking mode requires reasoning_content on assistant tool-call
     // messages. Once any assistant message in the history carries it, or the
     // active profile enables thinking, keep the field present even for steps
@@ -370,15 +410,25 @@ fn native_request_messages(messages: &[ChatMessage], profile: Option<&str>) -> V
                 .and_then(|value| value.get("reasoning_content").cloned())
                 .is_some()
     });
-    native_request_messages_with_thinking(
+    native_request_messages_with_tools(
         messages,
         history_reasoning || profile_thinking_enabled(profile),
+        tools,
     )
 }
 
+#[cfg(test)]
 fn native_request_messages_with_thinking(
     messages: &[ChatMessage],
     thinking_mode: bool,
+) -> Vec<Value> {
+    native_request_messages_with_tools(messages, thinking_mode, &[])
+}
+
+fn native_request_messages_with_tools(
+    messages: &[ChatMessage],
+    thinking_mode: bool,
+    tools: &[ToolSchema],
 ) -> Vec<Value> {
     let mut out = Vec::new();
     let mut pending: Vec<String> = Vec::new();
@@ -421,7 +471,7 @@ fn native_request_messages_with_thinking(
                         tool_calls.push(json!({
                             "id": id,
                             "type": "function",
-                            "function": {"name": wire_tool_name(&name), "arguments": raw_arguments}
+                            "function": {"name": wire_name_for(&name, tools), "arguments": raw_arguments}
                         }));
                     }
                     let mut assistant = json!({
@@ -466,17 +516,42 @@ fn native_request_messages_with_thinking(
 }
 
 fn native_tool_json(tools: &[ToolSchema]) -> Vec<Value> {
+    let names = wire_name_map(tools);
+    // Cache one serialized tool entry per (wire name, description, schema).
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Value>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.len() > 512 {
+        guard.clear();
+    }
     tools
         .iter()
         .map(|tool| {
-            json!({
+            let wire = names
+                .get(&tool.name)
+                .cloned()
+                .unwrap_or_else(|| wire_tool_name(&tool.name));
+            let key = format!(
+                "{wire}||{}||{}",
+                tool.description,
+                serde_json::to_string(&tool.parameters).unwrap_or_default()
+            );
+            if let Some(entry) = guard.get(&key) {
+                return entry.clone();
+            }
+            let entry = json!({
                 "type": "function",
                 "function": {
-                    "name": wire_tool_name(&tool.name),
+                    "name": wire,
                     "description": tool.description,
                     "parameters": tool.parameters
                 }
-            })
+            });
+            guard.insert(key, entry.clone());
+            entry
         })
         .collect()
 }
@@ -532,7 +607,11 @@ fn chat_with_deadline(
     context: Option<&ModelCall<'_>>,
 ) -> Result<ChatReply, String> {
     let message_values = if tools.is_some() {
-        native_request_messages(messages, context.and_then(|call| call.profile))
+        native_request_messages(
+            messages,
+            context.and_then(|call| call.profile),
+            tools.unwrap_or(&[]),
+        )
     } else {
         messages
             .iter()
@@ -689,7 +768,11 @@ fn chat_stream_impl(
     context: Option<&ModelCall<'_>>,
 ) -> Result<ChatReply, String> {
     let message_values = if tools.is_some() {
-        native_request_messages(messages, context.and_then(|call| call.profile))
+        native_request_messages(
+            messages,
+            context.and_then(|call| call.profile),
+            tools.unwrap_or(&[]),
+        )
     } else {
         messages
             .iter()
@@ -1331,6 +1414,33 @@ mod tests {
         assert_eq!(reply.tokens_in, 11);
         assert_eq!(reply.tokens_out, 4);
         server.join().expect("server thread");
+    }
+
+    #[test]
+    fn wire_names_disambiguate_dot_underscore_collisions() {
+        let tools = vec![
+            ToolSchema {
+                name: "a.b".to_string(),
+                description: "dot".to_string(),
+                parameters: json!({"type": "object"}),
+            },
+            ToolSchema {
+                name: "a_b".to_string(),
+                description: "underscore".to_string(),
+                parameters: json!({"type": "object"}),
+            },
+        ];
+        let json = native_tool_json(&tools);
+        let names: Vec<&str> = json
+            .iter()
+            .map(|entry| entry["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_ne!(names[0], names[1], "{names:?}");
+        assert_eq!(names[0], "a_b");
+        assert_eq!(names[1], "a_b_2");
+        assert_eq!(internal_tool_name("a_b", &tools), "a.b");
+        assert_eq!(internal_tool_name("a_b_2", &tools), "a_b");
+        assert_eq!(wire_name_for("a_b", &tools), "a_b_2");
     }
 
     #[test]

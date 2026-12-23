@@ -12,6 +12,7 @@ use harnessos_config::Config;
 use harnessos_llm::{LlmState, SharedLlmState};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -25,10 +26,23 @@ pub struct ControlState {
     pub llm: SharedLlmState,
     /// Per-agent audit.append rate buckets: agent id -> (window start ms, count).
     pub audit_rate: Mutex<HashMap<String, (u64, u32)>>,
+    pub storage: Arc<Mutex<crate::storage::StorageManager>>,
+    pub app_services: Arc<Mutex<crate::app_services::AppServiceManager>>,
+    pub runtime: Arc<Mutex<crate::runtime::RuntimeManager>>,
 }
 
 pub struct ControlReply {
     pub payload: String,
+}
+
+fn reconcile_services(state: &ControlState, agent: &AgentId, desired: bool) {
+    let specs = match state.assistant.lock() {
+        Ok(manager) => manager.service_specs(agent),
+        Err(_) => Vec::new(),
+    };
+    if let Ok(mut manager) = state.app_services.lock() {
+        let _ = manager.reconcile(agent, &specs, desired);
+    }
 }
 
 pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
@@ -97,6 +111,114 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 }),
             ))
         }
+        "storage.status" => match state.storage.lock() {
+            Ok(storage) => match storage.status() {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32000, err)),
+            },
+            Err(_) => reply(error(
+                id,
+                -32000,
+                "storage manager lock poisoned".to_string(),
+            )),
+        },
+        "storage.list" => match state.storage.lock() {
+            Ok(storage) => match storage.list() {
+                Ok(names) => reply(ok(id, json!({"checkpoints": names}))),
+                Err(err) => reply(error(id, -32000, err)),
+            },
+            Err(_) => reply(error(
+                id,
+                -32000,
+                "storage manager lock poisoned".to_string(),
+            )),
+        },
+        "storage.checkpoint" => {
+            let name = request
+                .get("params")
+                .and_then(|params| params.get("name"))
+                .and_then(Value::as_str);
+            match state.storage.lock() {
+                Ok(storage) => match storage.checkpoint(name) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32000, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "storage manager lock poisoned".to_string(),
+                )),
+            }
+        }
+        "storage.restore" => {
+            let Some(name) = request
+                .get("params")
+                .and_then(|params| params.get("name"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "storage.restore requires params.name".to_string(),
+                ));
+            };
+            match state.storage.lock() {
+                Ok(storage) => match storage.restore(name) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32000, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "storage manager lock poisoned".to_string(),
+                )),
+            }
+        }
+        "storage.cleanup" => {
+            let keep = request
+                .get("params")
+                .and_then(|params| params.get("keep"))
+                .and_then(Value::as_u64)
+                .unwrap_or(5);
+            match state.storage.lock() {
+                Ok(storage) => match storage.cleanup(keep) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32000, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "storage manager lock poisoned".to_string(),
+                )),
+            }
+        }
+        "schedule.list" | "schedule.status" => reply(ok(
+            id,
+            crate::schedule::list_json(Path::new("/var/lib/harness")),
+        )),
+        "schedule.run-now" => {
+            let Some(prompt) = request
+                .get("params")
+                .and_then(|params| params.get("prompt"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "schedule.run-now requires params.prompt".to_string(),
+                ));
+            };
+            crate::schedule::run_prompt(&state.assistant, prompt);
+            reply(ok(id, json!({ "accepted": true })))
+        }
+        "runtime.status" => match state.runtime.lock() {
+            Ok(runtime) => reply(ok(id, runtime.status())),
+            Err(_) => reply(error(
+                id,
+                -32000,
+                "runtime manager lock poisoned".to_string(),
+            )),
+        },
         "agent.default" => match state.assistant.lock() {
             Ok(manager) => reply(ok(id, json!({"id": manager.default_agent().as_str()}))),
             Err(_) => reply(error(id, -32000, "agent manager lock poisoned".to_string())),
@@ -272,7 +394,19 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
             };
             match state.assistant.lock() {
                 Ok(manager) => match manager.settings_json(&agent_id) {
-                    Ok(value) => reply(ok(id, value)),
+                    Ok(mut value) => {
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert(
+                                "global_pinned".to_string(),
+                                json!(state.config.tools_pinned),
+                            );
+                            object.insert(
+                                "global_tools_enabled".to_string(),
+                                json!(state.config.tools_enabled),
+                            );
+                        }
+                        reply(ok(id, value))
+                    }
                     Err(err) => reply(error(id, -32004, err)),
                 },
                 Err(_) => reply(error(
@@ -280,6 +414,67 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                     -32000,
                     "assistant registry lock poisoned".to_string(),
                 )),
+            }
+        }
+        "agent.pinned" | "agent.pin" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.pinned requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let mut manager = match state.assistant.lock() {
+                Ok(manager) => manager,
+                Err(_) => {
+                    return reply(error(id, -32000, "agent manager lock poisoned".to_string()))
+                }
+            };
+            if params.get("pinned").is_none() {
+                return reply(ok(
+                    id,
+                    json!({
+                        "id": agent_id.as_str(),
+                        "pinned": manager.settings_json(&agent_id).ok().and_then(|value| value.get("pinned").cloned()).unwrap_or(Value::Null),
+                    }),
+                ));
+            }
+            let pinned = match params.get("pinned") {
+                Some(Value::Null) => None,
+                Some(Value::Array(items)) => {
+                    let mut names = Vec::new();
+                    for item in items {
+                        let Some(name) = item.as_str() else {
+                            return reply(error(
+                                id,
+                                -32602,
+                                "agent.pinned names must be strings".to_string(),
+                            ));
+                        };
+                        names.push(name.to_string());
+                    }
+                    Some(names)
+                }
+                Some(_) => {
+                    return reply(error(
+                        id,
+                        -32602,
+                        "agent.pinned expects an array or null".to_string(),
+                    ))
+                }
+                None => unreachable!(),
+            };
+            match manager.set_agent_pinned(&agent_id, pinned) {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32004, err)),
             }
         }
         "agent.default_model.set" => {
@@ -1026,7 +1221,14 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 ));
             };
             match manager.install_request(name, path, method == "app.update") {
-                Ok(value) => reply(ok(id, value)),
+                Ok(value) => {
+                    if let Some(agent) = value.get("id").and_then(Value::as_str) {
+                        if let Ok(agent_id) = AgentId::parse(agent) {
+                            reconcile_services(state, &agent_id, true);
+                        }
+                    }
+                    reply(ok(id, value))
+                }
                 Err(err) => reply(error(id, -32000, err)),
             }
         }
@@ -1088,7 +1290,16 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 _ => manager.promote_app(&agent_id),
             };
             match result {
-                Ok(value) => reply(ok(id, value)),
+                Ok(value) => {
+                    if method == "app.remove" {
+                        if let Ok(mut services) = state.app_services.lock() {
+                            services.remove(&agent_id);
+                        }
+                    } else {
+                        reconcile_services(state, &agent_id, true);
+                    }
+                    reply(ok(id, value))
+                }
                 Err(err) => reply(error(id, -32000, err)),
             }
         }
@@ -1251,6 +1462,7 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 };
                 tools.push(json!({
                     "name": definition.name,
+                    "group": harnessos_toolhub::group(name),
                     "description": definition.description,
                     "enabled": state.config.tools_enabled.iter().any(|tool| tool == name || tool == "*"),
                     "critical": harnessos_toolhub::is_critical(name),
@@ -1260,6 +1472,7 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
             }
             tools.push(json!({
                 "name": "mcp.*",
+                "group": "mcp",
                 "description": "All tools exposed by installed MCP servers",
                 "enabled": state.config.tools_enabled.iter().any(|tool| tool == "mcp.*" || tool == "*"),
                 "critical": false,
@@ -1404,7 +1617,14 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 _ => unreachable!(),
             };
             match result {
-                Ok(()) => reply(ok(id, json!({ "ok": true }))),
+                Ok(()) => {
+                    if matches!(method, "agent.stop" | "agent.revoke") {
+                        reconcile_services(state, &agent_id, false);
+                    } else if matches!(method, "agent.resume" | "agent.restart") {
+                        reconcile_services(state, &agent_id, true);
+                    }
+                    reply(ok(id, json!({ "ok": true })))
+                }
                 Err(err) => reply(error(id, -32000, err)),
             }
         }
@@ -1470,6 +1690,7 @@ fn status_payload(state: &ControlState) -> Value {
         "llm": llm,
         "tools_enabled": state.config.tools_enabled,
         "services": services["services"].clone(),
+        "app_services": state.app_services.lock().map(|m| m.status()).unwrap_or_else(|_| json!({"services": []})),
         "agents": state
             .assistant
             .lock()
@@ -1541,6 +1762,17 @@ mod tests {
             assistant: Arc::new(Mutex::new(AgentManager::in_memory())),
             llm: Arc::new(Mutex::new(LlmState::default())),
             audit_rate: Mutex::new(HashMap::new()),
+            storage: Arc::new(Mutex::new(crate::storage::StorageManager::new(
+                std::path::PathBuf::from("/tmp/harness-storage-test"),
+                std::path::PathBuf::from("/tmp/harness-work-test"),
+                crate::storage::StorageLimits::default(),
+            ))),
+            app_services: Arc::new(Mutex::new(crate::app_services::AppServiceManager::new(
+                std::path::PathBuf::from("/tmp/harness-services-test"),
+            ))),
+            runtime: Arc::new(Mutex::new(crate::runtime::RuntimeManager::new(
+                std::path::PathBuf::from("/tmp/harness-runtimes-test"),
+            ))),
         }
     }
 
@@ -1551,7 +1783,7 @@ mod tests {
         assert_eq!(value["jsonrpc"], "2.0");
         assert_eq!(value["id"], 1);
         assert_eq!(value["result"]["ready"], true);
-        assert_eq!(value["result"]["services"].as_array().unwrap().len(), 13);
+        assert_eq!(value["result"]["services"].as_array().unwrap().len(), 14);
         assert_eq!(value["result"]["autonomy"], "L1");
         assert_eq!(value["result"]["llm"]["ready"], false);
     }

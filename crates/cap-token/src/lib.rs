@@ -94,8 +94,7 @@ impl CapabilityToken {
 
     pub fn has_tool(&self, name: &str) -> bool {
         self.caps.as_slice().iter().any(|cap| match cap {
-            Capability::Tool { name: tool } if tool == "mcp.*" => name.starts_with("mcp."),
-            Capability::Tool { name: tool } => tool == name,
+            Capability::Tool { name: tool } => harnessos_toolhub::tool_grant_matches(tool, name),
             _ => false,
         })
     }
@@ -219,6 +218,44 @@ mod tests {
         assert!(!token.has_tool("mcp"));
         assert!(!token.has_tool("fs.read"));
         let _ = mint(&key, &token);
+    }
+
+    #[test]
+    fn mcp_server_and_tool_grants_match_granularly() {
+        let server = CapabilityToken::new(
+            "a-worker-1",
+            1,
+            now_ms() + 60_000,
+            CapabilitySet::new(vec![Capability::Tool {
+                name: "mcp.echo.*".to_string(),
+            }]),
+        )
+        .unwrap();
+        assert!(server.has_tool("mcp.echo.echo"));
+        assert!(server.has_tool("mcp.echo.other"));
+        assert!(!server.has_tool("mcp.other.echo"));
+        let tool = CapabilityToken::new(
+            "a-worker-1",
+            1,
+            now_ms() + 60_000,
+            CapabilitySet::new(vec![Capability::Tool {
+                name: "mcp.echo.echo".to_string(),
+            }]),
+        )
+        .unwrap();
+        assert!(tool.has_tool("mcp.echo.echo"));
+        assert!(!tool.has_tool("mcp.echo.other"));
+        let alias = CapabilityToken::new(
+            "a-worker-1",
+            1,
+            now_ms() + 60_000,
+            CapabilitySet::new(vec![Capability::Tool {
+                name: "mcp.echo".to_string(),
+            }]),
+        )
+        .unwrap();
+        assert!(alias.has_tool("mcp.echo.echo"));
+        assert!(!alias.has_tool("mcp.other.echo"));
     }
 
     #[test]

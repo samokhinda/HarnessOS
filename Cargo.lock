@@ -266,6 +266,7 @@ dependencies = [
  "ed25519-compact",
  "harnessos-agent-ui",
  "harnessos-packages",
+ "harnessos-toolhub",
  "serde_json",
  "sha2",
 ]
@@ -328,6 +329,7 @@ name = "harnessos-cap-token"
 version = "1.12.6-beta.1"
 dependencies = [
  "harnessos-agent-core",
+ "harnessos-toolhub",
  "hmac",
  "serde_json",
  "sha2",
@@ -493,6 +495,7 @@ name = "harnessos-policy"
 version = "1.12.6-beta.1"
 dependencies = [
  "harnessos-net-policy",
+ "harnessos-toolhub",
 ]
 
 [[package]]
@@ -504,6 +507,10 @@ dependencies = [
  "hex",
  "serde_json",
 ]
+
+[[package]]
+name = "harnessos-servicegw"
+version = "1.12.6-beta.1"
 
 [[package]]
 name = "harnessos-session"

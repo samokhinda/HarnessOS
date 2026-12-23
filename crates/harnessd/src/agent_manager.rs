@@ -651,14 +651,36 @@ impl AgentManager {
     }
 
     pub fn inspect_json(&self, id: &AgentId) -> Result<Value, String> {
-        self.registry
+        let mut value = self
+            .registry
             .get(id)
             .map(AgentRecord::to_json)
-            .ok_or_else(|| format!("unknown agent {id}"))
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("pinned".to_string(), json!(read_agent_pinned(id)));
+            object.insert(
+                "role_pinned".to_string(),
+                json!(harnessos_toolhub::role_pinned(id.as_str())),
+            );
+        }
+        Ok(value)
     }
 
     /// Installed UI contract for the GUI. Only public manifest fields are
     /// exposed: no capabilities, security scopes, paths or environment.
+    /// Declared services for an installed agent manifest.
+    pub fn is_running(&self, id: &AgentId) -> bool {
+        self.processes.contains_key(id)
+    }
+
+    pub fn service_specs(&self, id: &AgentId) -> Vec<harnessos_agent_core::manifest::ServiceSpec> {
+        self.manifest_for(id)
+            .ok()
+            .flatten()
+            .map(|manifest| manifest.spec.services.clone())
+            .unwrap_or_default()
+    }
+
     pub fn ui_json(&self, id: &AgentId) -> Result<Value, String> {
         let manifest = self
             .manifest_for(id)?
@@ -1304,6 +1326,8 @@ impl AgentManager {
             "editable": editable,
             "tools_editable": tools_editable,
             "running": self.processes.contains_key(id),
+            "pinned": read_agent_pinned(id),
+            "role_pinned": harnessos_toolhub::role_pinned(id.as_str()),
             "default_model": default_model,
             "available_models": self.allowed_model_profiles(id, &manifest),
             "manifest": display.to_json(),
@@ -1333,17 +1357,22 @@ impl AgentManager {
             if name.is_empty() || harnessos_toolhub::is_critical(&name) {
                 continue;
             }
-            let known = name == "mcp.*"
-                || harnessos_toolhub::names()
-                    .iter()
-                    .any(|known| *known == name);
+            let name = harnessos_toolhub::canonicalize_grant(&name);
+            let known = harnessos_toolhub::valid_tool_grant(&name);
             if !known {
                 return Err(format!("unknown regular tool '{name}'"));
             }
-            if !regular.iter().any(|existing| existing == &name) {
+            if !harnessos_toolhub::is_critical(&name)
+                && !regular.iter().any(|existing| existing == &name)
+            {
                 regular.push(name);
             }
         }
+        let pinned_setting = parse_pinned_setting(settings)?;
+        let pinned_stored = match pinned_setting.as_ref() {
+            Some(value) => write_agent_pinned(id, value.as_deref())?,
+            None => read_agent_pinned(id),
+        };
         let path = tools_override_path(id);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -1369,12 +1398,51 @@ impl AgentManager {
                 "restarted": restarted,
                 "actor": "root",
                 "tools_override": regular,
+                "pinned": pinned_stored,
             }),
         );
         Ok(json!({
             "id": id.as_str(),
             "restarted": restarted,
             "regular_tools": regular,
+            "pinned": read_agent_pinned(id),
+        }))
+    }
+
+    /// Set (or clear) the per-agent pinned tool visibility list. Does not
+    /// alter capabilities: pinned tools outside the agent's capability are
+    /// ignored with a tool.scope invalid event by agentd.
+    pub fn set_agent_pinned(
+        &mut self,
+        id: &AgentId,
+        pinned: Option<Vec<String>>,
+    ) -> Result<Value, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        let normalized = match pinned {
+            Some(items) => Some(normalize_pinned_items(&items)?),
+            None => None,
+        };
+        let stored = write_agent_pinned(id, normalized.as_deref())?;
+        let restarted = self.processes.contains_key(id);
+        if restarted {
+            self.stop_agent(id)?;
+            self.start_agent(id, manifest.clone())?;
+        }
+        self.audit(
+            "agent",
+            "agent.pin",
+            json!({
+                "id": id.as_str(),
+                "pinned": stored,
+                "restarted": restarted,
+            }),
+        );
+        Ok(json!({
+            "id": id.as_str(),
+            "pinned": stored,
+            "restarted": restarted,
         }))
     }
 
@@ -1394,6 +1462,7 @@ impl AgentManager {
             return self.update_package_tools(id, settings, &manifest);
         }
         let model_setting_changed = settings.get("model").is_some();
+        let pinned_setting = parse_pinned_setting(settings)?;
         let mut updated = crate::agent_forge::apply_local_settings(
             &manifest,
             settings,
@@ -1433,6 +1502,9 @@ impl AgentManager {
         let was_running = self.processes.contains_key(id);
         let name = updated.metadata.name.clone();
         self.install_manifest(updated.clone())?;
+        if let Some(value) = pinned_setting.as_ref() {
+            let _ = write_agent_pinned(id, value.as_deref())?;
+        }
         if was_running {
             if id == &self.default_agent {
                 self.restart()?;
@@ -1486,6 +1558,7 @@ impl AgentManager {
                 "digest": digest,
                 "restarted": was_running,
                 "actor": "root",
+                "pinned": read_agent_pinned(id),
             }),
         );
         Ok(json!({
@@ -1493,6 +1566,7 @@ impl AgentManager {
             "name": name,
             "digest": digest,
             "restarted": was_running,
+            "pinned": read_agent_pinned(id),
         }))
     }
 
@@ -2621,6 +2695,19 @@ impl AgentManager {
             .env(
                 "HARNESS_AGENT_ACCESS",
                 manifest.spec.access.as_deref().unwrap_or(""),
+            )
+            .env("HARNESS_AGENT_DIGEST", manifest.metadata.digest.to_string())
+            .env(
+                "HARNESS_AGENT_PINNED_FILE",
+                agent_state_dir_path(&id).join("pinned.json"),
+            )
+            .env(
+                "HARNESS_AGENT_UI",
+                if manifest.spec.ui.is_some() || manifest.spec.window.is_some() {
+                    "1"
+                } else {
+                    ""
+                },
             )
             .stdin(Stdio::null())
             .stdout(stdout)
@@ -3890,7 +3977,6 @@ const AGENT_EXTRA_TOOL_CAPS: &[&str] = &[
     "goal.set",
     "goal.status",
     "goal.clear",
-    "mcp.*",
     "ui.update",
 ];
 
@@ -3904,15 +3990,106 @@ fn dynamic_tool_role(name_or_id: &str) -> Option<&'static str> {
 }
 
 fn regular_catalog_tools() -> Vec<String> {
-    let mut tools: Vec<String> = harnessos_toolhub::names()
+    harnessos_toolhub::names()
         .into_iter()
         .filter(|name| !harnessos_toolhub::is_critical(name))
         .map(ToString::to_string)
-        .collect();
-    if !tools.iter().any(|name| name == "mcp.*") {
-        tools.push("mcp.*".to_string());
+        .collect()
+}
+
+fn normalize_pinned_items(items: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for item in items {
+        let name = harnessos_toolhub::canonicalize_grant(item.trim());
+        if name.is_empty() {
+            continue;
+        }
+        if !harnessos_toolhub::valid_tool_grant(&name) {
+            return Err(format!("unknown tool '{name}'"));
+        }
+        if !out.iter().any(|existing| existing == &name) {
+            out.push(name);
+        }
     }
-    tools
+    Ok(out)
+}
+
+/// `None` = `pinned` absent (leave unchanged); `Some(None)` = explicit null
+/// (clear per-agent file, fall back to global); `Some(Some(list))` = set.
+#[allow(clippy::option_option)]
+fn parse_pinned_setting(settings: &Value) -> Result<Option<Option<Vec<String>>>, String> {
+    let Some(value) = settings.get("pinned") else {
+        return Ok(None);
+    };
+    match value {
+        Value::Null => Ok(Some(None)),
+        Value::Array(items) => {
+            let mut names = Vec::new();
+            for item in items {
+                let Some(name) = item.as_str() else {
+                    return Err("pinned entries must be strings".to_string());
+                };
+                names.push(name.to_string());
+            }
+            Ok(Some(Some(normalize_pinned_items(&names)?)))
+        }
+        _ => Err("pinned must be an array or null".to_string()),
+    }
+}
+
+/// Write/remove `<agent-state>/pinned.json`. Returns the stored list.
+fn write_agent_pinned(
+    id: &AgentId,
+    pinned: Option<&[String]>,
+) -> Result<Option<Vec<String>>, String> {
+    let path = pinned_path(id);
+    match pinned {
+        Some(items) => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+            }
+            let body = serde_json::to_vec(&json!({"pinned": items}))
+                .map_err(|err| format!("encode pinned: {err}"))?;
+            let tmp = path.with_extension("json.tmp");
+            fs::write(&tmp, body).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+                .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
+            fs::rename(&tmp, &path).map_err(|err| format!("rename {}: {err}", path.display()))?;
+            Ok(Some(items.to_vec()))
+        }
+        None => {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(format!("remove {}: {err}", path.display())),
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// Per-agent pinned tool list: `<agent-state>/pinned.json`. When present it
+/// replaces the global `[tools] pinned` list in harness.toml.
+fn pinned_path(id: &AgentId) -> PathBuf {
+    agent_state_dir_path(id).join("pinned.json")
+}
+
+pub fn read_agent_pinned(id: &AgentId) -> Option<Vec<String>> {
+    let text = fs::read_to_string(pinned_path(id)).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let items = value.get("pinned")?.as_array()?;
+    let mut out = Vec::new();
+    for item in items {
+        let Some(name) = item.as_str() else { continue };
+        let name = harnessos_toolhub::canonicalize_grant(name);
+        if harnessos_toolhub::valid_tool_grant(&name)
+            && !out.iter().any(|existing| existing == &name)
+        {
+            out.push(name);
+        }
+    }
+    Some(out)
 }
 
 /// Tool grant for the two user-facing shipped agents. Identity, ManageApps,
@@ -3932,10 +4109,12 @@ fn read_regular_override(id: &AgentId) -> Option<Vec<String>> {
         if harnessos_toolhub::is_critical(name) {
             continue;
         }
-        if (name == "mcp.*" || harnessos_toolhub::names().contains(&name))
-            && !out.iter().any(|existing| existing == name)
-        {
-            out.push(name.to_string());
+        let name = harnessos_toolhub::canonicalize_grant(name);
+        if !harnessos_toolhub::valid_tool_grant(&name) {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == &name) {
+            out.push(name);
         }
     }
     Some(out)
@@ -3947,7 +4126,18 @@ fn dynamic_tools_for(
     regular_override: Option<&[String]>,
 ) -> Vec<String> {
     let mut tools = match regular_override {
-        Some(selected) => selected.to_vec(),
+        Some(selected) => {
+            let mut out = Vec::new();
+            for name in selected {
+                let name = harnessos_toolhub::canonicalize_grant(name);
+                if harnessos_toolhub::valid_tool_grant(&name)
+                    && !out.iter().any(|existing| existing == &name)
+                {
+                    out.push(name);
+                }
+            }
+            out
+        }
         None => regular_catalog_tools(),
     };
     for name in signed_caps {
@@ -4399,6 +4589,53 @@ mod tests {
     static LOCAL_PUB_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    fn pinned_settings_are_normalized_and_validated() {
+        use serde_json::json;
+        let cleared = parse_pinned_setting(&json!({"pinned": null})).unwrap();
+        assert_eq!(cleared, Some(None));
+        assert_eq!(parse_pinned_setting(&json!({})).unwrap(), None);
+        let set = parse_pinned_setting(&json!({"pinned": ["mcp.mcp-demo", "fs.read", "fs.read"]}))
+            .unwrap();
+        assert_eq!(
+            set,
+            Some(Some(vec![
+                "mcp.mcp-demo.*".to_string(),
+                "fs.read".to_string()
+            ]))
+        );
+        assert!(parse_pinned_setting(&json!({"pinned": ["nope.tool"]})).is_err());
+        assert!(parse_pinned_setting(&json!({"pinned": "fs.read"})).is_err());
+    }
+
+    #[test]
+    fn extra_tool_caps_are_known_and_never_include_mcp() {
+        let catalog: std::collections::BTreeSet<&str> =
+            harnessos_toolhub::names().into_iter().collect();
+        let mut covered: std::collections::BTreeSet<&str> =
+            harnessos_agent_core::manifest::ALL_TOOLS
+                .iter()
+                .copied()
+                .collect();
+        for name in AGENT_EXTRA_TOOL_CAPS {
+            assert!(*name != "mcp.*", "MCP must be an explicit operator grant");
+            assert!(
+                catalog.contains(name) || *name == "system.netd",
+                "unknown extra cap {name}"
+            );
+            if *name != "system.netd" {
+                covered.insert(name);
+            }
+        }
+        assert_eq!(
+            covered, catalog,
+            "catalog drift: DEFINITIONS must equal ALL_TOOLS ∪ AGENT_EXTRA_TOOL_CAPS"
+        );
+        assert!(!regular_catalog_tools()
+            .iter()
+            .any(|tool| tool.starts_with("mcp.")));
+    }
+
+    #[test]
     fn in_memory_manager_is_empty_and_safe() {
         let manager = AgentManager::in_memory();
         assert_eq!(manager.list_json(), json!([]));
@@ -4583,6 +4820,37 @@ mod tests {
             assert!(manager_tools.iter().any(|tool| tool == name), "{name}");
         }
         assert!(manager_tools.iter().any(|tool| tool == "memory.search"));
+    }
+
+    #[test]
+    fn package_override_canonicalizes_granular_mcp_grants() {
+        let worker = worker_coder_manifest().unwrap();
+        let assistant = assistant_manifest(&worker).unwrap();
+        let signed: Vec<String> = assistant
+            .spec
+            .capabilities
+            .as_slice()
+            .iter()
+            .filter_map(|cap| match cap {
+                Capability::Tool { name } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let selected = vec![
+            "fs.read".to_string(),
+            "mcp.mcp-demo".to_string(),
+            "mcp.other.echo".to_string(),
+        ];
+        let tools = dynamic_tools_for("assistant", &signed, Some(&selected));
+        assert!(tools.iter().any(|tool| tool == "fs.read"));
+        assert!(
+            tools.iter().any(|tool| tool == "mcp.mcp-demo.*"),
+            "{tools:?}"
+        );
+        assert!(
+            tools.iter().any(|tool| tool == "mcp.other.echo"),
+            "{tools:?}"
+        );
     }
 
     #[test]
@@ -5015,9 +5283,9 @@ mod tests {
         let verified = harnessos_cap_token::verify(&key, &encoded, now_ms()).unwrap();
         // S1 tail: net.status is authorised by the `system.netd` role cap.
         assert!(verified.has_tool("system.netd"));
-        // Manifest caps survive, and dynamic namespaces stay available.
+        // Manifest caps survive; MCP is absent unless the operator grants it.
         assert!(verified.has_tool("calc"));
-        assert!(verified.has_tool("mcp.echo.echo"));
+        assert!(!verified.has_tool("mcp.echo.echo"));
         assert!(verified
             .caps
             .as_slice()

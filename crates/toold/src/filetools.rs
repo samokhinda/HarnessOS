@@ -1043,7 +1043,7 @@ fn schedule_store(tasks: &[Value]) -> Result<(), String> {
     )
 }
 
-fn schedule_create(arguments: &Value) -> Result<String, String> {
+fn schedule_create(arguments: &Value, agent: &str) -> Result<String, String> {
     let prompt = arguments
         .get("prompt")
         .and_then(Value::as_str)
@@ -1062,6 +1062,7 @@ fn schedule_create(arguments: &Value) -> Result<String, String> {
     let task = json!({
         "id": id,
         "name": name,
+        "agent": agent,
         "prompt": prompt,
         "every_s": every_s,
         "next_ms": now + every_s * 1000,
@@ -1073,18 +1074,25 @@ fn schedule_create(arguments: &Value) -> Result<String, String> {
     Ok(task.to_string())
 }
 
-fn schedule_list() -> Result<String, String> {
-    Ok(json!({"schedules": schedule_read()}).to_string())
+fn schedule_list(agent: &str) -> Result<String, String> {
+    let tasks: Vec<Value> = schedule_read()
+        .into_iter()
+        .filter(|task| agent.is_empty() || task.get("agent").and_then(Value::as_str) == Some(agent))
+        .collect();
+    Ok(json!({"schedules": tasks}).to_string())
 }
 
-fn schedule_delete(arguments: &Value) -> Result<String, String> {
+fn schedule_delete(arguments: &Value, agent: &str) -> Result<String, String> {
     let id = arguments
         .get("id")
         .and_then(Value::as_str)
         .ok_or_else(|| "schedule.delete requires 'id'".to_string())?;
     let before = schedule_read();
     let mut tasks = before.clone();
-    tasks.retain(|task| task["id"].as_str() != Some(id));
+    tasks.retain(|task| {
+        task["id"].as_str() != Some(id)
+            || (!agent.is_empty() && task.get("agent").and_then(Value::as_str) != Some(agent))
+    });
     if tasks.len() == before.len() {
         return Err(format!("unknown schedule: {id}"));
     }
@@ -1324,7 +1332,12 @@ fn list(arguments: &Value) -> Result<String, String> {
     Ok(text)
 }
 
+#[allow(dead_code)]
 pub fn handle(name: &str, arguments: &Value) -> Result<String, String> {
+    handle_with_agent(name, arguments, "")
+}
+
+pub fn handle_with_agent(name: &str, arguments: &Value, agent: &str) -> Result<String, String> {
     match name {
         "fs.read" => fs_read(arguments),
         "fs.write" => fs_write(arguments),
@@ -1342,9 +1355,9 @@ pub fn handle(name: &str, arguments: &Value) -> Result<String, String> {
         "team.read" => team_read(),
         "team.write" => team_write(arguments),
         "security.status" => security_status(),
-        "schedule.create" => schedule_create(arguments),
-        "schedule.list" => schedule_list(),
-        "schedule.delete" => schedule_delete(arguments),
+        "schedule.create" => schedule_create(arguments, agent),
+        "schedule.list" => schedule_list(agent),
+        "schedule.delete" => schedule_delete(arguments, agent),
         "glob" => glob(arguments),
         "grep" => grep(arguments),
         other => Err(format!("unknown file tool '{other}'")),

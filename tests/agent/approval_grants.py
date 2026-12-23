@@ -146,6 +146,10 @@ def main():
         # Stop a grant left over from an earlier manual run in the shared state.
         guest.run("rm -f /var/lib/harness/agents/a-assistant/sessions.grants.json", timeout=30)
         guest.run("rm -f /work/grant_a.txt /work/grant_b.txt", timeout=30)
+        pinned = guest.run(
+            "harnessctl agent pin a-assistant fs.write fs.read", timeout=120
+        )
+        assert "agent a-assistant: pinned" in pinned, pinned[-400:]
 
         # 1. First write needs approval. The session id comes from the pending
         # file: `run --session-id` only accepts an existing session.

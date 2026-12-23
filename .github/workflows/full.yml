@@ -110,6 +110,12 @@ jobs:
       - name: MCP adapter gate
         run: make docker-mcp-test
 
+      - name: MCP grant gate (no default, explicit grants)
+        run: make docker-mcp-grants-test
+
+      - name: Tool scope gate (core + pinned, local + cloud)
+        run: make docker-tool-scopes-test
+
       - name: Memory tool gate
         run: make docker-memory-test
 

@@ -242,6 +242,9 @@ fn main() -> ExitCode {
             Err(err) => fail(&err),
         },
         Some("checkpoint") => checkpoint_command(&args[1..]),
+        Some("storage") => storage_command(&args[1..]),
+        Some("runtime") => runtime_command(&args[1..]),
+        Some("schedule") => schedule_ctl_command(&args[1..]),
         Some("transcript") => transcript_command(&args[1..]),
         Some("trace") => trace_command(&args[1..]),
         Some("jobs") => jobs_command(&args[1..]),
@@ -1871,7 +1874,7 @@ fn memory_command(args: &[String]) -> ExitCode {
 fn agent_command(args: &[String]) -> ExitCode {
     let Some(command) = args.first().map(String::as_str) else {
         eprintln!(
-            "harnessctl: usage: harnessctl agent list|catalog|package|install|update|rollback|use|spawn|inspect|freeze|resume|stop|restart"
+            "harnessctl: usage: harnessctl agent list|catalog|package|install|update|rollback|use|spawn|inspect|pin|freeze|resume|stop|restart"
         );
         return ExitCode::from(2);
     };
@@ -2122,6 +2125,38 @@ fn agent_command(args: &[String]) -> ExitCode {
         return match control_call_params("agent.remove", json!({"id": id})) {
             Ok(_) => {
                 println!("agent removed: {id}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => fail(&err),
+        };
+    }
+    if command == "pin" {
+        let Some(id) = args.get(1).map(String::as_str) else {
+            eprintln!("harnessctl: agent pin <id> <tool...> | --clear");
+            return ExitCode::from(2);
+        };
+        let tools: Vec<String> = args[2..]
+            .iter()
+            .filter(|arg| !arg.starts_with("--"))
+            .filter(|arg| arg.as_str() != "clear")
+            .cloned()
+            .collect();
+        let pinned = if tools.is_empty() || args.iter().any(|arg| arg == "--clear") {
+            Value::Null
+        } else {
+            json!(tools)
+        };
+        return match control_call_params("agent.pinned", json!({"id": id, "pinned": pinned})) {
+            Ok(value) => {
+                let label = match value.get("pinned") {
+                    Some(Value::Array(items)) => items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    _ => "global default".to_string(),
+                };
+                println!("agent {id}: pinned = [{label}]");
                 ExitCode::SUCCESS
             }
             Err(err) => fail(&err),
@@ -5400,6 +5435,112 @@ fn transcript_command(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn schedule_ctl_command(args: &[String]) -> ExitCode {
+    let Some(command) = args.first().map(String::as_str) else {
+        eprintln!("harnessctl: usage: schedule list|status|run-now [prompt]");
+        return ExitCode::from(2);
+    };
+    match command {
+        "list" | "status" => match control_call("schedule.list") {
+            Ok(value) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => fail(&err),
+        },
+        "run-now" => {
+            let Some(prompt) = args.get(1) else {
+                eprintln!("harnessctl: schedule run-now <prompt>");
+                return ExitCode::from(2);
+            };
+            match control_call_params("schedule.run-now", json!({"prompt": prompt})) {
+                Ok(value) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => fail(&err),
+            }
+        }
+        other => {
+            eprintln!("harnessctl: unknown schedule action '{other}'");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn runtime_command(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) != Some("status") {
+        eprintln!("harnessctl: usage: runtime status");
+        return ExitCode::from(2);
+    }
+    match control_call("runtime.status") {
+        Ok(value) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(&err),
+    }
+}
+
+fn storage_command(args: &[String]) -> ExitCode {
+    let Some(command) = args.first().map(String::as_str) else {
+        eprintln!(
+            "harnessctl: usage: storage status|list|checkpoint|restore|cleanup [--name NAME | --keep N]"
+        );
+        return ExitCode::from(2);
+    };
+    let method = format!("storage.{command}");
+    let mut params = serde_json::Map::new();
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--name" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    eprintln!("harnessctl: storage checkpoint --name requires a value");
+                    return ExitCode::from(2);
+                };
+                params.insert("name".to_string(), json!(value));
+            }
+            "--keep" => {
+                index += 1;
+                let Some(value) = args.get(index).and_then(|v| v.parse::<u64>().ok()) else {
+                    eprintln!("harnessctl: storage cleanup --keep requires a number");
+                    return ExitCode::from(2);
+                };
+                params.insert("keep".to_string(), json!(value));
+            }
+            other if !other.starts_with("--") && command == "restore" => {
+                params.insert("name".to_string(), json!(other));
+            }
+            other => {
+                eprintln!("harnessctl: unknown storage option '{other}'");
+                return ExitCode::from(2);
+            }
+        }
+        index += 1;
+    }
+    match control_call_params_timeout(&method, Value::Object(params), Duration::from_secs(600)) {
+        Ok(result) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string())
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(&err),
+    }
+}
+
 fn checkpoint_command(args: &[String]) -> ExitCode {
     let work = PathBuf::from(
         env::var("HARNESSOS_WORK_DIR").unwrap_or_else(|_| DEFAULT_WORK_DIR.to_string()),
@@ -5633,6 +5774,8 @@ fn print_help() {
     println!("  agent create <file>           sign locally (T3) and install");
     println!("  agent promote <id> --exposure user|ipc|none");
     println!("  agent tools                   tool catalog + effective approval");
+    println!("  agent pin <id> <tool...>      pin tools always visible to the model (per-agent)");
+    println!("  agent pin <id> --clear        clear per-agent pinned list (use global default)");
     println!("  agent grants [parent] [--revoke parent [digest]]  spawn grants");
     println!("  agent remove <id>             stop and delete a local agent");
     println!("  agent install <file>  verify signature and install manifest");

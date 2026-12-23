@@ -51,6 +51,7 @@ const AGENT_AUDIT_EVENTS: &[&str] = &[
     "todo",
     "tool.call",
     "tool.call.direct",
+    "tool.denied",
     "tool.load",
     "tool.loop_guard",
     "tool.result",

@@ -563,6 +563,41 @@ fn env_flag(name: &str) -> bool {
     )
 }
 
+/// Scan the system runtime layer for executable bin directories.
+fn shell_runtime_path() -> Option<String> {
+    let mut parts: Vec<String> = runtime_bin_dirs()
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    if let Ok(existing) = std::env::var("PATH") {
+        parts.push(existing);
+    }
+    Some(parts.join(":"))
+}
+
+fn runtime_bin_dirs() -> Vec<PathBuf> {
+    let root = PathBuf::from("/usr/lib/harness/runtimes");
+    let mut dirs = Vec::new();
+    let Ok(names) = std::fs::read_dir(&root) else {
+        return dirs;
+    };
+    for name in names.flatten() {
+        let Ok(versions) = std::fs::read_dir(name.path()) else {
+            continue;
+        };
+        for version in versions.flatten() {
+            let bin = version.path().join("bin");
+            if bin.is_dir() {
+                dirs.push(bin);
+            }
+        }
+    }
+    dirs
+}
+
 /// Apply the sandbox in `apply_sandbox` order and `exec()` the tool.
 pub fn exec_child() -> ! {
     let shell_mode = env_flag("TOOLD_CHILD_SHELL");
@@ -607,7 +642,7 @@ pub fn exec_child() -> ! {
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(UID_BASE);
 
-        let exec_paths = {
+        let mut exec_paths = {
             let configured = env_paths("TOOLD_CHILD_EXEC");
             if configured.is_empty() {
                 vec![dir.clone()]
@@ -615,6 +650,13 @@ pub fn exec_child() -> ! {
                 configured
             }
         };
+        if shell_mode {
+            for runtime in runtime_bin_dirs() {
+                if !exec_paths.contains(&runtime) {
+                    exec_paths.push(runtime);
+                }
+            }
+        }
         if let Err(err) =
             apply_landlock(&exec_paths, &dir, &read, &write, allow_network, &net_ports)
         {
@@ -677,6 +719,9 @@ pub fn exec_child() -> ! {
 
     let mut command = if shell_mode {
         let mut command = Command::new("/bin/bash");
+        if let Some(path) = shell_runtime_path() {
+            command.env("PATH", path);
+        }
         if pty_mode {
             command.args(["--noprofile", "--norc", "-i"]);
         } else if env_flag("TOOLD_CHILD_SHELL_INTERACTIVE") {

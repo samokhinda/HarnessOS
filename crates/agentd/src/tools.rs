@@ -117,6 +117,12 @@ fn call_tool_max(
 /// Discover MCP tools exposed by `toold`. MCP servers are started lazily by
 /// `tools/list`; a failure simply yields no external tools for this step.
 pub fn mcp_descriptors(socket: &Path) -> Vec<Value> {
+    mcp_descriptors_for(socket, None)
+}
+
+/// Discover MCP tools for the requested servers only. `None` asks for every
+/// installed MCP server; `Some(empty)` asks for none and starts no server.
+pub fn mcp_descriptors_for(socket: &Path, servers: Option<&[String]>) -> Vec<Value> {
     let Ok(stream) = UnixStream::connect(socket) else {
         return Vec::new();
     };
@@ -124,7 +130,11 @@ pub fn mcp_descriptors(socket: &Path) -> Vec<Value> {
     let Ok(mut writer) = stream.try_clone() else {
         return Vec::new();
     };
-    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+    let params = match servers {
+        Some(servers) => json!({ "mcp_servers": servers }),
+        None => json!({}),
+    };
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":params});
     if writer.write_all(format!("{request}\n").as_bytes()).is_err() {
         return Vec::new();
     }
