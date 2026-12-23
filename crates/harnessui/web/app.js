@@ -2724,9 +2724,14 @@ function createDesktopWindow(agent,index){
     windowAppsList=el('div','agent-window-apps-list');
     windowAppsList.setAttribute('role','list');
     windowAppsList.setAttribute('aria-label',I18N.t('Установленные приложения'));
-    windowAppsAdd=el('button','window-app-add mini','+ '+I18N.t('Добавить приложение'));
+    windowAppsAdd=el('button','window-app-add');
     windowAppsAdd.type='button';
+    windowAppsAdd.title=I18N.t('Добавить приложение');
     windowAppsAdd.setAttribute('aria-label',I18N.t('Добавить приложение'));
+    const addMark=el('span','window-app-icon-mark','+');
+    addMark.setAttribute('aria-hidden','true');
+    const addLabel=el('span','window-app-add-label',I18N.t('Добавить приложение'));
+    windowAppsAdd.append(addMark,addLabel);
     windowApps.append(windowAppsList,windowAppsAdd);
   }
   const appSlot=el('div','agent-window-app-slot'); appSlot.hidden=true;
