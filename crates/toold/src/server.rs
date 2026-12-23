@@ -117,6 +117,7 @@ pub fn handle_line_with_identity(
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("call-{id}"));
     let mut effective_net = net.clone();
+    let mut agent = String::new();
     let capabilities = crate::capability::ToolCapabilities::<
         crate::capability::NativeFiles,
         crate::capability::NativeShell,
@@ -167,6 +168,7 @@ pub fn handle_line_with_identity(
                 format!("agent {} lacks tool cap '{name}'", payload.agent),
             );
         }
+        agent = payload.agent.clone();
         effective_net = net_for_token(&payload, net);
     }
 
@@ -501,7 +503,7 @@ pub fn handle_line_with_identity(
                 // successful write/edit leaves the file observed at its new
                 // version; without this the read-before-write check below would
                 // reject every overwrite from a non-root caller.
-                return match capabilities.files.call(name, &arguments) {
+                return match capabilities.files.call_with_agent(name, &arguments, &agent) {
                     Ok(text) => {
                         crate::observation::note_success(session, name, &arguments);
                         ok(

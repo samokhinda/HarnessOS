@@ -83,6 +83,12 @@ pub fn tick(assistant: &Arc<Mutex<AgentManager>>, state_dir: &Path) {
     let now = now_ms();
     let mut changed = false;
     let mut due = Vec::new();
+    let default_agent = {
+        let Ok(manager) = assistant.lock() else {
+            return;
+        };
+        manager.default_agent().as_str().to_string()
+    };
     for task in &mut tasks {
         if task.get("active").and_then(Value::as_bool) != Some(true) {
             continue;
@@ -98,11 +104,14 @@ pub fn tick(assistant: &Arc<Mutex<AgentManager>>, state_dir: &Path) {
             .and_then(Value::as_u64)
             .unwrap_or(60)
             .max(1);
-        if let Some(prompt) = task.get("prompt").and_then(Value::as_str) {
-            due.push(prompt.to_string());
+        let owner = task.get("agent").and_then(Value::as_str).unwrap_or("");
+        if owner.is_empty() || owner == default_agent {
+            if let Some(prompt) = task.get("prompt").and_then(Value::as_str) {
+                due.push(prompt.to_string());
+            }
+            task["next_ms"] = json!(now.saturating_add(every * 1000));
+            changed = true;
         }
-        task["next_ms"] = json!(now.saturating_add(every * 1000));
-        changed = true;
     }
     if changed {
         save(state_dir, &tasks);

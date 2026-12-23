@@ -9,6 +9,7 @@ use serde_json::Value;
 
 pub trait FileCapability {
     fn descriptors(&self) -> Vec<Value>;
+    #[allow(dead_code)]
     fn call(&self, name: &str, arguments: &Value) -> Result<String, String>;
 }
 
@@ -37,6 +38,19 @@ impl FileCapability for NativeFiles {
 
     fn call(&self, name: &str, arguments: &Value) -> Result<String, String> {
         crate::filetools::handle(name, arguments)
+    }
+}
+
+impl NativeFiles {
+    /// Dispatch a file/schedule tool with the verified agent identity so that
+    /// schedule ownership can be scoped per agent.
+    pub fn call_with_agent(
+        &self,
+        name: &str,
+        arguments: &Value,
+        agent: &str,
+    ) -> Result<String, String> {
+        crate::filetools::handle_with_agent(name, arguments, agent)
     }
 }
 
