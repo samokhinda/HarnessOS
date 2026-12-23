@@ -92,7 +92,7 @@ impl Policy {
         if !self
             .enabled
             .iter()
-            .any(|t| t == "*" || t == req.tool || (t == "mcp.*" && req.tool.starts_with("mcp.")))
+            .any(|t| harnessos_toolhub::tool_grant_matches(t, req.tool))
         {
             return Decision::Deny(format!("tool '{}' is not enabled", req.tool));
         }

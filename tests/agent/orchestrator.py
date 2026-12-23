@@ -55,6 +55,11 @@ def main():
             time.sleep(3)
         else:
             raise GuestError(f"LLM did not become ready: {health[-800:]}")
+        pinned = guest.run(
+            "harnessctl agent pin a-assistant agent.spawn agent.call agent.stop",
+            timeout=120,
+        )
+        assert "agent a-assistant: pinned" in pinned, pinned[-400:]
         # Under TCG the full orchestrator chain (assistant prompt eval alone is
         # ~300s at 2-3 tok/s, plus spawn, the nested worker ReAct and stop)
         # cannot fit the production 600s wall budget. Raise it for this gate

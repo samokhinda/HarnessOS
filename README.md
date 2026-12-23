@@ -146,6 +146,14 @@ toold list
 
 Sessions are stored in SQLite (`sessions.db`, WAL) and survive reboot. Tools run in a sandbox; if landlock/seccomp is unavailable, the call is rejected (fail-closed). `TOOLD_ALLOW_UNSANDBOXED=1` is available for development.
 
+### Tool scope and MCP grants
+
+The model sees only `tool.search`, `tool.load`, `ask_user` and the operator's `pinned` list by default. `[tools] pinned` in `harness.toml` is the global default (`["todo_write"]`); `harnessctl agent pin <id> <tool...>` writes `<agent-state>/pinned.json`, which replaces the global list for that agent. `pinned` entries outside the agent's capabilities are dropped and logged as `tool.scope reason=invalid`.
+
+Other tools are loaded on demand: `tool.search` returns names, summaries and compact parameters (optionally with `load=true`), `tool.load` preloads 1–8 names, and a capability-allowed call that is not visible is auto-promoted after schema validation. Visibility is only a prompt optimization; capability (`tools.enabled` ∩ capability token) remains the enforcement boundary. `[tools] max_on_demand` (8) and `scope_budget_bytes` (6000) bound the on-demand set, evicting the oldest on-demand tool, never core or pinned tools. On-demand state resets when the manifest digest or capability token changes.
+
+MCP tools are never granted by default. Operators grant `mcp.*`, `mcp.<server>.*` or `mcp.<server>.<tool>` (for example in `tools.override.json` / agent settings); agent drafts may only repeat a subset of the parent's grants. `toold tools/list` takes an `mcp_servers` filter and starts only the requested servers, and `harnessctl tools` still lists the global MCP catalog. `tools/tool_scope_report.py` summarizes tools/step, KB/step and scope changes from session transcripts; reference scenarios live in `tests/eval/tool_scope_scenarios.toml`.
+
 ## Audit
 
 ```bash

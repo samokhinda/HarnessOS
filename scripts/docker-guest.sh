@@ -11,6 +11,6 @@ set -eu
 
 if [ "${1:-}" = "run" ]; then
     shift
-    exec docker run -e GUEST_TIMEOUT_SCALE "$@"
+    exec docker run -e GUEST_TIMEOUT_SCALE -e TOOL_SCOPES_PROFILES "$@"
 fi
 exec docker "$@"

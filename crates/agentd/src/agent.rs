@@ -34,12 +34,10 @@ use crate::session::{SessionStore, StoredMessage};
 use crate::tools;
 
 const MAX_TOKENS_PER_STEP: u32 = 512;
-/// Large catalogs are routed; small agents (for example worker-coder) keep
-/// their complete manifest tool set.
-const TOOL_ROUTING_THRESHOLD: usize = 16;
-/// Upper bound for the dynamically visible tool set in one session.
-const MAX_SCOPE_TOOLS: usize = 16;
+/// Core tools always visible when the capability allows them.
 const CORE_TOOLS: &[&str] = &["tool.search", "tool.load", "ask_user"];
+/// MCP descriptors are refreshed at most once per this interval per process.
+const MCP_DESCRIPTOR_TTL: Duration = Duration::from_secs(30);
 /// A new compaction is attempted only after the omitted prefix grows by this
 /// many messages, so one long session does not summarize on every step.
 const COMPACTION_MIN_OMITTED: usize = 8;
@@ -759,6 +757,23 @@ struct TokenTools {
     spawn: bool,
 }
 
+#[derive(Clone)]
+struct BaseCache {
+    step: harnessos_toolhub::ToolStep,
+    mcp_fetched: Option<Instant>,
+}
+
+struct ToolScopeState {
+    digest: String,
+    caps: String,
+    sessions: HashMap<String, Vec<String>>,
+    pending_reason: HashMap<String, String>,
+    visible: HashMap<String, Vec<String>>,
+    invalid_reported: HashMap<String, std::collections::HashSet<String>>,
+    reset_pending: bool,
+    dirty: bool,
+}
+
 pub struct Agent {
     pub config: Config,
     pub llm_addr: String,
@@ -782,8 +797,11 @@ pub struct Agent {
     access_modes: Mutex<HashMap<String, AccessMode>>,
     default_access: AccessMode,
     session_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    tool_scopes: Mutex<HashMap<String, Vec<String>>>,
+    tool_scopes: Mutex<ToolScopeState>,
     tool_scopes_path: PathBuf,
+    base_cache: Mutex<Option<BaseCache>>,
+    pinned: Vec<String>,
+    ui_agent: bool,
     audit: AuditSink,
     transcript: Option<SessionLog>,
     /// Hierarchical memory store (PLAN-MEMORY); None when disabled or unreadable.
@@ -1000,7 +1018,29 @@ impl Agent {
             }
         };
         let tool_scopes_path = db_path.with_extension("tool-scopes.json");
-        let tool_scopes = load_tool_scopes(&tool_scopes_path);
+        let scope_digest = std::env::var("HARNESS_AGENT_DIGEST").unwrap_or_default();
+        let scope_caps = token_caps_hash(token_tools.as_ref());
+        let (stored_digest, stored_caps, stored_sessions, had_scope_file) =
+            load_tool_scopes(&tool_scopes_path);
+        let scope_meta_matches = stored_digest == scope_digest && stored_caps == scope_caps;
+        let tool_scopes = ToolScopeState {
+            digest: scope_digest.clone(),
+            caps: scope_caps.clone(),
+            sessions: if scope_meta_matches {
+                stored_sessions
+            } else {
+                HashMap::new()
+            },
+            pending_reason: HashMap::new(),
+            visible: HashMap::new(),
+            invalid_reported: HashMap::new(),
+            reset_pending: had_scope_file && !scope_meta_matches,
+            dirty: false,
+        };
+        let pinned = load_pinned(&config);
+        let ui_agent = std::env::var("HARNESS_AGENT_UI")
+            .map(|value| value == "1" || value == "true")
+            .unwrap_or(false);
         let grants_path = db_path.with_extension("grants.json");
         let grants = match load_grants(&grants_path) {
             Ok(grants) => grants,
@@ -1033,6 +1073,9 @@ impl Agent {
             session_locks: Mutex::new(HashMap::new()),
             tool_scopes: Mutex::new(tool_scopes),
             tool_scopes_path,
+            base_cache: Mutex::new(None),
+            pinned,
+            ui_agent,
             audit,
             transcript,
             memory,
@@ -2195,12 +2238,8 @@ impl Agent {
     }
 
     fn policy(&self) -> Policy {
-        let mut enabled = self.config.tools_enabled.clone();
-        if !enabled.iter().any(|name| name == "mcp.*") {
-            enabled.push("mcp.*".to_string());
-        }
         Policy::new(
-            enabled,
+            self.config.tools_enabled.clone(),
             self.config.require_approval.clone(),
             self.config.deny_paths.clone(),
             self.config.allow_net.clone(),
@@ -2208,131 +2247,439 @@ impl Agent {
         .with_bash_allow(self.config.allow_bash.clone())
     }
 
-    fn base_tool_step(&self) -> harnessos_toolhub::ToolStep {
-        let mut enabled = self.config.tools_enabled.clone();
-        if let Some(caps) = &self.token_tools {
-            // Expand the wildcard before intersecting with the agent token:
-            // the token itself may carry `*`, but a manifest's explicit tool
-            // list must still be the gate for local T3 agents.
-            if enabled.iter().any(|name| name == "*") {
-                enabled = harnessos_toolhub::names()
-                    .into_iter()
-                    .map(ToString::to_string)
-                    .collect();
-            }
-            enabled.retain(|name| token_allows_tool(caps, name));
-        }
-        let step = harnessos_toolhub::ToolRegistry::new(enabled).snapshot();
-        let mut external = tools::mcp_descriptors(&self.toold_socket);
-        if let Some(caps) = &self.token_tools {
-            external.retain(|descriptor| {
-                descriptor
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .is_some_and(|name| token_allows_tool(caps, name))
-            });
-        }
-        step.with_external(external)
+    fn tool_enabled(&self, name: &str) -> bool {
+        self.config
+            .tools_enabled
+            .iter()
+            .any(|pattern| harnessos_toolhub::tool_grant_matches(pattern, name))
     }
 
-    /// Fixed core tools plus the router-selected and explicitly loaded tools.
-    /// The same scope is used by local and cloud profiles.
-    fn tool_step_for_session(&self, session: &str) -> harnessos_toolhub::ToolStep {
-        let base = self.base_tool_step();
-        let base_names = base.names();
-        if base_names.len() <= TOOL_ROUTING_THRESHOLD {
-            return base;
+    /// Effective MCP grant patterns for this agent, or `None` when no MCP tool
+    /// may be exposed at all. This is what gates both `tools/list` IPC and the
+    /// descriptor catalog; MCP never comes from defaults.
+    fn mcp_grants(&self) -> Option<Vec<String>> {
+        let enabled = &self.config.tools_enabled;
+        let enabled_mcp = enabled.iter().any(|pattern| {
+            let canonical = harnessos_toolhub::canonicalize_grant(pattern);
+            canonical == "*" || canonical.starts_with("mcp.")
+        });
+        if !enabled_mcp {
+            return None;
         }
-        let message = self
-            .store()
-            .messages(session)
-            .ok()
-            .and_then(|messages| {
-                messages
-                    .into_iter()
-                    .rev()
-                    .find(|message| message.role == "user")
-                    .map(|message| message.content)
-            })
-            .unwrap_or_default();
-        let previous = self
-            .tool_scopes
-            .lock()
-            .ok()
-            .and_then(|scopes| scopes.get(session).cloned())
-            .unwrap_or_default();
-        let mut selected: Vec<String> = Vec::new();
-        let push = |selected: &mut Vec<String>, name: &str| {
-            if base.allows(name) && !selected.iter().any(|existing| existing == name) {
-                selected.push(name.to_string());
-            }
+        let capability_grants: Vec<String> = match &self.token_tools {
+            Some(caps) => caps.tools.clone(),
+            None => enabled.clone(),
         };
-        for core in CORE_TOOLS {
-            push(&mut selected, core);
-        }
-        // External tools are already explicitly provided by MCP and are not
-        // part of built-in groups; keep them available to avoid regressing MCP.
-        for name in base_names {
-            if harnessos_toolhub::group(name) == "external" {
-                push(&mut selected, name);
+        let mut grants = Vec::new();
+        for grant in capability_grants {
+            let canonical = harnessos_toolhub::canonicalize_grant(&grant);
+            if !(canonical == "*" || canonical.starts_with("mcp.")) {
+                continue;
+            }
+            let permitted_by_enabled = enabled.iter().any(|pattern| {
+                let enabled_canonical = harnessos_toolhub::canonicalize_grant(pattern);
+                enabled_canonical == "*"
+                    || harnessos_toolhub::tool_grant_covers(&enabled_canonical, &canonical)
+                    || harnessos_toolhub::tool_grant_covers(&canonical, &enabled_canonical)
+            });
+            if permitted_by_enabled && !grants.iter().any(|existing| existing == &canonical) {
+                grants.push(canonical);
             }
         }
-        for name in previous {
-            push(&mut selected, &name);
+        if grants.is_empty() {
+            None
+        } else {
+            Some(grants)
         }
-        for group in harnessos_toolhub::route_groups(&message) {
-            for name in base_names {
-                if harnessos_toolhub::group(name) == group {
-                    push(&mut selected, name);
+    }
+
+    /// `Some(None)` = ask toold for every server, `Some(Some(servers))` =
+    /// only these servers, `None` = no MCP grant, do not call toold at all.
+    #[allow(clippy::option_option)]
+    fn mcp_server_request(&self) -> Option<Option<Vec<String>>> {
+        let grants = self.mcp_grants()?;
+        if grants.iter().any(|grant| grant == "*" || grant == "mcp.*") {
+            return Some(None);
+        }
+        let mut servers = Vec::new();
+        for grant in grants {
+            let Some(rest) = grant.strip_prefix("mcp.") else {
+                continue;
+            };
+            let server = rest.split('.').next().unwrap_or("");
+            if !server.is_empty() && !servers.iter().any(|existing| existing == server) {
+                servers.push(server.to_string());
+            }
+        }
+        Some(Some(servers))
+    }
+
+    fn build_base_tool_step(&self) -> harnessos_toolhub::ToolStep {
+        let mut names: Vec<String> = harnessos_toolhub::names()
+            .into_iter()
+            .map(ToString::to_string)
+            .collect();
+        names.retain(|name| self.tool_enabled(name));
+        if let Some(caps) = &self.token_tools {
+            names.retain(|name| token_allows_tool(caps, name));
+        }
+        let mut step = harnessos_toolhub::ToolStep::from_names(names);
+        if let Some(server_request) = self.mcp_server_request() {
+            let external =
+                tools::mcp_descriptors_for(&self.toold_socket, server_request.as_deref());
+            let external: Vec<Value> = external
+                .into_iter()
+                .filter(|descriptor| {
+                    let Some(name) = descriptor.get("name").and_then(Value::as_str) else {
+                        return false;
+                    };
+                    self.tool_enabled(name)
+                        && self
+                            .token_tools
+                            .as_ref()
+                            .map(|caps| token_allows_tool(caps, name))
+                            .unwrap_or(true)
+                })
+                .collect();
+            step = step.with_external(external);
+        }
+        step
+    }
+
+    /// Cached capability snapshot. Built-ins/config are immutable for a
+    /// running agentd; MCP descriptors are refreshed on a 30 s TTL and only
+    /// when the agent actually holds an MCP grant.
+    fn base_tool_step(&self) -> harnessos_toolhub::ToolStep {
+        {
+            let cache = self
+                .base_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(cached) = cache.as_ref() {
+                let stale = cached
+                    .mcp_fetched
+                    .map(|fetched| fetched.elapsed() >= MCP_DESCRIPTOR_TTL)
+                    .unwrap_or(false);
+                if !stale {
+                    return cached.step.clone();
                 }
             }
         }
-        if selected.len() > MAX_SCOPE_TOOLS {
-            // Keep core/external/newly routed tools in front and drop the
-            // oldest session-only additions at the tail.
-            selected.truncate(MAX_SCOPE_TOOLS);
-        }
-        if let Ok(mut scopes) = self.tool_scopes.lock() {
-            let changed = scopes
-                .get(session)
-                .map(|old| old != &selected)
-                .unwrap_or(true);
-            if changed {
-                scopes.insert(session.to_string(), selected.clone());
-                drop(scopes);
-                self.save_tool_scopes();
-                self.record(
-                    session,
-                    "tool.scope",
-                    json!({
-                        "reason": "router",
-                        "tools": selected,
-                        "count": selected.len(),
-                    }),
-                );
-            }
-        }
-        base.select(selected)
+        let built = self.build_base_tool_step();
+        let mcp_fetched = self.mcp_grants().map(|_| Instant::now());
+        let mut cache = self
+            .base_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = Some(BaseCache {
+            step: built.clone(),
+            mcp_fetched,
+        });
+        built
     }
 
-    fn save_tool_scopes(&self) {
-        let Ok(scopes) = self.tool_scopes.lock() else {
-            return;
+    /// Core ∩ base plus pinned ∩ base, in canonical order (core fixed, pinned
+    /// in operator order; grant templates expand to matching base names).
+    fn core_and_pinned_visible(
+        &self,
+        base: &harnessos_toolhub::ToolStep,
+    ) -> (Vec<String>, Vec<String>) {
+        let mut visible = Vec::new();
+        let push = |name: &str, visible: &mut Vec<String>| {
+            if base.allows(name) && !visible.iter().any(|existing| existing == name) {
+                visible.push(name.to_string());
+            }
         };
-        let body = match serde_json::to_string(&*scopes) {
-            Ok(body) => body,
-            Err(err) => {
-                eprintln!("agentd: cannot serialize tool scopes: {err}");
+        for core in CORE_TOOLS {
+            push(core, &mut visible);
+        }
+        let mut patterns = self.pinned.clone();
+        if self.ui_agent && base.allows("ui.update") {
+            patterns.push("ui.update".to_string());
+        }
+        let mut invalid = Vec::new();
+        for pattern in patterns {
+            let canonical = harnessos_toolhub::canonicalize_grant(&pattern);
+            if base.allows(&pattern) {
+                push(&pattern, &mut visible);
+                continue;
+            }
+            if base.allows(&canonical) {
+                push(&canonical, &mut visible);
+                continue;
+            }
+            let matches: Vec<String> = base
+                .names()
+                .iter()
+                .filter(|name| harnessos_toolhub::tool_grant_matches(&pattern, name))
+                .cloned()
+                .collect();
+            if matches.is_empty() {
+                invalid.push(pattern);
+            } else {
+                for name in matches {
+                    push(&name, &mut visible);
+                }
+            }
+        }
+        (visible, invalid)
+    }
+
+    fn on_demand_count(&self, session: &str) -> usize {
+        self.tool_scopes
+            .lock()
+            .ok()
+            .and_then(|state| state.sessions.get(session).map(Vec::len))
+            .unwrap_or(0)
+    }
+
+    /// Add tools to this session's on-demand set, evicting the oldest when
+    /// `max_on_demand` is exceeded. Returns `(added, evicted)`.
+    fn add_on_demand(
+        &self,
+        session: &str,
+        names: &[String],
+        reason: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let base = self.base_tool_step();
+        let (core_pinned, _) = self.core_and_pinned_visible(&base);
+        let mut added = Vec::new();
+        let mut evicted = Vec::new();
+        let mut state = self
+            .tool_scopes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = state.sessions.entry(session.to_string()).or_default();
+        for name in names {
+            if !base.allows(name)
+                || core_pinned.iter().any(|existing| existing == name)
+                || entry.iter().any(|existing| existing == name)
+            {
+                continue;
+            }
+            entry.push(name.clone());
+            added.push(name.clone());
+        }
+        let max = self.config.tools_max_on_demand;
+        while entry.len() > max {
+            evicted.push(entry.remove(0));
+        }
+        if !added.is_empty() || !evicted.is_empty() {
+            state
+                .pending_reason
+                .insert(session.to_string(), reason.to_string());
+            state.dirty = true;
+        }
+        (added, evicted)
+    }
+
+    /// Core + pinned + session on-demand, bounded by `max_on_demand` and the
+    /// soft `scope_budget_bytes` budget. Always returns the same order for the
+    /// same set so the model prompt prefix stays stable.
+    fn tool_step_for_session(&self, session: &str) -> harnessos_toolhub::ToolStep {
+        let base = self.base_tool_step();
+        let (core_pinned, invalid) = self.core_and_pinned_visible(&base);
+        let mut state = self
+            .tool_scopes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut on_demand = state.sessions.get(session).cloned().unwrap_or_default();
+        on_demand.retain(|name| {
+            base.allows(name) && !core_pinned.iter().any(|existing| existing == name)
+        });
+        let mut evicted = Vec::new();
+        let max = self.config.tools_max_on_demand;
+        while on_demand.len() > max {
+            evicted.push(on_demand.remove(0));
+        }
+        let mut visible = core_pinned.clone();
+        for name in &on_demand {
+            if !visible.iter().any(|existing| existing == name) {
+                visible.push(name.clone());
+            }
+        }
+        let budget = self.config.tools_scope_budget_bytes;
+        let mut bytes = base.visible_wire_bytes(&visible);
+        while bytes > budget && !on_demand.is_empty() {
+            let evicted_name = on_demand.remove(0);
+            visible.retain(|name| name != &evicted_name);
+            evicted.push(evicted_name);
+            bytes = base.visible_wire_bytes(&visible);
+        }
+        let stored = if on_demand.is_empty() {
+            None
+        } else {
+            Some(on_demand.clone())
+        };
+        let old_stored = state.sessions.get(session).cloned();
+        let on_demand_changed = old_stored != stored;
+        match stored {
+            Some(list) => {
+                state.sessions.insert(session.to_string(), list);
+            }
+            None => {
+                state.sessions.remove(session);
+            }
+        }
+        if on_demand_changed {
+            state.dirty = true;
+        }
+        let mut new_invalid = Vec::new();
+        for pattern in invalid {
+            let reported = state
+                .invalid_reported
+                .entry(session.to_string())
+                .or_default();
+            if reported.insert(pattern.clone()) {
+                new_invalid.push(pattern);
+            }
+        }
+        let reset_this_step = state.reset_pending;
+        if reset_this_step {
+            state.reset_pending = false;
+        }
+        let old_visible = state.visible.get(session).cloned().unwrap_or_default();
+        let mut reason = if reset_this_step {
+            Some("reset".to_string())
+        } else {
+            state.pending_reason.remove(session)
+        };
+        if old_visible != visible {
+            state.visible.insert(session.to_string(), visible.clone());
+            if reason.is_none() {
+                reason = Some(if evicted.is_empty() {
+                    "pinned".to_string()
+                } else {
+                    "load".to_string()
+                });
+            }
+            state.dirty = true;
+        } else if reason.is_none() && !evicted.is_empty() {
+            reason = Some("load".to_string());
+        }
+        let should_save = state.dirty;
+        drop(state);
+        for pattern in new_invalid {
+            self.record(
+                session,
+                "tool.scope",
+                json!({
+                    "reason": "invalid",
+                    "pinned": pattern,
+                    "message": "pinned tool is not in this agent's capability scope",
+                }),
+            );
+        }
+        if let Some(reason) = reason {
+            self.record(
+                session,
+                "tool.scope",
+                json!({
+                    "reason": reason,
+                    "tools": visible,
+                    "count": visible.len(),
+                    "bytes": bytes,
+                    "on_demand": on_demand.len(),
+                    "evicted": evicted,
+                }),
+            );
+        }
+        if should_save {
+            self.save_tool_scopes_if_dirty();
+        }
+        base.select(visible)
+    }
+
+    /// Persist the on-demand scope state only when it changed (debounced to
+    /// scope/mutation boundaries rather than every tool call).
+    fn save_tool_scopes_if_dirty(&self) {
+        let body = {
+            let mut state = self
+                .tool_scopes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !state.dirty {
                 return;
+            }
+            state.dirty = false;
+            let value = json!({
+                "version": 2,
+                "digest": state.digest,
+                "caps": state.caps,
+                "sessions": state.sessions,
+            });
+            match serde_json::to_string(&value) {
+                Ok(body) => body,
+                Err(err) => {
+                    state.dirty = true;
+                    eprintln!("agentd: cannot serialize tool scopes: {err}");
+                    return;
+                }
             }
         };
         let tmp = self.tool_scopes_path.with_extension("json.tmp");
         if let Err(err) = std::fs::write(&tmp, body) {
             eprintln!("agentd: cannot persist tool scopes: {err}");
+            if let Ok(mut state) = self.tool_scopes.lock() {
+                state.dirty = true;
+            }
             return;
         }
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         let _ = std::fs::rename(&tmp, &self.tool_scopes_path);
+    }
+
+    /// Ensure a capability-allowed but currently hidden tool is promoted into
+    /// the visible on-demand set; return an UNKNOWN_TOOL observation with a
+    /// tool.search hint and top-3 similar names otherwise.
+    fn ensure_tool_call_allowed(&self, session: &str, name: &str) -> Result<(), String> {
+        let base = self.base_tool_step();
+        if !base.allows(name) {
+            let similar = harnessos_toolhub::suggest_tools(name, base.names(), 3);
+            let hint = if similar.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; similar: {}",
+                    similar
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            self.record(
+                session,
+                "tool.denied",
+                json!({"tool": name, "reason": "UNKNOWN_TOOL", "similar": similar}),
+            );
+            return Err(format!(
+                "[{}] tool '{name}' is not available to this agent; call tool.search to find an allowed tool{hint}",
+                harnessos_toolhub::codes::UNKNOWN_TOOL
+            ));
+        }
+        let visible = self.tool_step_for_session(session);
+        if !visible.allows(name) {
+            let (added, evicted) = self.add_on_demand(session, &[name.to_string()], "auto_promote");
+            if added.is_empty() {
+                // Still allowed by capability; make it visible on the next step
+                // by forcing it into the on-demand list even if limits are zero.
+                let mut state = self
+                    .tool_scopes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let entry = state.sessions.entry(session.to_string()).or_default();
+                if !entry.iter().any(|existing| existing == name) {
+                    entry.push(name.to_string());
+                }
+                state
+                    .pending_reason
+                    .insert(session.to_string(), "auto_promote".to_string());
+                state.dirty = true;
+            }
+            let _ = evicted;
+        }
+        Ok(())
     }
 
     fn search_tools(&self, session: &str, arguments: &Value) -> Result<String, String> {
@@ -2345,27 +2692,56 @@ impl Agent {
             .and_then(Value::as_u64)
             .unwrap_or(5)
             .clamp(1, 10) as usize;
+        let load = arguments
+            .get("load")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let base = self.base_tool_step();
-        let entries = harnessos_toolhub::catalog_search(query, base.names(), limit);
+        let entries = harnessos_toolhub::catalog_search_in_step(&base, query, limit);
+        let names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
         let text = serde_json::to_string(&json!({
             "query": query,
             "tools": entries.iter().map(|entry| json!({
                 "name": entry.name,
                 "group": entry.group,
                 "summary": entry.summary,
+                "parameters": entry.parameters.iter().map(|parameter| format!(
+                    "{}{}:{}",
+                    parameter.name,
+                    if parameter.required { "" } else { "?" },
+                    parameter.schema_type
+                )).collect::<Vec<_>>(),
+                "required": entry.parameters.iter()
+                    .filter(|parameter| parameter.required)
+                    .map(|parameter| parameter.name.clone())
+                    .collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         }))
         .map_err(|err| format!("tool.search encode: {err}"))?;
-        let names: Vec<String> = entries.iter().map(|entry| entry.name.clone()).collect();
         self.record(
             session,
             "tool.scope",
             json!({
                 "reason": "search",
+                "query": query,
                 "tools": names,
                 "limit": limit,
+                "load": load,
             }),
         );
+        if load && !names.is_empty() {
+            let (added, evicted) = self.add_on_demand(session, &names, "load");
+            self.record(
+                session,
+                "tool.load",
+                json!({
+                    "reason": "search",
+                    "query": query,
+                    "tools": added,
+                    "evicted": evicted,
+                }),
+            );
+        }
         Ok(text)
     }
 
@@ -2378,12 +2754,6 @@ impl Agent {
             return Err("tool.load expects 1 to 8 names".to_string());
         }
         let base = self.base_tool_step();
-        let active = self
-            .tool_scopes
-            .lock()
-            .ok()
-            .and_then(|scopes| scopes.get(session).cloned())
-            .unwrap_or_default();
         let mut loaded = Vec::new();
         for name in names {
             let Some(name) = name.as_str() else {
@@ -2396,41 +2766,20 @@ impl Agent {
                 loaded.push(name.to_string());
             }
         }
-        // Explicitly loaded tools are kept in front so eviction of auto-routed
-        // tools never discards the model's explicit request.
-        let mut combined = loaded.clone();
-        for existing in active {
-            if !combined.iter().any(|name| name == &existing) {
-                combined.push(existing);
-            }
-        }
-        let mut evicted = Vec::new();
-        if loaded.len() > MAX_SCOPE_TOOLS {
-            return Err(format!(
-                "tool.load requests more than {MAX_SCOPE_TOOLS} tools"
-            ));
-        }
-        while combined.len() > MAX_SCOPE_TOOLS {
-            if let Some(name) = combined.pop() {
-                evicted.push(name);
-            }
-        }
-        if let Ok(mut scopes) = self.tool_scopes.lock() {
-            scopes.insert(session.to_string(), combined.clone());
-        }
-        self.save_tool_scopes();
+        let (added, evicted) = self.add_on_demand(session, &loaded, "load");
         self.record(
             session,
             "tool.load",
             json!({
                 "reason": "tool.load",
-                "tools": loaded,
+                "tools": added,
+                "requested": loaded,
                 "evicted": evicted,
-                "active": combined,
             }),
         );
         Ok(json!({
             "loaded": loaded,
+            "added": added,
             "evicted": evicted,
             "note": "loaded tools become available on the next model step",
         })
@@ -2445,10 +2794,9 @@ impl Agent {
         requested: &[String],
     ) -> Result<(), String> {
         let base = self.base_tool_step();
-        let base_names = base.names();
         let mut activated = Vec::new();
         for group in groups {
-            for name in base_names {
+            for name in base.names() {
                 if harnessos_toolhub::group(name) == group
                     && !activated.iter().any(|existing| existing == name)
                 {
@@ -2464,25 +2812,7 @@ impl Agent {
         if activated.is_empty() {
             return Ok(());
         }
-        let active = self
-            .tool_scopes
-            .lock()
-            .ok()
-            .and_then(|scopes| scopes.get(session).cloned())
-            .unwrap_or_default();
-        let mut combined = activated.clone();
-        for existing in active {
-            if !combined.iter().any(|name| name == &existing) {
-                combined.push(existing);
-            }
-        }
-        if combined.len() > MAX_SCOPE_TOOLS {
-            combined.truncate(MAX_SCOPE_TOOLS);
-        }
-        if let Ok(mut scopes) = self.tool_scopes.lock() {
-            scopes.insert(session.to_string(), combined.clone());
-        }
-        self.save_tool_scopes();
+        let (added, evicted) = self.add_on_demand(session, &activated, "skill");
         self.record(
             session,
             "tool.load",
@@ -2490,8 +2820,9 @@ impl Agent {
                 "reason": "skill",
                 "skill": skill,
                 "groups": groups,
-                "tools": activated,
-                "active": combined,
+                "tools": added,
+                "requested": activated,
+                "evicted": evicted,
             }),
         );
         Ok(())
@@ -2505,6 +2836,17 @@ impl Agent {
             .filter(|value| !value.is_empty())
             .map(|value| format!("\nYour assigned role: {value}\n"))
             .unwrap_or_default();
+        let base = self.base_tool_step();
+        let search_hint = if base.allows("tool.search")
+            && base
+                .names()
+                .iter()
+                .any(|name| !CORE_TOOLS.contains(&name.as_str()))
+        {
+            "Нужного инструмента нет в списке — вызови tool.search и затем вызови найденный инструмент.\n"
+        } else {
+            ""
+        };
         let agent_tools = if tool_step.allows("agent.define") {
             // Applications (drafts with `ui`) are compiled only for the
             // built-in app-manager; the harnessd forge rejects a UI draft from
@@ -2535,7 +2877,7 @@ impl Agent {
              Use the tools provided in the native tool list when they are needed.\n\
              Call tools through the native tool-call interface; do not put tool calls in your final prose.\n\
              When finished, answer the user in plain text.\n\
-             {}{}\n\
+             {}{}{}\n\
              {}\n\
              Current UTC time: {}. Use it when the user asks about the time.\n\
              Rules: never invent tool output; keep answers short.\n\
@@ -2545,6 +2887,7 @@ impl Agent {
              errors in bash. Point to the System view or the host console.",
             goal,
             agent_tools,
+            search_hint,
             project_context,
             current_utc()
         )
@@ -3976,7 +4319,7 @@ impl Agent {
     }
 
     pub fn call_tool_direct(&self, session: &str, tool: &str, arguments: &Value) -> Value {
-        if !self.config.tools_enabled.iter().any(|name| name == tool) {
+        if !self.tool_enabled(tool) {
             return json!({
                 "status": "error",
                 "tool": tool,
@@ -4081,7 +4424,7 @@ impl Agent {
         explicit_requires_approval: bool,
     ) -> Value {
         let is_source = target == "source";
-        if !is_source && !self.config.tools_enabled.iter().any(|name| name == tool) {
+        if !is_source && !self.tool_enabled(tool) {
             return json!({
                 "status": "error",
                 "tool": tool,
@@ -4414,6 +4757,9 @@ impl Agent {
                 }
             }
             let tool_step = self.tool_step_for_session(&session);
+            let base_step = self.base_tool_step();
+            let tools_bytes = base_step.visible_wire_bytes(tool_step.names());
+            let on_demand_count = self.on_demand_count(&session);
             let tools = model_tools(
                 &tool_step,
                 self.agent_id.as_deref() == Some("a-app-manager"),
@@ -4424,12 +4770,17 @@ impl Agent {
             );
 
             let step_span = self.obs.as_ref().map(|obs| {
-                obs.start(
-                    trace_id,
-                    parent_span_id.as_deref(),
-                    "agent.step",
-                    self.span_attrs(&session, step),
-                )
+                let mut attrs = self.span_attrs(&session, step);
+                attrs.insert(
+                    "harness.tool.scope.count".to_string(),
+                    json!(tool_step.names().len()),
+                );
+                attrs.insert("harness.tool.scope.bytes".to_string(), json!(tools_bytes));
+                attrs.insert(
+                    "harness.tool.on_demand.count".to_string(),
+                    json!(on_demand_count),
+                );
+                obs.start(trace_id, parent_span_id.as_deref(), "agent.step", attrs)
             });
             parent_span_id = None;
             let request_len = messages.len();
@@ -4483,6 +4834,9 @@ impl Agent {
                     "model": active_model,
                     "configured_model": self.config.model.name,
                     "tools": tool_step.names(),
+                    "tools_count": tool_step.names().len(),
+                    "tools_bytes": tools_bytes,
+                    "on_demand_count": on_demand_count,
                     "prompt_hash": prompt_hash(&request_json),
                     "message_count": message_count,
                     "last_message": last_preview,
@@ -4498,6 +4852,9 @@ impl Agent {
                     "model": active_model,
                     "messages": messages.len(),
                     "tools": tool_step.names(),
+                    "tools_count": tool_step.names().len(),
+                    "tools_bytes": tools_bytes,
+                    "on_demand_count": on_demand_count,
                 }),
             );
             let attempt = if let Some(callback) = progress {
@@ -4762,11 +5119,17 @@ impl Agent {
                         };
                     }
                     let policy = self.policy();
-                    let pipeline = crate::tool_pipeline::ToolPipeline::new(&tool_step, &policy);
+                    let pipeline = crate::tool_pipeline::ToolPipeline::new(&base_step, &policy);
                     let access = self.access_for(&session);
                     let mut prepared = Vec::new();
                     let mut denial: Option<(usize, String)> = None;
                     for (index, call) in calls.iter().enumerate() {
+                        if let Err(observation) =
+                            self.ensure_tool_call_allowed(&session, &call.name)
+                        {
+                            denial = Some((index, observation));
+                            break;
+                        }
                         match pipeline.prepare(&call.name, &call.arguments) {
                             crate::tool_pipeline::PipelineDecision::Allow(ready) => {
                                 let decision = apply_access_mode(
@@ -4784,12 +5147,21 @@ impl Agent {
                                 }
                                 prepared.push(ready);
                             }
-                            crate::tool_pipeline::PipelineDecision::Deny(_) => {
+                            crate::tool_pipeline::PipelineDecision::Deny(error) => {
+                                let schema = if error.code == harnessos_toolhub::codes::ARGS_INVALID
+                                {
+                                    base_step
+                                        .compact_parameters(&call.name)
+                                        .map(|schema| format!("; schema: {schema}"))
+                                        .unwrap_or_default()
+                                } else {
+                                    String::new()
+                                };
                                 denial = Some((
                                     index,
                                     format!(
-                                        "batch denied: {} is not allowed in this step",
-                                        call.name
+                                        "batch denied: {} [{}] {}{}",
+                                        call.name, error.code, error.message, schema
                                     ),
                                 ));
                                 break;
@@ -4966,7 +5338,7 @@ impl Agent {
                                     Self::tool_call_id(&ready.name, &ready.arguments),
                                     ready.name.clone(),
                                     ready.arguments.clone(),
-                                    tool_step.concurrency_safe(&ready.name),
+                                    base_step.concurrency_safe(&ready.name),
                                 )
                             })
                             .collect();
@@ -5091,8 +5463,44 @@ impl Agent {
                         messages.push(ChatMessage::new("tool", &observation));
                         continue;
                     }
+                    if let Err(observation) = self.ensure_tool_call_allowed(&session, &name) {
+                        let call_id = Self::tool_call_id(&name, &arguments);
+                        let meta = harnessos_toolhub::presentation(&name, false);
+                        self.transcript(
+                            &session,
+                            TOOL_RESULT,
+                            json!({
+                                "tool": name,
+                                "ok": false,
+                                "tool_call_id": call_id,
+                                "meta": meta,
+                                "observation": observation,
+                            }),
+                        );
+                        emit(
+                            progress,
+                            json!({
+                                "event": "tool_result",
+                                "name": name,
+                                "tool_call_id": call_id,
+                                "ok": false,
+                                "meta": meta,
+                                "observation": &observation,
+                            }),
+                        );
+                        self.record(
+                            &session,
+                            "tool.result",
+                            json!({ "tool": name, "ok": false, "observation": observation }),
+                        );
+                        let _ = self.store().append(&session, "assistant", &reply.content);
+                        let _ = self.store().append(&session, "tool", &observation);
+                        messages.push(ChatMessage::new("assistant", &reply.content));
+                        messages.push(ChatMessage::new("tool", &observation));
+                        continue;
+                    }
                     if name == "ui.update" {
-                        if let Err(error) = tool_step.validate(&name, &arguments) {
+                        if let Err(error) = base_step.validate(&name, &arguments) {
                             let observation = format!(
                                 "invalid tool arguments [{}]: {}",
                                 error.code, error.message
@@ -5144,7 +5552,7 @@ impl Agent {
                         continue;
                     }
                     if name == "todo_write" {
-                        if let Err(error) = tool_step.validate(&name, &arguments) {
+                        if let Err(error) = base_step.validate(&name, &arguments) {
                             let observation = format!(
                                 "invalid tool arguments [{}]: {}",
                                 error.code, error.message
@@ -5173,7 +5581,7 @@ impl Agent {
                         continue;
                     }
                     if name == "ask_user" {
-                        if let Err(error) = tool_step.validate(&name, &arguments) {
+                        if let Err(error) = base_step.validate(&name, &arguments) {
                             let observation = format!(
                                 "invalid tool arguments [{}]: {}",
                                 error.code, error.message
@@ -5308,7 +5716,7 @@ impl Agent {
                         continue;
                     }
                     if matches!(name.as_str(), "agent.spawn" | "agent.call" | "agent.stop") {
-                        if let Err(error) = tool_step.validate(&name, &arguments) {
+                        if let Err(error) = base_step.validate(&name, &arguments) {
                             let observation = format!(
                                 "invalid tool arguments [{}]: {}",
                                 error.code, error.message
@@ -5430,17 +5838,30 @@ impl Agent {
                     // A2 pre-execution pipeline: admission, schema, policy and
                     // approval classification in one place.
                     let policy = self.policy();
-                    let pipeline = crate::tool_pipeline::ToolPipeline::new(&tool_step, &policy);
+                    let pipeline = crate::tool_pipeline::ToolPipeline::new(&base_step, &policy);
                     let (read, write, net, decision) = match pipeline.prepare(&name, &arguments) {
                         crate::tool_pipeline::PipelineDecision::Allow(call) => {
                             (call.read, call.write, call.net, Decision::Allow)
                         }
-                        crate::tool_pipeline::PipelineDecision::Deny(error) => (
-                            Vec::new(),
-                            Vec::new(),
-                            None,
-                            Decision::Deny(format!("[{}] {}", error.code, error.message)),
-                        ),
+                        crate::tool_pipeline::PipelineDecision::Deny(error) => {
+                            let schema = if error.code == harnessos_toolhub::codes::ARGS_INVALID {
+                                base_step
+                                    .compact_parameters(&name)
+                                    .map(|schema| format!("; schema: {schema}"))
+                                    .unwrap_or_default()
+                            } else {
+                                String::new()
+                            };
+                            (
+                                Vec::new(),
+                                Vec::new(),
+                                None,
+                                Decision::Deny(format!(
+                                    "[{}] {}{}",
+                                    error.code, error.message, schema
+                                )),
+                            )
+                        }
                         crate::tool_pipeline::PipelineDecision::RequireApproval {
                             call,
                             question,
@@ -6457,7 +6878,7 @@ fn token_allows_tool(caps: &TokenTools, name: &str) -> bool {
     if caps
         .tools
         .iter()
-        .any(|cap| cap == "*" || cap == name || (cap == "mcp.*" && name.starts_with("mcp.")))
+        .any(|cap| harnessos_toolhub::tool_grant_matches(cap, name))
     {
         return true;
     }
@@ -6954,36 +7375,109 @@ fn extract_json_object(text: &str) -> Option<Value> {
 
 /// Session grants persisted as `{session: [{tool, granted_ms, expires_ms, digest}]}`.
 /// Expired entries are dropped on load so a restart never revives a stale grant.
-fn load_tool_scopes(path: &Path) -> HashMap<String, Vec<String>> {
+fn token_caps_hash(caps: Option<&TokenTools>) -> String {
+    let Some(caps) = caps else {
+        return String::new();
+    };
+    let mut tools = caps.tools.clone();
+    tools.sort();
+    tools.dedup();
+    format!("spawn={};tools={}", caps.spawn, tools.join(","))
+}
+
+/// Read an explicit per-agent `pinned.json`. Returns `None` when the file is
+/// absent, `Some(list)` when it is valid, and an empty list for a malformed
+/// file (fail-closed visibility, logged).
+fn load_pinned_file(path: &str) -> Option<Vec<String>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            eprintln!("agentd: cannot read pinned file {path}: {err}");
+            return Some(Vec::new());
+        }
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(value) => {
+            let items = value
+                .get("pinned")
+                .and_then(Value::as_array)
+                .or_else(|| value.as_array());
+            let Some(items) = items else {
+                eprintln!("agentd: invalid pinned file {path}: missing pinned array");
+                return Some(Vec::new());
+            };
+            Some(
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(harnessos_toolhub::canonicalize_grant)
+                    .collect(),
+            )
+        }
+        Err(err) => {
+            eprintln!("agentd: invalid pinned file {path}: {err}");
+            Some(Vec::new())
+        }
+    }
+}
+
+/// Effective pinned tools: per-agent `<state>/pinned.json` replaces the global
+/// `[tools] pinned` list; a missing file falls back to the global default.
+fn load_pinned(config: &Config) -> Vec<String> {
+    if let Ok(path) = std::env::var("HARNESS_AGENT_PINNED_FILE") {
+        if !path.trim().is_empty() {
+            if let Some(pinned) = load_pinned_file(&path) {
+                return pinned;
+            }
+        }
+    }
+    config.tools_pinned.clone()
+}
+
+/// Load on-demand scope state. Returns `(digest, caps_hash, sessions, existed)`.
+/// Legacy flat `{session: [tools]}` files are intentionally treated as stale.
+fn load_tool_scopes(path: &Path) -> (String, String, HashMap<String, Vec<String>>, bool) {
     let Ok(text) = std::fs::read_to_string(path) else {
-        return HashMap::new();
+        return (String::new(), String::new(), HashMap::new(), false);
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
         eprintln!(
             "agentd: ignoring invalid tool-scopes file {}",
             path.display()
         );
-        return HashMap::new();
+        return (String::new(), String::new(), HashMap::new(), true);
     };
+    let Some(sessions) = value.get("sessions").and_then(Value::as_object) else {
+        return (String::new(), String::new(), HashMap::new(), true);
+    };
+    let digest = value
+        .get("digest")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let caps = value
+        .get("caps")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     let mut scopes = HashMap::new();
-    if let Some(map) = value.as_object() {
-        for (session, names) in map {
-            let names = names
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            if !names.is_empty() {
-                scopes.insert(session.clone(), names);
-            }
+    for (session, names) in sessions {
+        let names = names
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !names.is_empty() {
+            scopes.insert(session.clone(), names);
         }
     }
-    scopes
+    (digest, caps, scopes, true)
 }
 
 fn load_grants(path: &Path) -> Result<HashMap<String, Vec<Grant>>, String> {
@@ -7819,7 +8313,7 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_tool_scope_routes_and_loads_tools() {
+    fn scope_is_core_pinned_plus_on_demand_and_stays_stable() {
         let mut config = base_config();
         config.tools_enabled = vec![
             "tool.search",
@@ -7846,6 +8340,11 @@ mod tests {
         .into_iter()
         .map(str::to_string)
         .collect();
+        config.tools_pinned = vec![
+            "todo_write".to_string(),
+            "fs.read".to_string(),
+            "missing.tool".to_string(),
+        ];
         let agent = test_agent(
             config,
             "127.0.0.1:1".to_string(),
@@ -7857,16 +8356,40 @@ mod tests {
             .append(&session, "user", "поищи в интернете 1С:Документооборот")
             .expect("append");
         let step = agent.tool_step_for_session(&session);
-        assert!(step.allows("web.search"), "{:?}", step.names());
-        assert!(step.allows("tool.search"), "{:?}", step.names());
-        assert!(step.allows("tool.load"), "{:?}", step.names());
-        assert!(!step.allows("fs.write"), "{:?}", step.names());
-        assert!(step.names().len() <= MAX_SCOPE_TOOLS);
+        for expected in [
+            "tool.search",
+            "tool.load",
+            "ask_user",
+            "todo_write",
+            "fs.read",
+        ] {
+            assert!(
+                step.allows(expected),
+                "{expected} missing: {:?}",
+                step.names()
+            );
+        }
+        // Keyword routing is gone from the hot path; the phrase does not add web.
+        assert!(!step.allows("web.search"), "{:?}", step.names());
+        assert!(!step.allows("fs.edit"), "{:?}", step.names());
+        assert!(!step.allows("missing.tool"), "{:?}", step.names());
+        // Stable order + identical set on a repeated step (KV prefix invariant).
+        let again = agent.tool_step_for_session(&session);
+        assert_eq!(step.names(), again.names());
 
         let search = agent
             .search_tools(&session, &json!({"query": "интернет"}))
             .unwrap();
         assert!(search.contains("web.search"), "{search}");
+        assert!(search.contains("queries"), "{search}");
+        assert!(search.contains("required"), "{search}");
+        let load_search = agent
+            .search_tools(&session, &json!({"query": "интернет", "load": true}))
+            .unwrap();
+        assert!(load_search.contains("web.search"), "{load_search}");
+        let with_web = agent.tool_step_for_session(&session);
+        assert!(with_web.allows("web.search"), "{:?}", with_web.names());
+
         let denied = agent
             .search_tools(&session, &json!({"query": "удалить файл"}))
             .unwrap();
@@ -7875,8 +8398,7 @@ mod tests {
             .activate_skill_tools(&session, "harnessos-basics", &["files".to_string()], &[])
             .expect("skill groups");
         let skill_step = agent.tool_step_for_session(&session);
-        assert!(skill_step.allows("fs.read"), "{:?}", skill_step.names());
-        assert!(skill_step.names().len() <= MAX_SCOPE_TOOLS);
+        assert!(skill_step.allows("fs.edit"), "{:?}", skill_step.names());
         assert!(agent
             .load_tools(&session, &json!({"names": ["fs.delete"]}))
             .is_err());
@@ -7885,6 +8407,141 @@ mod tests {
             .expect("load");
         let expanded = agent.tool_step_for_session(&session);
         assert!(expanded.allows("fs.write"), "{:?}", expanded.names());
+
+        // A capability-allowed hidden tool is auto-promoted on demand.
+        agent
+            .ensure_tool_call_allowed(&session, "http.fetch")
+            .expect("capability allows http.fetch");
+        let promoted = agent.tool_step_for_session(&session);
+        assert!(promoted.allows("http.fetch"), "{:?}", promoted.names());
+
+        // Capability-unknown tools produce UNKNOWN_TOOL with a search hint.
+        let denied = agent
+            .ensure_tool_call_allowed(&session, "app.install")
+            .unwrap_err();
+        assert!(denied.contains("UNKNOWN_TOOL"), "{denied}");
+        assert!(denied.contains("tool.search"), "{denied}");
+    }
+
+    #[test]
+    fn pinned_file_replaces_global_and_malformed_is_closed() {
+        let dir = std::env::temp_dir().join(format!("harnessos-pinned-{}", nanos()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("pinned.json");
+        std::fs::write(&path, r#"{"pinned":["mcp.mcp-echo","fs.read"]}"#).expect("write");
+        let loaded = load_pinned_file(path.to_str().unwrap()).expect("file present");
+        assert_eq!(
+            loaded,
+            vec!["mcp.mcp-echo.*".to_string(), "fs.read".to_string()]
+        );
+        std::fs::write(&path, "not json").expect("write malformed");
+        let malformed = load_pinned_file(path.to_str().unwrap()).expect("file present");
+        assert!(malformed.is_empty(), "malformed pinned must fail closed");
+        assert!(load_pinned_file(dir.join("missing.json").to_str().unwrap()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_draft_fields_are_synchronized_with_the_draft_schema() {
+        let schema: Value =
+            serde_json::from_str(include_str!("../../../schemas/agent-draft.schema.json"))
+                .expect("agent draft schema");
+        let properties = schema["properties"].as_object().expect("properties");
+        for field in MODEL_DRAFT_FIELDS {
+            assert!(
+                properties.contains_key(field),
+                "MODEL_DRAFT_FIELDS mentions unknown draft field {field}"
+            );
+        }
+        let schema_required: Vec<&str> = schema["required"]
+            .as_array()
+            .expect("schema required")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        for field in &schema_required {
+            assert!(
+                MODEL_DRAFT_FIELDS.contains(field),
+                "schema requires {field} but MODEL_DRAFT_FIELDS does not"
+            );
+        }
+    }
+
+    #[test]
+    fn on_demand_limit_evicts_oldest_but_never_pinned_or_core() {
+        let mut config = base_config();
+        config.tools_enabled = vec![
+            "tool.search",
+            "tool.load",
+            "ask_user",
+            "web.search",
+            "http.fetch",
+            "git.fetch",
+            "fs.read",
+            "todo_write",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        config.tools_pinned = vec!["fs.read".to_string()];
+        config.tools_max_on_demand = 2;
+        config.tools_scope_budget_bytes = 6000;
+        let agent = test_agent(
+            config,
+            "127.0.0.1:1".to_string(),
+            temp_path("toold", "sock"),
+        );
+        let session = agent.store().create_session("test-model").expect("session");
+        agent
+            .load_tools(&session, &json!({"names": ["web.search", "http.fetch"]}))
+            .expect("load two");
+        let step = agent.tool_step_for_session(&session);
+        assert!(step.allows("web.search") && step.allows("http.fetch"));
+        assert!(step.allows("fs.read") && step.allows("tool.search"));
+        agent
+            .load_tools(&session, &json!({"names": ["git.fetch"]}))
+            .expect("load third");
+        let step = agent.tool_step_for_session(&session);
+        assert!(
+            !step.allows("web.search"),
+            "oldest evicted: {:?}",
+            step.names()
+        );
+        assert!(step.allows("http.fetch") && step.allows("git.fetch"));
+        assert!(step.allows("fs.read"), "pinned never evicted");
+        assert!(step.allows("tool.search"), "core never evicted");
+    }
+
+    #[test]
+    fn scope_budget_evicts_on_demand_not_pinned() {
+        let mut config = base_config();
+        config.tools_enabled = vec![
+            "tool.search",
+            "tool.load",
+            "ask_user",
+            "web.search",
+            "http.fetch",
+            "fs.read",
+            "todo_write",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        config.tools_pinned = vec!["fs.read".to_string()];
+        config.tools_scope_budget_bytes = 512;
+        let agent = test_agent(
+            config,
+            "127.0.0.1:1".to_string(),
+            temp_path("toold", "sock"),
+        );
+        let session = agent.store().create_session("test-model").expect("session");
+        agent
+            .load_tools(&session, &json!({"names": ["web.search", "http.fetch"]}))
+            .expect("load");
+        let step = agent.tool_step_for_session(&session);
+        assert!(step.allows("fs.read"), "pinned survives the soft budget");
+        assert!(!step.allows("web.search"), "{:?}", step.names());
+        assert!(!step.allows("http.fetch"), "{:?}", step.names());
     }
 
     #[test]
@@ -8740,6 +9397,9 @@ mod tests {
             .expect("step span");
         assert_eq!(step["trace_id"], trace);
         assert_eq!(step["parent_span_id"], root["span_id"]);
+        assert!(step["attributes"]["harness.tool.scope.count"].is_u64());
+        assert!(step["attributes"]["harness.tool.scope.bytes"].is_u64());
+        assert!(step["attributes"]["harness.tool.on_demand.count"].is_u64());
         let _ = std::fs::remove_file(log);
     }
 
@@ -8910,8 +9570,8 @@ mod tests {
             ),
             llm_body(r#"{"answer":"ok"}"#, 3, 1),
         ]);
-        let toold = MockToold::start("4");
-        let agent = test_agent(base_config(), llm.addr.clone(), toold.socket.clone());
+        // The batch is denied before execution, so no toold server is needed.
+        let agent = test_agent(base_config(), llm.addr.clone(), temp_path("toold", "sock"));
         match agent.chat(None, "batch") {
             Outcome::Final { answer, .. } => assert_eq!(answer, "ok"),
             other => panic!("expected final, got {other:?}"),
@@ -8919,13 +9579,13 @@ mod tests {
         let bodies = llm.bodies();
         assert_eq!(bodies.len(), 2);
         let second = &bodies[1];
-        assert!(second.contains("batch denied: skill"), "{second}");
+        assert!(second.contains("UNKNOWN_TOOL"), "{second}");
+        assert!(second.contains("tool.search"), "{second}");
         assert!(second.contains("batch not executed"), "{second}");
         assert!(
             !second.contains("did not produce a result"),
             "agentd must supply one result per call: {second}"
         );
-        toold.join();
         llm.join();
     }
 
@@ -9459,6 +10119,18 @@ mod tests {
         assert!(token_allows_tool(&caps, "fs.read"));
         assert!(token_allows_tool(&caps, "mcp.echo.echo"));
         assert!(token_allows_tool(&caps, "agent.define"));
+        let granular = TokenTools {
+            tools: vec!["mcp.mcp-echo.echo".to_string()],
+            spawn: false,
+        };
+        assert!(token_allows_tool(&granular, "mcp.mcp-echo.echo"));
+        assert!(!token_allows_tool(&granular, "mcp.mcp-echo.other"));
+        let server = TokenTools {
+            tools: vec!["mcp.mcp-echo.*".to_string()],
+            spawn: false,
+        };
+        assert!(token_allows_tool(&server, "mcp.mcp-echo.echo"));
+        assert!(!token_allows_tool(&server, "mcp.other.echo"));
         assert!(token_allows_tool(&caps, "ui.update"));
         assert!(!token_allows_tool(&caps, "http.fetch"));
         assert!(!token_allows_tool(&caps, "pkg.install"));

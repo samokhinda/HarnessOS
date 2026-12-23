@@ -235,6 +235,26 @@
           "items": {
             "type": "string"
           }
+        },
+        "pinned": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*|[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)*(\\.\\*)?)$"
+          }
+        },
+        "max_on_demand": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64,
+          "default": 8
+        },
+        "scope_budget_bytes": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 1048576,
+          "default": 6000
         }
       }
     },

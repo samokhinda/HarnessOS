@@ -231,6 +231,17 @@ impl McpManager {
 
     /// All MCP tool descriptors, namespaced as `mcp.<server>.<tool>`.
     pub fn descriptors(&self, registry: &Registry, net: &crate::server::NetPolicy) -> Vec<Value> {
+        self.descriptors_for(registry, net, None)
+    }
+
+    /// MCP descriptors for `servers` only (`None` = every installed MCP
+    /// server, `Some(empty)` = none). Unrequested servers are never started.
+    pub fn descriptors_for(
+        &self,
+        registry: &Registry,
+        net: &crate::server::NetPolicy,
+        servers: Option<&[String]>,
+    ) -> Vec<Value> {
         let mut result = Vec::new();
         let Ok(tools) = registry.list() else {
             return result;
@@ -241,6 +252,11 @@ impl McpManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for tool in tools.iter().filter(|tool| tool.manifest.transport == "mcp") {
             let server = tool.manifest.name.clone();
+            if let Some(servers) = servers {
+                if !servers.iter().any(|requested| requested == &server) {
+                    continue;
+                }
+            }
             let Ok(client) = self.ensure(&mut clients, registry, &server, net) else {
                 continue;
             };

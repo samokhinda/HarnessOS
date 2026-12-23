@@ -284,16 +284,37 @@ fn apply_allowed_tools(config: &mut harnessos_config::Config, allowed: &[String]
     // intersecting with the per-agent allowlist passed by harnessd. Without
     // this, `"*"` never matches a concrete tool name and all built-ins vanish
     // while external MCP tools remain.
-    if config.tools_enabled.iter().any(|tool| tool == "*") {
+    let global_wildcard = config.tools_enabled.iter().any(|tool| tool == "*");
+    if global_wildcard {
         config.tools_enabled = harnessos_toolhub::names()
             .into_iter()
             .map(ToString::to_string)
             .collect();
     }
     if allowed.iter().any(|tool| tool == "*") {
+        if global_wildcard {
+            config.tools_enabled.push("*".to_string());
+        }
         return;
     }
-    config.tools_enabled.retain(|tool| allowed.contains(tool));
+    config.tools_enabled.retain(|tool| {
+        allowed
+            .iter()
+            .any(|entry| harnessos_toolhub::tool_grant_matches(entry, tool))
+    });
+    // MCP grants are per-agent operator decisions. The global wildcard enables
+    // the namespace, but only an explicit entry in `allowed` makes it available.
+    if global_wildcard {
+        for entry in allowed {
+            let entry = harnessos_toolhub::canonicalize_grant(entry);
+            if entry.starts_with("mcp.")
+                && harnessos_toolhub::valid_tool_grant(&entry)
+                && !config.tools_enabled.iter().any(|tool| tool == &entry)
+            {
+                config.tools_enabled.push(entry);
+            }
+        }
+    }
 }
 
 fn usage() {
@@ -796,5 +817,6 @@ mod tests {
             .any(|tool| tool == "agent.define"));
         assert!(!config.tools_enabled.iter().any(|tool| tool == "bash"));
         assert!(!config.tools_enabled.iter().any(|tool| tool == "*"));
+        assert!(config.tools_enabled.iter().any(|tool| tool == "mcp.*"));
     }
 }

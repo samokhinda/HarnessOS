@@ -1871,7 +1871,7 @@ fn memory_command(args: &[String]) -> ExitCode {
 fn agent_command(args: &[String]) -> ExitCode {
     let Some(command) = args.first().map(String::as_str) else {
         eprintln!(
-            "harnessctl: usage: harnessctl agent list|catalog|package|install|update|rollback|use|spawn|inspect|freeze|resume|stop|restart"
+            "harnessctl: usage: harnessctl agent list|catalog|package|install|update|rollback|use|spawn|inspect|pin|freeze|resume|stop|restart"
         );
         return ExitCode::from(2);
     };
@@ -2122,6 +2122,38 @@ fn agent_command(args: &[String]) -> ExitCode {
         return match control_call_params("agent.remove", json!({"id": id})) {
             Ok(_) => {
                 println!("agent removed: {id}");
+                ExitCode::SUCCESS
+            }
+            Err(err) => fail(&err),
+        };
+    }
+    if command == "pin" {
+        let Some(id) = args.get(1).map(String::as_str) else {
+            eprintln!("harnessctl: agent pin <id> <tool...> | --clear");
+            return ExitCode::from(2);
+        };
+        let tools: Vec<String> = args[2..]
+            .iter()
+            .filter(|arg| !arg.starts_with("--"))
+            .filter(|arg| arg.as_str() != "clear")
+            .cloned()
+            .collect();
+        let pinned = if tools.is_empty() || args.iter().any(|arg| arg == "--clear") {
+            Value::Null
+        } else {
+            json!(tools)
+        };
+        return match control_call_params("agent.pinned", json!({"id": id, "pinned": pinned})) {
+            Ok(value) => {
+                let label = match value.get("pinned") {
+                    Some(Value::Array(items)) => items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    _ => "global default".to_string(),
+                };
+                println!("agent {id}: pinned = [{label}]");
                 ExitCode::SUCCESS
             }
             Err(err) => fail(&err),
@@ -5633,6 +5665,8 @@ fn print_help() {
     println!("  agent create <file>           sign locally (T3) and install");
     println!("  agent promote <id> --exposure user|ipc|none");
     println!("  agent tools                   tool catalog + effective approval");
+    println!("  agent pin <id> <tool...>      pin tools always visible to the model (per-agent)");
+    println!("  agent pin <id> --clear        clear per-agent pinned list (use global default)");
     println!("  agent grants [parent] [--revoke parent [digest]]  spawn grants");
     println!("  agent remove <id>             stop and delete a local agent");
     println!("  agent install <file>  verify signature and install manifest");

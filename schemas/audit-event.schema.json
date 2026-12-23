@@ -37,6 +37,7 @@
         "tool.load",
         "tool.result",
         "tool.scope",
+        "tool.denied",
         "policy.decision",
         "approval.request",
         "approval.granted",

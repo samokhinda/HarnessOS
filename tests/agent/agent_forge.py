@@ -145,6 +145,10 @@ def main():
         )
         assert "wall_ms = 5400000" in patched, patched[-400:]
         assert 'enabled = ["agent.define"]' in patched, patched[-400:]
+        pinned = run(
+            "harnessctl agent pin a-assistant agent.define", timeout=120
+        )
+        assert "agent a-assistant: pinned" in pinned, pinned[-400:]
         restarted = run("harnessctl agent restart a-assistant", timeout=60)
         assert "agent restart" in restarted, restarted[-400:]
         for _ in range(60):
@@ -248,6 +252,7 @@ def main():
             "sed -i '/^\\[tools\\]/,/^\\[/ s|^enabled = .*|enabled = "
             "[\"agent.spawn\"]|' /etc/harness.toml && "
             "grep '^enabled' /etc/harness.toml && "
+            "harnessctl agent pin a-assistant agent.spawn && "
             "harnessctl agent restart a-assistant",
             timeout=120,
         )

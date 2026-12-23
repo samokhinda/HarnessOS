@@ -148,6 +148,32 @@ toold list
 запускаются в песочнице; при отсутствии landlock/seccomp вызов отклоняется
 (fail-closed). Для разработки доступен `TOOLD_ALLOW_UNSANDBOXED=1`.
 
+### Видимый scope инструментов и гранты MCP
+
+По умолчанию модель видит только `tool.search`, `tool.load`, `ask_user` и список
+`pinned` от оператора. Глобальный дефолт задаётся `[tools] pinned` в `harness.toml`
+(`["todo_write"]`); `harnessctl agent pin <id> <tool...>` пишет
+`<agent-state>/pinned.json`, который заменяет глобальный список для этого агента.
+`pinned` вне capability агента отбрасывается и пишется событием
+`tool.scope reason=invalid`.
+
+Остальные инструменты загружаются по требованию: `tool.search` возвращает имена,
+summary и компактные параметры (опционально `load=true`), `tool.load` предзагружает
+1–8 имён, а вызов разрешённого capability, но невидимого инструмента
+авто-промотится после валидации схемы. Видимость — только оптимизация промпта;
+граница прав — capability (`tools.enabled` ∩ cap-токен). `[tools] max_on_demand` (8)
+и `scope_budget_bytes` (6000) ограничивают on-demand набор: вытесняется самый старый
+on-demand, но не core/pinned. On-demand состояние сбрасывается при смене digest
+манифеста или cap-токена.
+
+MCP-инструменты по умолчанию не выдаются. Оператор выдаёт `mcp.*`,
+`mcp.<server>.*` или `mcp.<server>.<tool>` (например в `tools.override.json` /
+настройках агента); драфт агента может повторить только подмножество грантов
+родителя. `toold tools/list` принимает фильтр `mcp_servers` и поднимает только
+запрошенные серверы; `harnessctl tools` по-прежнему показывает глобальный каталог
+MCP. `tools/tool_scope_report.py` считает tools/шаг, КБ/шаг и изменения scope по
+транскриптам; эталонные сценарии — в `tests/eval/tool_scope_scenarios.toml`.
+
 ## Аудит
 
 ```bash

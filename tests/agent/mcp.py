@@ -22,6 +22,9 @@ def main():
             raise GuestError(f"health did not become ok: {health[-600:]}")
         tools = guest.run("harnessctl tools", timeout=120)
         assert "mcp.mcp-echo.echo" in tools, tools[-1200:]
+        # Global catalog keeps MCP, but the default assistant has no grant.
+        inspect = guest.run("harnessctl agent inspect a-assistant", timeout=60)
+        assert "mcp." not in inspect, inspect[-1200:]
         result = guest.run(
             "harnessctl tool-call mcp.mcp-echo.echo '{\"text\":\"hello\"}'",
             timeout=120,

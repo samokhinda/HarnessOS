@@ -163,7 +163,27 @@ pub fn handle_line_with_identity(
                 items.extend(shell_descriptors());
                 items.extend(capabilities.jobs.descriptors());
                 items.extend(capabilities.files.descriptors());
-                items.extend(crate::mcp::McpManager::global().descriptors(registry, net));
+                let include_mcp = params
+                    .get("include_mcp")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if include_mcp {
+                    let requested: Option<Vec<String>> = params
+                        .get("mcp_servers")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(ToString::to_string)
+                                .collect()
+                        });
+                    items.extend(crate::mcp::McpManager::global().descriptors_for(
+                        registry,
+                        net,
+                        requested.as_deref(),
+                    ));
+                }
                 ok(id, json!({ "tools": items }))
             }
             Err(err) => error(id, -32000, err),

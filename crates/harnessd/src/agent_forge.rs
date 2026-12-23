@@ -567,10 +567,11 @@ fn compile_tools(
     let mut seen = Vec::new();
     let mut caps = Vec::new();
     for name in requested {
-        let name = name.trim().to_string();
-        if name.is_empty() {
+        let raw = name.trim().to_string();
+        if raw.is_empty() {
             continue;
         }
+        let name = harnessos_toolhub::canonicalize_grant(&raw);
         if seen.contains(&name) {
             continue;
         }
@@ -585,7 +586,27 @@ fn compile_tools(
         if !root && DENIED_TOOLS.contains(&name.as_str()) {
             return Err(format!("tool '{name}' is reserved for the operator"));
         }
-        if name == "mcp.*" {
+        if name.starts_with("mcp.") {
+            if !harnessos_toolhub::valid_tool_grant(&name) {
+                return Err(format!("invalid MCP grant '{name}'"));
+            }
+            // MCP is never self-granted: the child may only repeat a subset of
+            // the parent's explicit grants, even for the app-manager.
+            if let Some(parent_caps) = parent_caps {
+                let covered = parent_caps.as_slice().iter().any(|cap| {
+                    matches!(
+                        cap,
+                        Capability::Tool { name: parent }
+                            if harnessos_toolhub::tool_grant_covers(parent, &name)
+                    )
+                });
+                if !covered {
+                    return Err(format!(
+                        "tool '{name}' is not granted to you; allowed: {}",
+                        allowed_tools(parent_caps)
+                    ));
+                }
+            }
             seen.push(name.clone());
             caps.push(Capability::Tool { name });
             continue;
@@ -598,10 +619,13 @@ fn compile_tools(
         }
         if !manage_apps {
             if let Some(parent_caps) = parent_caps {
-                let covered = parent_caps
-                    .as_slice()
-                    .iter()
-                    .any(|cap| matches!(cap, Capability::Tool { name: parent } if parent == &name));
+                let covered = parent_caps.as_slice().iter().any(|cap| {
+                    matches!(
+                        cap,
+                        Capability::Tool { name: parent }
+                            if harnessos_toolhub::tool_grant_covers(parent, &name)
+                    )
+                });
                 if !covered {
                     return Err(format!(
                         "tool '{name}' is not granted to you; allowed: {}",
@@ -1248,6 +1272,81 @@ mod tests {
         assert!(tools.contains(&"pkg.install"), "{tools:?}");
         assert!(tools.contains(&"agent.define"), "{tools:?}");
         assert!(tools.contains(&"mcp.*"), "{tools:?}");
+    }
+
+    #[test]
+    fn agent_draft_cannot_self_grant_mcp_without_parent_grant() {
+        let err = compile_as_agent(json!({
+            "name": "mcp-thief",
+            "goal": "Ask for MCP tools the parent does not have",
+            "tools": ["mcp.mcp-echo.echo"],
+            "paths": ["/work"]
+        }))
+        .unwrap_err();
+        assert!(err.contains("not granted to you"), "{err}");
+        let err = compile_as_manager(json!({
+            "name": "mcp-manager-thief",
+            "goal": "App manager must not self-grant MCP wildcard",
+            "tools": ["mcp.*"],
+            "paths": ["/work"]
+        }))
+        .unwrap_err();
+        assert!(err.contains("not granted to you"), "{err}");
+    }
+
+    #[test]
+    fn mcp_grants_attenuate_from_parent_patterns() {
+        let worker = worker_coder_manifest().unwrap();
+        let mut parent = parent();
+        parent.spec.capabilities = {
+            let mut caps = parent.spec.capabilities.as_slice().to_vec();
+            caps.push(harnessos_agent_core::cap::Capability::Tool {
+                name: "mcp.mcp-echo.*".to_string(),
+            });
+            harnessos_agent_core::CapabilitySet::new(caps)
+        };
+        let principal = Principal::Agent {
+            id: &AgentId::parse("a-assistant").unwrap(),
+            caps: &parent.spec.capabilities,
+        };
+        let compiled = compile(
+            &json!({
+                "name": "mcp-child",
+                "goal": "Use one MCP tool granted to the parent",
+                "tools": ["mcp.mcp-echo"],
+                "paths": ["/work"]
+            }),
+            &principal,
+            Some(&parent),
+            &catalog(),
+        )
+        .unwrap();
+        let tools: Vec<&str> = compiled
+            .manifest
+            .spec
+            .capabilities
+            .as_slice()
+            .iter()
+            .filter_map(|cap| match cap {
+                Capability::Tool { name } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(tools.contains(&"mcp.mcp-echo.*"), "{tools:?}");
+        let err = compile(
+            &json!({
+                "name": "mcp-broad",
+                "goal": "Try to widen the parent's MCP grant",
+                "tools": ["mcp.*"],
+                "paths": ["/work"]
+            }),
+            &principal,
+            Some(&parent),
+            &catalog(),
+        )
+        .unwrap_err();
+        assert!(err.contains("not granted to you"), "{err}");
+        let _ = worker;
     }
 
     fn compile_as_manager(draft: Value) -> Result<CompiledDraft, String> {

@@ -244,6 +244,11 @@ def validate_harness(config: Dict[str, Any], p: Problems) -> None:
     approvals = _string_list(
         p, tools, "require_approval", "tools", TOOL_ENTRY_RE, required=False
     )
+    _string_list(p, tools, "pinned", "tools", TOOL_ENTRY_RE, required=False)
+    if "max_on_demand" in tools:
+        _integer(p, tools, "max_on_demand", "tools", 0, 64)
+    if "scope_budget_bytes" in tools:
+        _integer(p, tools, "scope_budget_bytes", "tools", 512, 1048576)
     for name in approvals:
         covered = any(
             entry == "*"
@@ -284,6 +289,13 @@ def validate_tool(manifest: Dict[str, Any], p: Problems, label: str) -> None:
     transport = _string(p, manifest, "transport", "tool")
     if transport is not None and transport not in {"stdio", "unix", "mcp"}:
         p.err("tool.transport", "must be 'stdio', 'unix' or 'mcp'")
+    if transport == "mcp":
+        tool_name = manifest.get("name")
+        if isinstance(tool_name, str) and "." in tool_name:
+            p.err(
+                "tool.name",
+                "MCP server names must not contain dots (tools are mcp.<server>.<tool>)",
+            )
     socket = _string(p, manifest, "socket", "tool", required=False)
     if transport == "unix" and socket is None:
         p.err("tool.socket", "required when transport = 'unix'")
@@ -378,6 +390,8 @@ def run_self_test() -> int:
     add_harness_case("autonomy L9", lambda c: c["system"].__setitem__("autonomy", "L9"))
     add_harness_case("relative model path", lambda c: c["model"].__setitem__("path", "model.gguf"))
     add_harness_case("empty enabled tools", lambda c: c["tools"].__setitem__("enabled", []))
+    add_harness_case("negative tools.max_on_demand", lambda c: c["tools"].__setitem__("max_on_demand", -1))
+    add_harness_case("pinned bad name", lambda c: c["tools"].__setitem__("pinned", ["1bad"]))
     add_harness_case("ctx too small", lambda c: c["model"].__setitem__("ctx", 8))
     add_harness_case("bad socket prefix", lambda c: c["model"].__setitem__("socket", "/tmp/llm.sock"))
     add_harness_case("negative budget", lambda c: c["budget"]["default"].__setitem__("wall_ms", 0))
@@ -387,6 +401,10 @@ def run_self_test() -> int:
     add_tool_case("net as string", lambda m: m["permissions"].__setitem__("net", "api.example.com"))
     add_tool_case("zero memory limit", lambda m: m["limits"].__setitem__("mem_mb", 0))
     add_tool_case("unix without socket", lambda m: m.__setitem__("transport", "unix"))
+    add_tool_case(
+        "MCP server name with dot",
+        lambda m: (m.__setitem__("transport", "mcp"), m.__setitem__("name", "mcp.echo")),
+    )
 
     failed = [name for name, caught in cases if not caught]
     if failed:

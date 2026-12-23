@@ -282,6 +282,67 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 )),
             }
         }
+        "agent.pinned" | "agent.pin" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.pinned requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let mut manager = match state.assistant.lock() {
+                Ok(manager) => manager,
+                Err(_) => {
+                    return reply(error(id, -32000, "agent manager lock poisoned".to_string()))
+                }
+            };
+            if params.get("pinned").is_none() {
+                return reply(ok(
+                    id,
+                    json!({
+                        "id": agent_id.as_str(),
+                        "pinned": manager.settings_json(&agent_id).ok().and_then(|value| value.get("pinned").cloned()).unwrap_or(Value::Null),
+                    }),
+                ));
+            }
+            let pinned = match params.get("pinned") {
+                Some(Value::Null) => None,
+                Some(Value::Array(items)) => {
+                    let mut names = Vec::new();
+                    for item in items {
+                        let Some(name) = item.as_str() else {
+                            return reply(error(
+                                id,
+                                -32602,
+                                "agent.pinned names must be strings".to_string(),
+                            ));
+                        };
+                        names.push(name.to_string());
+                    }
+                    Some(names)
+                }
+                Some(_) => {
+                    return reply(error(
+                        id,
+                        -32602,
+                        "agent.pinned expects an array or null".to_string(),
+                    ))
+                }
+                None => unreachable!(),
+            };
+            match manager.set_agent_pinned(&agent_id, pinned) {
+                Ok(value) => reply(ok(id, value)),
+                Err(err) => reply(error(id, -32004, err)),
+            }
+        }
         "agent.default_model.set" => {
             let Some(agent_id) = request
                 .get("params")
