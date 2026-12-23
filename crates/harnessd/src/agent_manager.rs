@@ -669,6 +669,10 @@ impl AgentManager {
     /// Installed UI contract for the GUI. Only public manifest fields are
     /// exposed: no capabilities, security scopes, paths or environment.
     /// Declared services for an installed agent manifest.
+    pub fn is_running(&self, id: &AgentId) -> bool {
+        self.processes.contains_key(id)
+    }
+
     pub fn service_specs(&self, id: &AgentId) -> Vec<harnessos_agent_core::manifest::ServiceSpec> {
         self.manifest_for(id)
             .ok()

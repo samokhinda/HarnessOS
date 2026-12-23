@@ -445,6 +445,33 @@ fn run(config_path: PathBuf, config: config::Config) -> ExitCode {
         runtime: runtime.clone(),
     });
 
+    // Bring up declared services for already-installed, running applications
+    // (reconcile after boot or a harnessd restart).
+    if let Ok(mut services) = app_services.lock() {
+        if let Ok(manager) = assistant.lock() {
+            let ids: Vec<harnessos_agent_core::AgentId> = manager
+                .catalog_json()
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            item.get("id")
+                                .and_then(serde_json::Value::as_str)
+                                .and_then(|id| harnessos_agent_core::AgentId::parse(id).ok())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            for id in ids {
+                let specs = manager.service_specs(&id);
+                if !specs.is_empty() {
+                    let _ = services.reconcile(&id, &specs, manager.is_running(&id));
+                }
+            }
+        }
+    }
+
     let mut last_heartbeat = Instant::now() - Duration::from_secs(5);
     println!("harnessd: ready");
 
