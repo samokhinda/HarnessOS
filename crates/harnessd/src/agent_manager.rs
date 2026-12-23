@@ -4576,12 +4576,12 @@ mod tests {
         let cleared = parse_pinned_setting(&json!({"pinned": null})).unwrap();
         assert_eq!(cleared, Some(None));
         assert_eq!(parse_pinned_setting(&json!({})).unwrap(), None);
-        let set = parse_pinned_setting(&json!({"pinned": ["mcp.mcp-echo", "fs.read", "fs.read"]}))
+        let set = parse_pinned_setting(&json!({"pinned": ["mcp.mcp-demo", "fs.read", "fs.read"]}))
             .unwrap();
         assert_eq!(
             set,
             Some(Some(vec![
-                "mcp.mcp-echo.*".to_string(),
+                "mcp.mcp-demo.*".to_string(),
                 "fs.read".to_string()
             ]))
         );
@@ -4820,13 +4820,13 @@ mod tests {
             .collect();
         let selected = vec![
             "fs.read".to_string(),
-            "mcp.mcp-echo".to_string(),
+            "mcp.mcp-demo".to_string(),
             "mcp.other.echo".to_string(),
         ];
         let tools = dynamic_tools_for("assistant", &signed, Some(&selected));
         assert!(tools.iter().any(|tool| tool == "fs.read"));
         assert!(
-            tools.iter().any(|tool| tool == "mcp.mcp-echo.*"),
+            tools.iter().any(|tool| tool == "mcp.mcp-demo.*"),
             "{tools:?}"
         );
         assert!(

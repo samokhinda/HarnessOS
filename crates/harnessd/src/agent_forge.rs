@@ -1280,7 +1280,7 @@ mod tests {
         let err = compile_as_agent(json!({
             "name": "mcp-thief",
             "goal": "Ask for MCP tools the parent does not have",
-            "tools": ["mcp.mcp-echo.echo"],
+            "tools": ["mcp.mcp-demo.echo"],
             "paths": ["/work"]
         }))
         .unwrap_err();
@@ -1302,7 +1302,7 @@ mod tests {
         parent.spec.capabilities = {
             let mut caps = parent.spec.capabilities.as_slice().to_vec();
             caps.push(harnessos_agent_core::cap::Capability::Tool {
-                name: "mcp.mcp-echo.*".to_string(),
+                name: "mcp.mcp-demo.*".to_string(),
             });
             harnessos_agent_core::CapabilitySet::new(caps)
         };
@@ -1314,7 +1314,7 @@ mod tests {
             &json!({
                 "name": "mcp-child",
                 "goal": "Use one MCP tool granted to the parent",
-                "tools": ["mcp.mcp-echo"],
+                "tools": ["mcp.mcp-demo"],
                 "paths": ["/work"]
             }),
             &principal,
@@ -1333,7 +1333,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(tools.contains(&"mcp.mcp-echo.*"), "{tools:?}");
+        assert!(tools.contains(&"mcp.mcp-demo.*"), "{tools:?}");
         let err = compile(
             &json!({
                 "name": "mcp-broad",

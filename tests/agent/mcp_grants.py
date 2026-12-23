@@ -4,9 +4,9 @@
 Checks:
   1. the default assistant has no mcp.* capability and no MCP process running;
   2. without an override the model request contains no mcp.* tool;
-  3. after an operator override with mcp.mcp-echo.* (server wildcard) the
+  3. after an operator override with mcp.mcp-demo.* (server wildcard) the
      server is listed lazily and the granted tool can be pinned/visible;
-  4. an exact mcp.mcp-echo.echo grant works too;
+  4. an exact mcp.mcp-demo.echo grant works too;
   5. the server starts only when an allowed model step asks toold for it.
 """
 import json
@@ -70,8 +70,8 @@ def run_prompt(guest, prompt, timeout=900):
 
 
 def mcp_running(guest):
-    out = guest.run("ps | grep -v grep | grep mcp-echo || true", timeout=30)
-    return "mcp-echo" in out
+    out = guest.run("ps | grep -v grep | grep mcp-demo || true", timeout=30)
+    return "mcp-demo" in out
 
 
 def install_override(guest, grant):
@@ -101,22 +101,22 @@ def main():
         assert not mcp_running(guest), "MCP server started for a no-grant agent"
 
         # Server wildcard grant: virtual server grant expands to its tools.
-        install_override(guest, "mcp.mcp-echo.*")
-        guest.run("harnessctl agent pin a-assistant mcp.mcp-echo.echo", timeout=60)
+        install_override(guest, "mcp.mcp-demo.*")
+        guest.run("harnessctl agent pin a-assistant mcp.mcp-demo.echo", timeout=60)
         session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
         tools = wait_tools(guest, session)
-        assert "mcp.mcp-echo.echo" in tools, tools
+        assert "mcp.mcp-demo.echo" in tools, tools
         assert not any(
-            tool.startswith("mcp.") and tool != "mcp.mcp-echo.echo" for tool in tools
+            tool.startswith("mcp.") and tool != "mcp.mcp-demo.echo" for tool in tools
         ), tools
         assert mcp_running(guest), "allowed tools/list did not lazily start server"
 
         # Exact tool grant.
-        install_override(guest, "mcp.mcp-echo.echo")
-        guest.run("harnessctl agent pin a-assistant mcp.mcp-echo.echo", timeout=60)
+        install_override(guest, "mcp.mcp-demo.echo")
+        guest.run("harnessctl agent pin a-assistant mcp.mcp-demo.echo", timeout=60)
         session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
         tools = wait_tools(guest, session)
-        assert "mcp.mcp-echo.echo" in tools, tools
+        assert "mcp.mcp-demo.echo" in tools, tools
         print("mcp_grants: PASS (no default MCP, server wildcard, exact grant)")
         guest.poweroff()
     finally:

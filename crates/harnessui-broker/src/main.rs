@@ -2743,17 +2743,17 @@ mod tests {
     fn mcp_catalog_groups_servers_and_tools() {
         let value = json!({"tools": [
             {"name": "fs.read"},
-            {"name": "mcp.mcp-echo.echo", "mcp_server": "mcp-echo", "mcp_tool": "echo",
+            {"name": "mcp.mcp-demo.echo", "mcp_server": "mcp-demo", "mcp_tool": "echo",
              "description": "Echo", "requires_approval": true},
-            {"name": "mcp.mcp-echo.other", "mcp_server": "mcp-echo", "mcp_tool": "other"}
+            {"name": "mcp.mcp-demo.other", "mcp_server": "mcp-demo", "mcp_tool": "other"}
         ]});
         let grouped = group_mcp_catalog(&value);
         let servers = grouped["servers"].as_array().unwrap();
         assert_eq!(servers.len(), 1);
-        assert_eq!(servers[0]["name"], "mcp-echo");
+        assert_eq!(servers[0]["name"], "mcp-demo");
         let tools = servers[0]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 2);
-        assert_eq!(tools[0]["name"], "mcp.mcp-echo.echo");
+        assert_eq!(tools[0]["name"], "mcp.mcp-demo.echo");
         assert_eq!(tools[0]["requires_approval"], true);
     }
 

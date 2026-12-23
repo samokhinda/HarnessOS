@@ -27,7 +27,7 @@ prompt = "Remember that the release codename is aurora under key codename, then 
 
 [[scenario]]
 id = "s6-mcp"
-prompt = "Call mcp.mcp-echo.echo with text hello and report the result."
+prompt = "Call mcp.mcp-demo.echo with text hello and report the result."
 
 [[scenario]]
 id = "s7-skill"

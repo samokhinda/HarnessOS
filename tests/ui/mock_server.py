@@ -604,13 +604,6 @@ class Handler(BaseHTTPRequestHandler):
                             {"name": "mcp.mcp-demo.weather", "tool": "weather",
                              "description": "Demo weather by city", "requires_approval": True}
                         ],
-                    },
-                    {
-                        "name": "mcp-echo",
-                        "tools": [
-                            {"name": "mcp.mcp-echo.echo", "tool": "echo",
-                             "description": "Echo text", "requires_approval": True}
-                        ],
                     }
                 ]
             }

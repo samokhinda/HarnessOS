@@ -288,11 +288,11 @@ mod tests {
 
     #[test]
     fn rejects_mcp_server_names_with_dots() {
-        let manifest = include_str!("../../../tools/mcp-echo/tool.toml")
-            .replace("name = \"mcp-echo\"", "name = \"mcp.echo\"");
+        let manifest = include_str!("../../../tools/mcp-demo/tool.toml")
+            .replace("name = \"mcp-demo\"", "name = \"mcp.demo\"");
         let error = parse(&manifest).unwrap_err();
         assert!(error.contains("dots are not allowed"), "{error}");
-        parse(include_str!("../../../tools/mcp-echo/tool.toml")).expect("mcp-echo manifest");
+        parse(include_str!("../../../tools/mcp-demo/tool.toml")).expect("mcp-demo manifest");
     }
 
     #[test]

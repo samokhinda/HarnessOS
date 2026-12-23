@@ -367,7 +367,6 @@ install_tool tools/http-fetch http-fetch http.fetch
 install_tool tools/http-download http-download http.download
 install_tool tools/git-fetch git-fetch git.fetch
 install_tool tools/net-ping net-ping net.ping
-install_tool tools/mcp-echo mcp-echo mcp-echo
 install_tool tools/mcp-demo mcp-demo mcp-demo
 
 # LLM gateway (local llama-server on 8081, optional cloud profile).

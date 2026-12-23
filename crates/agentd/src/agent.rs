@@ -8536,11 +8536,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("harnessos-pinned-{}", nanos()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let path = dir.join("pinned.json");
-        std::fs::write(&path, r#"{"pinned":["mcp.mcp-echo","fs.read"]}"#).expect("write");
+        std::fs::write(&path, r#"{"pinned":["mcp.mcp-demo","fs.read"]}"#).expect("write");
         let loaded = load_pinned_file(path.to_str().unwrap()).expect("file present");
         assert_eq!(
             loaded,
-            vec!["mcp.mcp-echo.*".to_string(), "fs.read".to_string()]
+            vec!["mcp.mcp-demo.*".to_string(), "fs.read".to_string()]
         );
         std::fs::write(&path, "not json").expect("write malformed");
         let malformed = load_pinned_file(path.to_str().unwrap()).expect("file present");
@@ -10258,16 +10258,16 @@ mod tests {
         assert!(token_allows_tool(&caps, "mcp.echo.echo"));
         assert!(token_allows_tool(&caps, "agent.define"));
         let granular = TokenTools {
-            tools: vec!["mcp.mcp-echo.echo".to_string()],
+            tools: vec!["mcp.mcp-demo.echo".to_string()],
             spawn: false,
         };
-        assert!(token_allows_tool(&granular, "mcp.mcp-echo.echo"));
-        assert!(!token_allows_tool(&granular, "mcp.mcp-echo.other"));
+        assert!(token_allows_tool(&granular, "mcp.mcp-demo.echo"));
+        assert!(!token_allows_tool(&granular, "mcp.mcp-demo.other"));
         let server = TokenTools {
-            tools: vec!["mcp.mcp-echo.*".to_string()],
+            tools: vec!["mcp.mcp-demo.*".to_string()],
             spawn: false,
         };
-        assert!(token_allows_tool(&server, "mcp.mcp-echo.echo"));
+        assert!(token_allows_tool(&server, "mcp.mcp-demo.echo"));
         assert!(!token_allows_tool(&server, "mcp.other.echo"));
         assert!(token_allows_tool(&caps, "ui.update"));
         assert!(!token_allows_tool(&caps, "http.fetch"));

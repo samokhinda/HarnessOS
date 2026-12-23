@@ -2597,9 +2597,9 @@ mod tests {
         assert!(!tool_grant_covers("mcp.echo.echo", "mcp.echo.other"));
         assert!(tool_grant_covers("fs.read", "fs.read"));
         assert!(!tool_grant_covers("mcp.echo.*", "fs.read"));
-        assert!(valid_tool_grant("mcp.mcp-echo.*"));
-        assert!(valid_tool_grant("mcp.mcp-echo.echo"));
-        assert!(valid_tool_grant("mcp.mcp-echo"));
+        assert!(valid_tool_grant("mcp.mcp-demo.*"));
+        assert!(valid_tool_grant("mcp.mcp-demo.echo"));
+        assert!(valid_tool_grant("mcp.mcp-demo"));
         assert!(!valid_tool_grant("mcp..echo"));
         assert!(!valid_tool_grant("nope"));
     }
@@ -2607,7 +2607,7 @@ mod tests {
     #[test]
     fn catalog_search_uses_external_descriptions_and_parameters() {
         let step = ToolStep::from_names(["tool.search".to_string()]).with_external([json!({
-            "name": "mcp.mcp-echo.echo",
+            "name": "mcp.mcp-demo.echo",
             "description": "Echo greeting text back to the caller",
             "inputSchema": {"type":"object","properties":{"text":{"type":"string"}},"required":["text"]},
             "permissions": {"read": [], "write": [], "net": false},
@@ -2616,7 +2616,7 @@ mod tests {
         let hits = catalog_search_in_step(&step, "echo greeting", 5);
         let hit = hits
             .iter()
-            .find(|entry| entry.name == "mcp.mcp-echo.echo")
+            .find(|entry| entry.name == "mcp.mcp-demo.echo")
             .expect("MCP hit from real description");
         assert_eq!(hit.parameters.len(), 1);
         assert!(hit.parameters[0].required);
