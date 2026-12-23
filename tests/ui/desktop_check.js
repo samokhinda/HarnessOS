@@ -130,6 +130,7 @@ const assert = (cond, message) => { if (!cond) throw new Error(message); };
   await firstGroup.locator('.tool-group-collapse').click();
   assert(await firstGroup.locator('.tool-group-grid').isHidden(), 'tool group must collapse');
   assert(await page.locator('#agentEditPinnedList .tool-group-grid input').count() >= 4, 'pinned picker missing tools');
+  assert(await page.locator('#agentEditPinnedList .tool-group[data-group^="mcp:"]').count() === 0, 'MCP tools must not duplicate in the pinned picker');
   assert(await page.locator('#agentEditMcpList .tool-group[data-mcp-server=mcp-demo]').count() === 1, 'MCP server section missing');
   await page.click('#agentEditMcpConnect');
   assert(await page.locator('#agentEditMcpList .mcp-server-toggle:checked').count() === 1, 'MCP connect button did not select installed server');
