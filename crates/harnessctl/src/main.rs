@@ -244,6 +244,7 @@ fn main() -> ExitCode {
         Some("checkpoint") => checkpoint_command(&args[1..]),
         Some("storage") => storage_command(&args[1..]),
         Some("runtime") => runtime_command(&args[1..]),
+        Some("schedule") => schedule_ctl_command(&args[1..]),
         Some("transcript") => transcript_command(&args[1..]),
         Some("trace") => trace_command(&args[1..]),
         Some("jobs") => jobs_command(&args[1..]),
@@ -5432,6 +5433,45 @@ fn transcript_command(args: &[String]) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn schedule_ctl_command(args: &[String]) -> ExitCode {
+    let Some(command) = args.first().map(String::as_str) else {
+        eprintln!("harnessctl: usage: schedule list|status|run-now [prompt]");
+        return ExitCode::from(2);
+    };
+    match command {
+        "list" | "status" => match control_call("schedule.list") {
+            Ok(value) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => fail(&err),
+        },
+        "run-now" => {
+            let Some(prompt) = args.get(1) else {
+                eprintln!("harnessctl: schedule run-now <prompt>");
+                return ExitCode::from(2);
+            };
+            match control_call_params("schedule.run-now", json!({"prompt": prompt})) {
+                Ok(value) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => fail(&err),
+            }
+        }
+        other => {
+            eprintln!("harnessctl: unknown schedule action '{other}'");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn runtime_command(args: &[String]) -> ExitCode {

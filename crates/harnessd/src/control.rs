@@ -12,6 +12,7 @@ use harnessos_config::Config;
 use harnessos_llm::{LlmState, SharedLlmState};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -190,6 +191,25 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                     "storage manager lock poisoned".to_string(),
                 )),
             }
+        }
+        "schedule.list" | "schedule.status" => reply(ok(
+            id,
+            crate::schedule::list_json(Path::new("/var/lib/harness")),
+        )),
+        "schedule.run-now" => {
+            let Some(prompt) = request
+                .get("params")
+                .and_then(|params| params.get("prompt"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "schedule.run-now requires params.prompt".to_string(),
+                ));
+            };
+            crate::schedule::run_prompt(&state.assistant, prompt);
+            reply(ok(id, json!({ "accepted": true })))
         }
         "runtime.status" => match state.runtime.lock() {
             Ok(runtime) => reply(ok(id, runtime.status())),
