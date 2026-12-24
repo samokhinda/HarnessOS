@@ -3,7 +3,8 @@
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
-INSTALL="target/release/harness-install"
+INSTALL="${INSTALL:-target/release/harness-install}"
+ARTIFACTS="${ARTIFACTS:-image/out}"
 [ -x "$INSTALL" ] || { echo "models: build harness-install first"; exit 1; }
 for tool in awk cut debugfs sha256sum python3; do command -v "$tool" >/dev/null || { echo "models: missing $tool"; exit 1; }; done
 TMP="$(mktemp -d)"; PID=""
@@ -29,7 +30,7 @@ sha=$(sha256sum "$TMP/http/model.gguf" | cut -d' ' -f1)
 python3 -m http.server 18803 --bind 127.0.0.1 --directory "$TMP/http" >"$TMP/http.log" 2>&1 & PID=$!
 sleep 1
 truncate -s 3G "$TMP/target.img"
-"$INSTALL" --target "$TMP/target.img" --artifacts image/out --yes --force \
+"$INSTALL" --target "$TMP/target.img" --artifacts "$ARTIFACTS" --yes --force \
     --model-url http://127.0.0.1:18803/model.gguf --model-sha256 "$sha" \
     --model-mb 128 --model-name qwen3.5-4b --model-ctx 8192 \
     --model-mem-mb 6144 --model-threads 2 >/dev/null
@@ -44,7 +45,7 @@ debugfs -R "cat model.gguf" "$TMP/p5.img" 2>/dev/null | grep -q 'GGUF-CATALOG-TE
 mkdir -p "$TMP/local"; printf 'GGUF-LOCAL-TEST\n' > "$TMP/local/model.gguf"
 local_sha=$(sha256sum "$TMP/local/model.gguf" | cut -d' ' -f1)
 truncate -s 4G "$TMP/local-target.img"
-"$INSTALL" --target "$TMP/local-target.img" --artifacts image/out --yes --force \
+"$INSTALL" --target "$TMP/local-target.img" --artifacts "$ARTIFACTS" --yes --force \
     --model-file "$TMP/local/model.gguf" --model-sha256 "$local_sha" \
     --model-mb 128 --model-name local-model --model-ctx 8192 \
     --model-mem-mb 4096 --model-threads 2 >/dev/null
@@ -58,7 +59,7 @@ echo "models: offline file OK"
 truncate -s 4G "$TMP/timeout.img"
 start=$(date +%s)
 set +e
-timeout 40 "$INSTALL" --target "$TMP/timeout.img" --artifacts image/out --yes --force \
+timeout 40 "$INSTALL" --target "$TMP/timeout.img" --artifacts "$ARTIFACTS" --yes --force \
     --model-url http://10.255.255.1/model.gguf --download-timeout 2 --model-mb 128 \
     >"$TMP/timeout.log" 2>&1
 rc=$?

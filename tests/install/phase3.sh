@@ -3,7 +3,8 @@
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
-INSTALL="target/release/harness-install"
+INSTALL="${INSTALL:-target/release/harness-install}"
+ARTIFACTS="${ARTIFACTS:-image/out}"
 [ -x "$INSTALL" ] || { echo "phase3: build harness-install first"; exit 1; }
 for tool in debugfs curl sha256sum python3; do command -v "$tool" >/dev/null || { echo "phase3: missing $tool"; exit 1; }; done
 TMP="$(mktemp -d)"; PID=""
@@ -16,7 +17,7 @@ sha=$(sha256sum "$TMP/model/model.gguf" | cut -d' ' -f1)
 python3 -m http.server 18802 --bind 127.0.0.1 --directory "$TMP/model" >"$TMP/http.log" 2>&1 &
 PID=$!; sleep 1
 truncate -s 4G "$TMP/model-target.img"
-"$INSTALL" --target "$TMP/model-target.img" --artifacts image/out --yes --force \
+"$INSTALL" --target "$TMP/model-target.img" --artifacts "$ARTIFACTS" --yes --force \
     --slot-mb 512 --model-url http://127.0.0.1:18802/model.gguf --model-sha256 "$sha" --model-mb 64 >/dev/null
 dd if="$TMP/model-target.img" of="$TMP/p5.img" bs=1M skip=1217 count=64 status=none
 debugfs -R "cat model.gguf" "$TMP/p5.img" 2>/dev/null | grep -q "GGUF-PHASE3-TEST" || {
@@ -25,7 +26,7 @@ debugfs -R "cat model.gguf" "$TMP/p5.img" 2>/dev/null | grep -q "GGUF-PHASE3-TES
 echo "phase3: encrypted cloud provider"
 printf 'sk-phase3-test\n' > "$TMP/key"; printf 'correct horse battery\n' > "$TMP/pass"
 truncate -s 4G "$TMP/provider-target.img"
-"$INSTALL" --target "$TMP/provider-target.img" --artifacts image/out --yes --force \
+"$INSTALL" --target "$TMP/provider-target.img" --artifacts "$ARTIFACTS" --yes --force \
     --slot-mb 512 --model-mb 64 --provider gate --provider-protocol openai \
     --provider-label 'Gate Cloud' --provider-base-url https://api.example.com/v1 \
     --provider-key-file "$TMP/key" \

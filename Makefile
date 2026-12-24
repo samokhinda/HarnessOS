@@ -290,6 +290,15 @@ arm64-installer-test:
 	ISO_PATH=image/out-arm64/installer-arm64-auto.iso ./tests/install/iso_arm64.sh
 	rm -f image/out-arm64/installer-arm64-auto.iso
 
+arm64-install-models-test: arm64-installer
+	$(ARM64_DOCKER) env INSTALL=/work/build/arm64-installer/aarch64-unknown-linux-gnu/release/harness-install ARTIFACTS=/work/image/out-arm64 ./tests/install/models.sh
+
+arm64-install-phase3-test: arm64-installer
+	$(ARM64_DOCKER) env INSTALL=/work/build/arm64-installer/aarch64-unknown-linux-gnu/release/harness-install ARTIFACTS=/work/image/out-arm64 ./tests/install/phase3.sh
+
+arm64-install-firstboot-test: arm64-installer
+	./tests/install/firstboot_arm64.py
+
 arm64-installer-media-test:
 	./tests/install/media_arm64.sh
 
