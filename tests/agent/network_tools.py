@@ -16,6 +16,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+OUT = os.environ.get("OUT_DIR", os.path.join(REPO, "image", "out"))
 sys.path.insert(0, os.path.join(REPO, "tests", "guest"))
 from runner import Guest, GuestError  # noqa: E402
 
@@ -110,7 +111,7 @@ def main():
     copies = {}
     try:
         for name in ("models.img", "harnessos.img", "state.img"):
-            src = os.path.join(REPO, "image", "out", name)
+            src = os.path.join(OUT, name)
             if not os.path.exists(src):
                 continue
             copies[name] = tempfile.mktemp(prefix=f"network-tools-{name}-", suffix=".img")
