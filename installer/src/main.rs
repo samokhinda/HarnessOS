@@ -104,6 +104,7 @@ struct Options {
     work_mb: u64,
     model_mb: Option<u64>,
     dry_run: bool,
+    state_luks_image: Option<PathBuf>,
     hostname: String,
     ssh_key: Option<PathBuf>,
     model_url: Option<String>,
@@ -471,22 +472,41 @@ fn install(
         )?;
     }
     let state = stage.join("state.img");
-    cmd(
-        "truncate",
-        &["-s", &format!("{state_mb}M"), &state.to_string_lossy()],
-    )?;
-    cmd(
-        "mkfs.ext4",
-        &[
-            "-q",
-            "-F",
-            "-L",
-            "harnessos-state",
-            "-d",
-            &state_prepared.to_string_lossy(),
-            &state.to_string_lossy(),
-        ],
-    )?;
+    if let Some(luks_image) = &options.state_luks_image {
+        let metadata = fs::metadata(luks_image)
+            .map_err(|err| format!("state LUKS image {}: {err}", luks_image.display()))?;
+        if metadata.len() > state_mb * MIB {
+            return Err(format!(
+                "state LUKS image {} ({} MiB) exceeds --state-mb {state_mb}",
+                luks_image.display(),
+                metadata.len().div_ceil(MIB)
+            ));
+        }
+        fs::copy(luks_image, &state)
+            .map_err(|err| format!("copy state LUKS image {}: {err}", luks_image.display()))?;
+        if !options.providers.is_empty() || !options.default_profile.is_empty() {
+            eprintln!(
+                "harness-install: warning: state is a prebuilt LUKS image; provider/default-profile options are not written into it"
+            );
+        }
+    } else {
+        cmd(
+            "truncate",
+            &["-s", &format!("{state_mb}M"), &state.to_string_lossy()],
+        )?;
+        cmd(
+            "mkfs.ext4",
+            &[
+                "-q",
+                "-F",
+                "-L",
+                "harnessos-state",
+                "-d",
+                &state_prepared.to_string_lossy(),
+                &state.to_string_lossy(),
+            ],
+        )?;
+    }
 
     // Work layer: a dedicated ext4 partition so /work survives A/B updates.
     let work_prepared = stage.join("work-prepared");
@@ -974,6 +994,7 @@ fn parse_args() -> Result<Options, String> {
         work_mb: 512,
         model_mb: None,
         dry_run: false,
+        state_luks_image: None,
         hostname: "harnessos".to_string(),
         ssh_key: None,
         model_url: None,
@@ -1010,6 +1031,10 @@ fn parse_args() -> Result<Options, String> {
             "--work-mb" => options.work_mb = parse_u64(&next(&mut args, "--work-mb")?)?,
             "--model-mb" => options.model_mb = Some(parse_u64(&next(&mut args, "--model-mb")?)?),
             "--dry-run" => options.dry_run = true,
+            "--state-luks-image" => {
+                options.state_luks_image =
+                    Some(PathBuf::from(next(&mut args, "--state-luks-image")?))
+            }
             "--hostname" => options.hostname = next(&mut args, "--hostname")?,
             "--ssh-key-file" => {
                 options.ssh_key = Some(PathBuf::from(next(&mut args, "--ssh-key-file")?))
@@ -1111,7 +1136,7 @@ fn parse_args() -> Result<Options, String> {
             "--console" => options.console = next(&mut args, "--console")?,
             "--default-profile" => options.default_profile = next(&mut args, "--default-profile")?,
             "--help" | "-h" => {
-                println!("usage: harness-install --target /dev/disk [--artifacts DIR] [--force] [--yes] [--smoke] [--work-mb N] [--dry-run]");
+                println!("usage: harness-install --target /dev/disk [--artifacts DIR] [--force] [--yes] [--smoke] [--work-mb N] [--dry-run] [--state-luks-image FILE]");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument '{other}'")),
