@@ -5316,4 +5316,39 @@ mod tests {
             .count();
         assert_eq!(calc, 1);
     }
+
+    #[test]
+    fn migration_backup_preserves_legacy_state() {
+        // prepare_assistant_state chowns to the agent uid; only root can run
+        // this test (CI runs inside the Linux workspace container).
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("harness-migration-test-{}", now_ms()));
+        let dir = base.join("agents/a-assistant");
+        fs::create_dir_all(base.join("transcripts")).unwrap();
+        fs::write(base.join("sessions.db"), b"db").unwrap();
+        fs::write(base.join("transcripts/s1.jsonl"), b"tx").unwrap();
+        prepare_assistant_state(&base, &dir).unwrap();
+        assert_eq!(fs::read(dir.join("sessions.db")).unwrap(), b"db");
+        assert_eq!(fs::read(dir.join("transcripts/s1.jsonl")).unwrap(), b"tx");
+        let backups = fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("migration-backup-")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(backups.len(), 1);
+        let backup = backups[0].path();
+        assert_eq!(fs::read(backup.join("sessions.db")).unwrap(), b"db");
+        assert_eq!(
+            fs::read(backup.join("transcripts/s1.jsonl")).unwrap(),
+            b"tx"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
 }

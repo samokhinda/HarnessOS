@@ -302,6 +302,9 @@ arm64-install-firstboot-test: arm64-installer
 arm64-install-rollback-test: arm64-installer
 	./tests/install/rollback_arm64.py
 
+arm64-install-degraded-test: arm64-installer
+	./tests/install/degraded_arm64.py
+
 arm64-installer-media-test:
 	./tests/install/media_arm64.sh
 
