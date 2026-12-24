@@ -209,3 +209,12 @@ MIT — see [LICENSE](LICENSE).
 - The runtime layer `/usr/lib/harness/runtimes/<name>/<version>` is resolved by `harnessd` and exposed on the sandbox `PATH`; Rust/C toolchain binaries are supplied as Stage 3 runtime packages.
 - Per-agent network enforcement derives the egress allowlist from `Capability::Net` ∩ `policies.allow_net`.
 - Recurring `schedule.*` prompts are persisted per agent and advanced by `harnessd`.
+
+## Stage 2 — Install and First Boot
+- The installer writes GPT ESP + A/B + state + model + work (`--work-mb`), and installs HarnessBoot for installed-system A/B selection.
+- `--dry-run` prints the plan without touching the target; target size, mounted-device and partition-table checks guard against accidental overwrites.
+- x86_64 and ARM64 ISO/USB media support unattended (`AUTO=1`) and TUI installs; offline model files and online downloads are verified by sha256.
+- Installed systems keep `/work` and state across OTA apply, two failed boots and rollback; pre-migration state is backed up before legacy agent-state migration.
+- Optional LUKS2 state: `--state-luks-image` installs a prebuilt encrypted state image, unlocked with the key supplied via fw_cfg.
+- Release signing and SBOM verification (M5) are completed after Stage 3.
+
