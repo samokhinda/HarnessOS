@@ -47,6 +47,11 @@ grep -q "HARNESSOS_INSTALLER: auto target=.* status=0" "$WORK/install.log" \
 grep -q "HARNESSOS_INSTALLER: ISO mounted" "$WORK/install.log" \
     || { tail -n 40 "$WORK/install.log" >&2; die "installer did not find the ISO payload"; }
 log "installer: target written"
+if command -v sgdisk >/dev/null 2>&1; then
+    sgdisk -p "$TARGET" | grep -q "HarnessOS work" || die "work partition missing"
+else
+    docker run --rm -v "$REPO_ROOT:/work" harnessos-build         sgdisk -p "/work/image/out-arm64/install-test/target.img"         | grep -q "HarnessOS work" || die "work partition missing"
+fi
 
 cp "$VARS_SRC" "$WORK/boot-vars.fd"
 log "installer: boot installed disk (timeout ${BOOT_TIMEOUT}s)"

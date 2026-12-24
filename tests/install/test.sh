@@ -24,7 +24,15 @@ echo "install: too-small target rejected"
 
 truncate -s 4G "$TARGET"
 echo "install: target $TARGET"
+"$INSTALL" --target "$TARGET" --artifacts image/out --dry-run --work-mb 256     >"$LOG" 2>&1
+grep -q "work=256MiB" "$LOG" || { echo "install: dry-run plan missing work size" >&2; exit 1; }
+if sgdisk -p "$TARGET" | grep -q "HarnessOS A"; then
+    echo "install: dry-run modified the target" >&2
+    exit 1
+fi
 "$INSTALL" --target "$TARGET" --artifacts image/out --yes --force --smoke
+sgdisk -p "$TARGET" | grep -q "HarnessOS work" || {
+    echo "install: work partition missing" >&2; exit 1; }
 
 OVMF_CODE="/usr/share/OVMF/OVMF_CODE_4M.fd"
 OVMF_VARS="/usr/share/OVMF/OVMF_VARS_4M.fd"

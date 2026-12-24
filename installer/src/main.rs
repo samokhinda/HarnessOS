@@ -101,7 +101,9 @@ struct Options {
     esp_mb: u64,
     slot_mb: u64,
     state_mb: u64,
+    work_mb: u64,
     model_mb: Option<u64>,
+    dry_run: bool,
     hostname: String,
     ssh_key: Option<PathBuf>,
     model_url: Option<String>,
@@ -173,7 +175,8 @@ fn run() -> Result<(), String> {
     let esp_mb = options.esp_mb;
     let slot_mb = options.slot_mb;
     let state_mb = options.state_mb;
-    let total_mb = 1 + esp_mb + slot_mb + slot_mb + state_mb + model_mb + 1;
+    let work_mb = options.work_mb;
+    let total_mb = 1 + esp_mb + slot_mb + slot_mb + state_mb + model_mb + work_mb + 1;
     let target_size = target_size(&options.target)?;
     if target_size < total_mb * MIB {
         return Err(format!(
@@ -181,19 +184,39 @@ fn run() -> Result<(), String> {
             target_size / MIB
         ));
     }
+    if mounted_block_device(&options.target) {
+        return Err(format!(
+            "target {} is mounted; refusing to install over a mounted filesystem",
+            options.target.display()
+        ));
+    }
     if !options.force && has_partitions(&options.target) {
         return Err(
             "target already contains a partition table; use --force to overwrite".to_string(),
         );
     }
+    if options.dry_run {
+        println!(
+            "plan: target={} total={}MiB esp={}MiB slotA/B={}MiB state={}MiB model={}MiB work={}MiB",
+            options.target.display(),
+            total_mb,
+            esp_mb,
+            slot_mb,
+            state_mb,
+            model_mb,
+            work_mb
+        );
+        return Ok(());
+    }
     if !options.yes {
         println!(
-            "HarnessOS will ERASE {} and install: ESP {} MiB, A/B {} MiB, state {} MiB, model {} MiB",
+            "HarnessOS will ERASE {} and install: ESP {} MiB, A/B {} MiB, state {} MiB, model {} MiB, work {} MiB",
             options.target.display(),
             esp_mb,
             slot_mb,
             state_mb,
-            model_mb
+            model_mb,
+            work_mb
         );
         print!("Type 'yes' to continue: ");
         io::stdout().flush().ok();
@@ -211,7 +234,8 @@ fn run() -> Result<(), String> {
         fs::remove_dir_all(&stage).map_err(|err| err.to_string())?;
     }
     fs::create_dir_all(&stage).map_err(|err| err.to_string())?;
-    let result = install(&options, &stage, esp_mb, slot_mb, state_mb);
+    let _ = fs::set_permissions(&stage, fs::Permissions::from_mode(0o700));
+    let result = install(&options, &stage, esp_mb, slot_mb, state_mb, work_mb);
     let _ = fs::remove_dir_all(&stage);
     result
 }
@@ -244,6 +268,7 @@ fn install(
     esp_mb: u64,
     slot_mb: u64,
     state_mb: u64,
+    work_mb: u64,
 ) -> Result<(), String> {
     let a = &options.artifacts;
     let target_is_block = fs::metadata(&options.target)
@@ -447,6 +472,29 @@ fn install(
         ],
     )?;
 
+    // Work layer: a dedicated ext4 partition so /work survives A/B updates.
+    let work_prepared = stage.join("work-prepared");
+    fs::create_dir_all(&work_prepared).map_err(|err| err.to_string())?;
+    fs::write(work_prepared.join("ok.txt"), "hello from HarnessOS work\n")
+        .map_err(|err| format!("cannot write work marker: {err}"))?;
+    let work = stage.join("work.img");
+    cmd(
+        "truncate",
+        &["-s", &format!("{work_mb}M"), &work.to_string_lossy()],
+    )?;
+    cmd(
+        "mkfs.ext4",
+        &[
+            "-q",
+            "-F",
+            "-L",
+            "harnessos-work",
+            "-d",
+            &work_prepared.to_string_lossy(),
+            &work.to_string_lossy(),
+        ],
+    )?;
+
     log("partitioning target");
     let mut start = 1u64;
     let p1_start = start * 2048;
@@ -463,6 +511,9 @@ fn install(
     start += state_mb;
     let p5_start = start * 2048;
     let p5_end = p5_start + model_mb * 2048 - 1;
+    start += model_mb;
+    let p6_start = start * 2048;
+    let p6_end = p6_start + work_mb * 2048 - 1;
     cmd("sgdisk", &["-Z", &options.target.to_string_lossy()])?;
     cmd(
         "sgdisk",
@@ -499,6 +550,12 @@ fn install(
             "5:8300",
             "-c",
             "5:HarnessOS model",
+            "-n",
+            &format!("6:{p6_start}:{p6_end}"),
+            "-t",
+            "6:8300",
+            "-c",
+            "6:HarnessOS work",
             "-u",
             &format!("2:{uuid_a}"),
             "-u",
@@ -517,6 +574,7 @@ fn install(
     if let Some(model_image) = model_image {
         images.push((model_image, 1 + esp_mb + slot_mb + slot_mb + state_mb));
     }
+    images.push((work, 1 + esp_mb + slot_mb + slot_mb + state_mb + model_mb));
     for (image, offset_mb) in images {
         cmd(
             "dd",
@@ -536,9 +594,9 @@ fn install(
     cmd("sync", &[])?;
     cmd("sgdisk", &["-v", &options.target.to_string_lossy()])?;
     println!(
-        "installed HarnessOS to {} ({} MiB): ESP, A/B, state, model",
+        "installed HarnessOS to {} ({} MiB): ESP, A/B, state, model, work",
         options.target.display(),
-        1 + esp_mb + slot_mb + slot_mb + state_mb + model_mb + 1
+        1 + esp_mb + slot_mb + slot_mb + state_mb + model_mb + work_mb + 1
     );
     Ok(())
 }
@@ -897,7 +955,9 @@ fn parse_args() -> Result<Options, String> {
         esp_mb: 64,
         slot_mb: 256,
         state_mb: 128,
+        work_mb: 512,
         model_mb: None,
+        dry_run: false,
         hostname: "harnessos".to_string(),
         ssh_key: None,
         model_url: None,
@@ -931,7 +991,9 @@ fn parse_args() -> Result<Options, String> {
             "--esp-mb" => options.esp_mb = parse_u64(&next(&mut args, "--esp-mb")?)?,
             "--slot-mb" => options.slot_mb = parse_u64(&next(&mut args, "--slot-mb")?)?,
             "--state-mb" => options.state_mb = parse_u64(&next(&mut args, "--state-mb")?)?,
+            "--work-mb" => options.work_mb = parse_u64(&next(&mut args, "--work-mb")?)?,
             "--model-mb" => options.model_mb = Some(parse_u64(&next(&mut args, "--model-mb")?)?),
+            "--dry-run" => options.dry_run = true,
             "--hostname" => options.hostname = next(&mut args, "--hostname")?,
             "--ssh-key-file" => {
                 options.ssh_key = Some(PathBuf::from(next(&mut args, "--ssh-key-file")?))
@@ -1033,7 +1095,7 @@ fn parse_args() -> Result<Options, String> {
             "--console" => options.console = next(&mut args, "--console")?,
             "--default-profile" => options.default_profile = next(&mut args, "--default-profile")?,
             "--help" | "-h" => {
-                println!("usage: harness-install --target /dev/disk [--artifacts DIR] [--force] [--yes] [--smoke]");
+                println!("usage: harness-install --target /dev/disk [--artifacts DIR] [--force] [--yes] [--smoke] [--work-mb N] [--dry-run]");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument '{other}'")),
@@ -1041,6 +1103,18 @@ fn parse_args() -> Result<Options, String> {
     }
     if options.target.as_os_str().is_empty() {
         return Err("--target is required".to_string());
+    }
+    if options.esp_mb < 16 {
+        return Err("--esp-mb must be at least 16".to_string());
+    }
+    if options.slot_mb < 64 {
+        return Err("--slot-mb must be at least 64".to_string());
+    }
+    if options.state_mb < 16 {
+        return Err("--state-mb must be at least 16".to_string());
+    }
+    if options.work_mb < 16 {
+        return Err("--work-mb must be at least 16".to_string());
     }
     Ok(options)
 }
@@ -1074,14 +1148,48 @@ fn target_size(target: &Path) -> Result<u64, String> {
         .map_err(|_| "invalid target size".to_string())
 }
 
+fn mounted_block_device(target: &Path) -> bool {
+    let Ok(meta) = fs::metadata(target) else {
+        return false;
+    };
+    if !meta.file_type().is_block_device() {
+        return false;
+    }
+    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
+        return false;
+    };
+    let name = target.to_string_lossy();
+    mounts.lines().any(|line| {
+        line.split_whitespace()
+            .next()
+            .map(|device| device == name || device.starts_with(&format!("{name}")))
+            .unwrap_or(false)
+    })
+}
+
 fn has_partitions(target: &Path) -> bool {
-    Command::new("sgdisk")
+    let Ok(output) = Command::new("sgdisk")
         .args(["-p", &target.to_string_lossy()])
         .output()
-        .map(|output| {
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("Number")
-        })
-        .unwrap_or(false)
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut after_header = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("Number") {
+            after_header = true;
+            continue;
+        }
+        if after_header && trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn cmd(program: &str, args: &[&str]) -> Result<(), String> {

@@ -27,6 +27,8 @@ if ! grep -q "HARNESSOS_INSTALLER: auto target=.* status=0" "$LOG1"; then
     exit 1
 fi
 echo "iso: installed target"
+sgdisk -p "$TARGET" | grep -q "HarnessOS work" || {
+    echo "iso: work partition missing" >&2; exit 1; }
 cp /usr/share/OVMF/OVMF_VARS_4M.fd "$VARS2"
 set +e
 timeout 500 qemu-system-x86_64 -M pc -m 2G -smp 2 -accel tcg -cpu qemu64 \
