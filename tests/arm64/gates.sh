@@ -22,6 +22,14 @@ gates=(
     tests/agent/agent_cli.py
     tests/agent/model_switch.py
     tests/agent/session_resume.py
+    tests/agent/storage.py
+    tests/agent/checkpoint.py
+    tests/agent/services.py
+    tests/agent/mcp.py
+    tests/agent/mcp_grants.py
+    tests/agent/tool_scopes.py
+    tests/agent/network_tools.py
+    tests/agent/schedule.py
     tests/remote/test.py
 )
 
