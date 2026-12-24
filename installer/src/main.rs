@@ -17,7 +17,7 @@ const GRUB_MODULES_X86: &str = "part_gpt part_msdos fat ext2 normal linux boot c
 const GRUB_MODULES_ARM: &str = "part_gpt part_msdos fat ext2 normal linux fdt boot configfile search loadenv serial terminal test eval echo true";
 
 #[cfg(target_arch = "aarch64")]
-const DEFAULT_GRUB_CFG: &str = "image/grub/installed.cfg.arm64";
+const DEFAULT_GRUB_CFG: &str = "image/grub/grub.cfg.arm64";
 #[cfg(not(target_arch = "aarch64"))]
 const DEFAULT_GRUB_CFG: &str = "image/grub/grub.cfg";
 
@@ -30,11 +30,6 @@ const KERNEL_PAYLOAD: &str = "bzImage";
 const GRUB_EFI_TARGET: &str = "arm64-efi";
 #[cfg(not(target_arch = "aarch64"))]
 const GRUB_EFI_TARGET: &str = "x86_64-efi";
-
-#[cfg(target_arch = "aarch64")]
-const BOOT_EFI: &str = "BOOTAA64.EFI";
-#[cfg(not(target_arch = "aarch64"))]
-const BOOT_EFI: &str = "BOOTX64.EFI";
 
 #[cfg(target_arch = "aarch64")]
 const BOOT_EFI_DEST: &str = "::/EFI/BOOT/BOOTAA64.EFI";
@@ -140,7 +135,7 @@ fn run() -> Result<(), String> {
     let options = parse_args()?;
     verify_host_arch()?;
     let artifacts = &options.artifacts;
-    for required in [KERNEL_PAYLOAD, "models.img"] {
+    for required in [KERNEL_PAYLOAD, "models.img", "HarnessBoot.efi"] {
         if !artifacts.join(required).is_file() {
             return Err(format!("missing {}/{required}", artifacts.display()));
         }
@@ -316,48 +311,63 @@ fn install(
     let uuid_b = random_uuid()?;
     let template = fs::read_to_string(&options.grub_cfg)
         .map_err(|err| format!("cannot read {}: {err}", options.grub_cfg.display()))?;
-    let mut target_cfg = template
-        .replace("/dev/vda2", &format!("PARTUUID={uuid_a}"))
-        .replace("/dev/vda3", &format!("PARTUUID={uuid_b}"));
-    if options.console == "tty0" {
-        target_cfg = target_cfg.replace("console=tty0 console=ttyS0", "console=tty0");
-    } else if options.console == "serial" {
-        target_cfg = target_cfg.replace("console=tty0 console=ttyS0", "console=ttyS0");
+    let mut slot_cfgs = Vec::new();
+    for slot in ["a", "b"] {
+        let mut cfg = template
+            .replace("/dev/vda2", &format!("PARTUUID={uuid_a}"))
+            .replace("/dev/vda3", &format!("PARTUUID={uuid_b}"));
+        if options.console == "tty0" {
+            cfg = cfg.replace("console=tty0 console=ttyS0", "console=tty0");
+        } else if options.console == "serial" {
+            cfg = cfg.replace("console=tty0 console=ttyS0", "console=ttyS0");
+        }
+        if options.smoke {
+            cfg = cfg
+                .lines()
+                .map(|line| {
+                    if line.trim_start().starts_with("linux ") {
+                        format!("{line} harnessos.smoke=1")
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        let mut lines = Vec::new();
+        for line in cfg.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("load_env") {
+                lines.push("set default=".to_string() + if slot == "a" { "0" } else { "1" });
+            } else if trimmed.starts_with("save_env") {
+                continue;
+            } else {
+                lines.push(line.to_string());
+            }
+        }
+        let path = stage.join(format!("grub-{slot}.cfg"));
+        fs::write(&path, lines.join("\n")).map_err(|err| err.to_string())?;
+        slot_cfgs.push(path);
     }
-    if options.smoke {
-        // The installed ESP boots a GRUB standalone image (not HarnessBoot),
-        // so the smoke marker must be a kernel argument as well.
-        target_cfg = target_cfg
-            .lines()
-            .map(|line| {
-                if line.trim_start().starts_with("linux ") {
-                    format!("{line} harnessos.smoke=1")
-                } else {
-                    line.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    let target_cfg_path = stage.join("grub-target.cfg");
-    fs::write(&target_cfg_path, target_cfg).map_err(|err| err.to_string())?;
 
     log("building GRUB EFI");
-    cmd(
-        "grub-mkstandalone",
-        &[
-            "-O",
-            GRUB_EFI_TARGET,
-            "-o",
-            &stage.join(BOOT_EFI).to_string_lossy(),
-            "--modules",
-            grub_modules(),
-            "--locales=",
-            "--fonts=",
-            "--themes=",
-            &format!("boot/grub/grub.cfg={}", target_cfg_path.display()),
-        ],
-    )?;
+    for (slot, cfg) in ["a", "b"].iter().zip(slot_cfgs.iter()) {
+        cmd(
+            "grub-mkstandalone",
+            &[
+                "-O",
+                GRUB_EFI_TARGET,
+                "-o",
+                &stage.join(format!("grub-{slot}.efi")).to_string_lossy(),
+                "--modules",
+                grub_modules(),
+                "--locales=",
+                "--fonts=",
+                "--themes=",
+                &format!("boot/grub/grub.cfg={}", cfg.display()),
+            ],
+        )?;
+    }
     cmd(
         "grub-editenv",
         &[&stage.join("grubenv").to_string_lossy(), "create"],
@@ -378,8 +388,9 @@ fn install(
         &["-i", &esp.to_string_lossy(), "::/EFI", "::/EFI/BOOT"],
     )?;
     for (src, dst) in [
-        (stage.join(BOOT_EFI), BOOT_EFI_DEST),
-        (target_cfg_path.clone(), "::/EFI/BOOT/grub.cfg"),
+        (a.join("HarnessBoot.efi"), BOOT_EFI_DEST),
+        (stage.join("grub-a.efi"), "::/EFI/BOOT/grub-a.efi"),
+        (stage.join("grub-b.efi"), "::/EFI/BOOT/grub-b.efi"),
         (stage.join("grubenv"), "::/EFI/BOOT/grubenv"),
         (a.join(KERNEL_PAYLOAD), KERNEL_ESP_DEST),
     ] {

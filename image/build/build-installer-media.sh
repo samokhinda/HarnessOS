@@ -137,7 +137,7 @@ INIT
 chmod 0755 "$ROOTFS/init"
 
 mkdir -p "$STAGE/payload"
-cp "$OUT/bzImage" "$OUT/models.img" "$STAGE/payload/"
+cp "$OUT/bzImage" "$OUT/HarnessBoot.efi" "$OUT/models.img" "$STAGE/payload/"
 cp -a "$OUT/rootfs-a" "$OUT/rootfs-b" "$OUT/state-stage" "$STAGE/payload/"
 cp "$REPO_ROOT/image/grub/grub.cfg" "$STAGE/payload/grub.cfg"
 cp "$REPO_ROOT/installer/models.tsv" "$STAGE/payload/models.tsv"

@@ -208,7 +208,7 @@ GRUB
 
 cp "$OUT/bzImage" "$ISODIR/boot/bzImage"
 ( cd "$INITRD" && find . -print0 | cpio --null -o --format=newc 2>/dev/null | gzip -9 ) > "$ISODIR/boot/initrd.img"
-cp "$OUT/bzImage" "$OUT/models.img" "$ISODIR/payload/"
+cp "$OUT/bzImage" "$OUT/HarnessBoot.efi" "$OUT/models.img" "$ISODIR/payload/"
 cp -a "$OUT/rootfs-a" "$OUT/rootfs-b" "$OUT/state-stage" "$ISODIR/payload/"
 cp "$REPO_ROOT/image/grub/grub.cfg" "$ISODIR/payload/grub.cfg"
 cp "$REPO_ROOT/installer/models.tsv" "$ISODIR/payload/models.tsv"

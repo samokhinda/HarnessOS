@@ -4238,12 +4238,28 @@ fn prepare_assistant_state(base_state: &Path, dir: &Path) -> Result<(), String> 
     // One-time migration from the pre-P1.5 shared state. New state wins.
     let old_db = base_state.join("sessions.db");
     let new_db = dir.join("sessions.db");
-    if !new_db.exists() && old_db.exists() {
-        let _ = fs::copy(&old_db, &new_db);
-    }
     let old_transcripts = base_state.join("transcripts");
     let new_transcripts = dir.join("transcripts");
-    if !new_transcripts.exists() && old_transcripts.is_dir() {
+    let migrate_db = !new_db.exists() && old_db.exists();
+    let migrate_transcripts = !new_transcripts.exists() && old_transcripts.is_dir();
+    if migrate_db || migrate_transcripts {
+        // Keep the pre-migration state so a failed upgrade can be rolled back
+        // without losing sessions. Best effort: migration itself must still
+        // proceed if the backup cannot be written (e.g. read-only state).
+        let backup = base_state.join(format!("migration-backup-{}", now_ms()));
+        if fs::create_dir_all(&backup).is_ok() {
+            if migrate_db {
+                let _ = fs::copy(&old_db, backup.join("sessions.db"));
+            }
+            if migrate_transcripts {
+                let _ = copy_dir(&old_transcripts, &backup.join("transcripts"));
+            }
+        }
+    }
+    if migrate_db {
+        let _ = fs::copy(&old_db, &new_db);
+    }
+    if migrate_transcripts {
         let _ = copy_dir(&old_transcripts, &new_transcripts);
     }
     chown_tree(dir, AGENT_UID, AGENT_GID)?;

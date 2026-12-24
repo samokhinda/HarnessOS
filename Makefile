@@ -299,6 +299,9 @@ arm64-install-phase3-test: arm64-installer
 arm64-install-firstboot-test: arm64-installer
 	./tests/install/firstboot_arm64.py
 
+arm64-install-rollback-test: arm64-installer
+	./tests/install/rollback_arm64.py
+
 arm64-installer-media-test:
 	./tests/install/media_arm64.sh
 
