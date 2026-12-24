@@ -2513,6 +2513,26 @@ fn agent_command(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if command == "scope" {
+        let socket = format!("/run/harness/agents/{id}.sock");
+        let session = flag_value(args, "--session").map(|value| json!(value));
+        let params = json!({ "session": session });
+        let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "scope", "params": params });
+        return match rpc(&socket, &request, AGENT_TIMEOUT) {
+            Ok(response) => {
+                if let Some(error) = response.get("error") {
+                    return fail(&format!("agentd error: {error}"));
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string(&response["result"])
+                        .unwrap_or_else(|_| response["result"].to_string())
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => fail(&err),
+        };
+    }
     let (method, params) = match command {
         "inspect" => ("agent.inspect", json!({"id": id})),
         "freeze" => ("agent.freeze", json!({"id": id})),

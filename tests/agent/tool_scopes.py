@@ -34,6 +34,18 @@ def wait_ready(guest):
     raise GuestError("health timeout")
 
 
+def scope(guest):
+    out = guest.run("harnessctl agent scope a-assistant", timeout=60)
+    start = out.find("{")
+    if start < 0:
+        raise GuestError(f"agent scope returned no JSON: {out[-400:]}")
+    try:
+        value = json.loads(out[start:].splitlines()[0])
+    except json.JSONDecodeError:
+        raise GuestError(f"agent scope returned invalid JSON: {out[-400:]}")
+    return list(value.get("tools") or [])
+
+
 def transcript(guest, session):
     path = f"/var/lib/harness/agents/a-assistant/transcripts/{session}.jsonl"
     out = guest.run(f"cat {path} 2>/dev/null || true", timeout=30)
@@ -119,7 +131,9 @@ def main():
         ]
         scopes = {}
         for profile in requested:
-            tools = model_scope(guest, profile)
+            guest.run(f"harnessctl agent model a-assistant {profile}", timeout=60)
+            guest.run(f"harnessctl llm use {profile}", timeout=60)
+            tools = scope(guest)
             assert set(tools) == DEFAULT_VISIBLE, (
                 f"{profile}: default scope must be core+pinned, got {tools}"
             )
@@ -132,16 +146,14 @@ def main():
 
         # Per-agent pinned replaces the global list.
         guest.run("harnessctl agent pin a-assistant web.search", timeout=60)
-        session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
-        tools, _ = wait_request_tools(guest, session)
+        tools = scope(guest)
         assert "web.search" in tools, tools
         assert "todo_write" not in tools, f"pinned must replace global: {tools}"
         assert "tool.search" in tools and "tool.load" in tools, tools
 
         # A known tool outside capability is dropped and logged as invalid.
         guest.run("harnessctl agent pin a-assistant app.install", timeout=60)
-        session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
-        tools, _ = wait_request_tools(guest, session)
+        tools = scope(guest)
         assert "app.install" not in tools, tools
         audit = guest.run(
             "grep -Ec '\"reason\"[[:space:]]*:[[:space:]]*\"invalid\"' "
@@ -152,8 +164,7 @@ def main():
 
         # Clearing the per-agent list restores the global pinned default.
         guest.run("harnessctl agent pin a-assistant --clear", timeout=60)
-        session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
-        tools, _ = wait_request_tools(guest, session)
+        tools = scope(guest)
         assert set(tools) == DEFAULT_VISIBLE, tools
 
         print("tool_scopes: profiles:", {k: len(v) for k, v in scopes.items()})

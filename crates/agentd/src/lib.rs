@@ -773,6 +773,13 @@ fn handle_line(line: &str, agent: &Agent, peer_uid: Option<u32>) -> String {
             let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
             ok(id, agent.eval(limit))
         }
+        "scope" => {
+            let session = params.get("session").and_then(Value::as_str);
+            match agent.visible_tools(session) {
+                Ok(tools) => ok(id, json!({ "tools": tools })),
+                Err(err) => error(id, -32000, err),
+            }
+        }
         "ping" => ok(id, json!({ "pong": true })),
         "" => error(id, -32600, "missing method".to_string()),
         other => error(id, -32601, format!("method not found: {other}")),

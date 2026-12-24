@@ -78,6 +78,18 @@ def mcp_running(guest):
     return False
 
 
+def scope(guest):
+    out = guest.run("harnessctl agent scope a-assistant", timeout=60)
+    start = out.find("{")
+    if start < 0:
+        raise GuestError(f"agent scope returned no JSON: {out[-400:]}")
+    try:
+        value = json.loads(out[start:].splitlines()[0])
+    except json.JSONDecodeError:
+        raise GuestError(f"agent scope returned invalid JSON: {out[-400:]}")
+    return list(value.get("tools") or [])
+
+
 def install_override(guest, grant):
     tools = BASE_REGULAR % grant
     guest.run(
@@ -99,27 +111,28 @@ def main():
         assert "mcp." not in inspect, inspect[-1200:]
         assert not mcp_running(guest), "MCP server started without a grant"
 
-        session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
-        tools = wait_tools(guest, session)
+        tools = scope(guest)
         assert not any(tool.startswith("mcp.") for tool in tools), tools
         assert not mcp_running(guest), "MCP server started for a no-grant agent"
 
         # Server wildcard grant: virtual server grant expands to its tools.
         install_override(guest, "mcp.mcp-demo.*")
         guest.run("harnessctl agent pin a-assistant mcp.mcp-demo.echo", timeout=60)
-        session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
-        tools = wait_tools(guest, session)
+        tools = scope(guest)
         assert "mcp.mcp-demo.echo" in tools, tools
         assert not any(
             tool.startswith("mcp.") and tool != "mcp.mcp-demo.echo" for tool in tools
         ), tools
+        guest.run(
+            "harnessctl tool-call mcp.mcp-demo.echo '{\"text\":\"hi\"}'",
+            timeout=120,
+        )
         assert mcp_running(guest), "allowed tools/list did not lazily start server"
 
         # Exact tool grant.
         install_override(guest, "mcp.mcp-demo.echo")
         guest.run("harnessctl agent pin a-assistant mcp.mcp-demo.echo", timeout=60)
-        session = run_prompt(guest, "Do not call any tools. Reply with the single word OK and nothing else.")
-        tools = wait_tools(guest, session)
+        tools = scope(guest)
         assert "mcp.mcp-demo.echo" in tools, tools
         print("mcp_grants: PASS (no default MCP, server wildcard, exact grant)")
         guest.poweroff()

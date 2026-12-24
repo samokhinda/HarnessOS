@@ -2177,6 +2177,21 @@ impl Agent {
         grant
     }
 
+    /// Deterministic model-facing tool list for a session, without running the
+    /// LLM. Used by the console `agent scope` gate; creates the session when
+    /// absent so capability/pinned changes are reflected immediately.
+    pub fn visible_tools(&self, session: Option<&str>) -> Result<Vec<String>, String> {
+        let session = match session {
+            Some(id) => id.to_string(),
+            None => {
+                let profile = self.default_profile();
+                let model_name = profile_model_name(&profile, &self.config.model.name);
+                self.store().create_session(&model_name)?
+            }
+        };
+        Ok(self.tool_step_for_session(&session).names().to_vec())
+    }
+
     pub fn sessions(&self) -> i64 {
         self.store().sessions_count().unwrap_or(0)
     }
