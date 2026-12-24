@@ -16,7 +16,10 @@ IMAGE = os.environ.get("ARM64_BUILD_IMAGE", "harnessos-build-arm64")
 
 def main():
     os.environ["HARNESSOS_ARCH"] = "arm64"
-    target = tempfile.mktemp(prefix="harness-firstboot-arm64-", suffix=".img")
+    target = tempfile.mktemp(
+        prefix="harness-firstboot-arm64-", suffix=".img",
+        dir=os.path.join(REPO, "image", "out-arm64"),
+    )
     rel = os.path.relpath(target, REPO)
     try:
         subprocess.run(["truncate", "-s", "8G", target], check=True)
