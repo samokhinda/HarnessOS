@@ -1220,7 +1220,9 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                     "assistant registry lock poisoned".to_string(),
                 ));
             };
-            match manager.install_request(name, path, method == "app.update") {
+            let install_result = manager.install_request(name, path, method == "app.update");
+            drop(manager);
+            match install_result {
                 Ok(value) => {
                     if let Some(agent) = value.get("id").and_then(Value::as_str) {
                         if let Ok(agent_id) = AgentId::parse(agent) {
@@ -1289,6 +1291,7 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 "app.remove" => manager.remove_app(&agent_id),
                 _ => manager.promote_app(&agent_id),
             };
+            drop(manager);
             match result {
                 Ok(value) => {
                     if method == "app.remove" {
@@ -1339,11 +1342,16 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 .and_then(Value::as_str)
                 .unwrap_or("worker-coder");
             // Root launches a top-level agent: no parent, no capability borrow.
-            match manager.spawn_top_level(manifest) {
-                Ok(agent_id) => reply(ok(
-                    id,
-                    json!({ "id": agent_id.as_str(), "parent": Value::Null, "actor": "root" }),
-                )),
+            let spawn_result = manager.spawn_top_level(manifest);
+            drop(manager);
+            match spawn_result {
+                Ok(agent_id) => {
+                    reconcile_services(state, &agent_id, true);
+                    reply(ok(
+                        id,
+                        json!({ "id": agent_id.as_str(), "parent": Value::Null, "actor": "root" }),
+                    ))
+                }
                 Err(err) => reply(error(id, -32000, err)),
             }
         }
@@ -1616,6 +1624,7 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 "agent.revoke" => manager.revoke_agent(&agent_id),
                 _ => unreachable!(),
             };
+            drop(manager);
             match result {
                 Ok(()) => {
                     if matches!(method, "agent.stop" | "agent.revoke") {
