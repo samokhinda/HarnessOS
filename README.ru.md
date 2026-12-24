@@ -243,3 +243,11 @@ MIT — см. [LICENSE](LICENSE).
 - Опциональный LUKS2 state: `--state-luks-image` устанавливает заранее собранный зашифрованный state, ключ передаётся через fw_cfg.
 - Подпись релизов и проверка SBOM (M5) выполняются после Stage 3.
 
+## Stage 3 — Signed Packages
+- Единый trust store (`/etc/harness/trust`) сопоставляет `key_id` с Ed25519-ключом, проверяет kind (`agent`/`tool`/`runtime`) и поддерживает revoke/rotate, разделение dev/prod.
+- Команды `pkg verify/sign/pubkey`, `trust list/status/add/rotate/revoke/unrevoke` и типизированные ошибки (`missing_signature`, `unknown_key`, `wrong_kind`, `revoked_key`, `digest_mismatch`, `bad_signature`).
+- Архивы `.tool` требуют отсоединённую подпись `<file>.sig`, проверяемую до распаковки; verified install/update/rollback сохраняет предыдущую версию в скрытом backup.
+- Runtime-пакеты (`runtime.json` + подписанный архив) ставятся в `/var/lib/harness/runtimes` только после проверки и попадают в `PATH` песочницы; удаление запрещено, пока runtime нужен установленному агенту.
+- OCI install/update агента разрешает `dependencies` (version constraints, детект циклов) и автоматически ставит agent-зависимости из локального каталога; tool/runtime требования проверяются по установленным пакетам.
+- Пакетные операции пишут в audit `package.verify`, `package.install`, `package.update`, `package.rollback`, `package.remove`, `package.denied`; `pkg list/search/show` показывает key_id/digest/trust.
+

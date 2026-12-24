@@ -147,6 +147,8 @@ fn main() -> ExitCode {
         Some("memory") => memory_command(&args[1..]),
         Some("web") => web_command(&args[1..]),
         Some("app") => app_command(&args[1..]),
+        Some("pkg") => pkg_command(&args[1..]),
+        Some("trust") => trust_command(&args[1..]),
         Some("manifest") => manifest_command(&args[1..]),
         Some("approvals") => approvals(),
         Some("approve") => approve(&args[1..]),
@@ -1704,6 +1706,253 @@ fn app_command(args: &[String]) -> ExitCode {
         }
         Err(err) => fail(&err),
     }
+}
+
+fn pkg_command(args: &[String]) -> ExitCode {
+    let Some(command) = args.first().map(String::as_str) else {
+        eprintln!("harnessctl: usage: harnessctl pkg list|search|show|verify|sign|pubkey|install|update|remove|rollback ...");
+        return ExitCode::from(2);
+    };
+    let result = match command {
+        "list" => control_call_params("app.list", json!({})),
+        "search" => {
+            let Some(query) = args.get(1).map(String::as_str) else {
+                eprintln!("harnessctl: usage: harnessctl pkg search <query>");
+                return ExitCode::from(2);
+            };
+            control_call_params("app.search", json!({"query": query}))
+        }
+        "show" => {
+            let Some(query) = args.get(1).map(String::as_str) else {
+                eprintln!("harnessctl: usage: harnessctl pkg show <name|id>");
+                return ExitCode::from(2);
+            };
+            if query.starts_with("a-") {
+                control_call_params("app.show", json!({"id": query}))
+            } else {
+                control_call_params("app.show", json!({"name": query}))
+            }
+        }
+        "verify" => {
+            let Some(kind) = args.get(1).map(String::as_str) else {
+                eprintln!("harnessctl: usage: harnessctl pkg verify <agent|tool|runtime> <path>");
+                return ExitCode::from(2);
+            };
+            let Some(path) = args.get(2).map(String::as_str) else {
+                eprintln!("harnessctl: usage: harnessctl pkg verify <agent|tool|runtime> <path>");
+                return ExitCode::from(2);
+            };
+            return verify_package_local(kind, std::path::Path::new(path));
+        }
+        "sign" => {
+            let Some(kind) = args.get(1).map(String::as_str) else {
+                eprintln!("harnessctl: usage: harnessctl pkg sign <agent|tool|runtime> <path> --key-id ID --seed HEX");
+                return ExitCode::from(2);
+            };
+            let Some(path) = args.get(2).map(String::as_str) else {
+                eprintln!("harnessctl: usage: harnessctl pkg sign <agent|tool|runtime> <path> --key-id ID --seed HEX");
+                return ExitCode::from(2);
+            };
+            let (Some(key_id), Some(seed)) =
+                (flag_value(args, "--key-id"), flag_value(args, "--seed"))
+            else {
+                eprintln!("harnessctl: pkg sign requires --key-id and --seed");
+                return ExitCode::from(2);
+            };
+            let kind = match harnessos_packages::PackageKind::parse(kind) {
+                Ok(kind) => kind,
+                Err(err) => return fail(&err),
+            };
+            let seed = match harnessos_packages::seed_from_hex(seed) {
+                Ok(seed) => seed,
+                Err(err) => return fail(&format!("seed: {err}")),
+            };
+            match harnessos_packages::sign_package(kind, std::path::Path::new(path), key_id, &seed)
+            {
+                Ok(signature) => Ok(signature.to_json()),
+                Err(err) => Err(err.to_string()),
+            }
+        }
+        "pubkey" => {
+            let Some(seed) = flag_value(args, "--seed") else {
+                eprintln!("harnessctl: usage: harnessctl pkg pubkey --seed <32-byte-hex>");
+                return ExitCode::from(2);
+            };
+            match harnessos_packages::seed_from_hex(seed) {
+                Ok(seed) => {
+                    println!(
+                        "{}",
+                        harnessos_packages::hex_lower(&harnessos_packages::public_key_from_seed(
+                            &seed
+                        ))
+                    );
+                    return ExitCode::SUCCESS;
+                }
+                Err(err) => Err(format!("seed: {err}")),
+            }
+        }
+        "install" | "update" => {
+            let Some(target) = args.get(1).map(String::as_str) else {
+                eprintln!("harnessctl: usage: harnessctl pkg {command} <path|name>");
+                return ExitCode::from(2);
+            };
+            if target.ends_with(".tool") {
+                control_call_params("pkg.tool", json!({"action": command, "path": target}))
+            } else if is_runtime_package(target) {
+                control_call_params("runtime.install", json!({"path": target}))
+            } else if target.starts_with('/') {
+                control_call_params(&format!("app.{command}"), json!({"path": target}))
+            } else {
+                control_call_params(&format!("app.{command}"), json!({"name": target}))
+            }
+        }
+        "remove" | "rollback" => {
+            let Some(name) = args.get(1).map(String::as_str) else {
+                eprintln!("harnessctl: usage: harnessctl pkg {command} <name> [--kind agent|tool|runtime]");
+                return ExitCode::from(2);
+            };
+            let kind = flag_value(args, "--kind").unwrap_or("agent");
+            match kind {
+                "tool" => control_call_params("pkg.tool", json!({"action": command, "name": name})),
+                "runtime" if command == "remove" => {
+                    control_call_params("runtime.remove", json!({"name": name}))
+                }
+                "runtime" => control_call_params("runtime.rollback", json!({"name": name})),
+                "agent" => control_call_params(&format!("app.{command}"), json!({"id": name})),
+                other => Err(format!("unknown package kind '{other}'")),
+            }
+        }
+        other => {
+            eprintln!("harnessctl: unknown pkg action '{other}'");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(value) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(&err),
+    }
+}
+
+fn verify_package_local(kind: &str, path: &std::path::Path) -> ExitCode {
+    let kind = match harnessos_packages::PackageKind::parse(kind) {
+        Ok(kind) => kind,
+        Err(err) => return fail(&err),
+    };
+    let trust = harnessos_packages::TrustStore::default_store();
+    match harnessos_packages::verify_package(kind, path, &trust) {
+        Ok(verified) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&verified.to_json())
+                    .unwrap_or_else(|_| verified.to_json().to_string())
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(&format!("package verify [{}]: {err}", err.code())),
+    }
+}
+
+fn is_runtime_package(path: &str) -> bool {
+    [".runtime", ".tar.gz", ".tgz", ".tar.zst"]
+        .iter()
+        .any(|suffix| path.ends_with(suffix))
+}
+
+fn trust_command(args: &[String]) -> ExitCode {
+    let Some(command) = args.first().map(String::as_str) else {
+        eprintln!("harnessctl: usage: harnessctl trust list|status|add|revoke|unrevoke|rotate ...");
+        return ExitCode::from(2);
+    };
+    let result = match command {
+        "list" | "status" => control_call_params("trust.status", json!({})),
+        "revoke" | "unrevoke" => {
+            let Some(key_id) = args.get(1).map(String::as_str) else {
+                eprintln!("harnessctl: usage: harnessctl trust {command} <key_id>");
+                return ExitCode::from(2);
+            };
+            control_call_params(&format!("trust.{command}"), json!({"key_id": key_id}))
+        }
+        "add" => {
+            let Some(key_id) = args.get(1).map(String::as_str) else {
+                eprintln!(
+                    "harnessctl: usage: harnessctl trust add <key_id> --pubkey HEX|--file PATH"
+                );
+                return ExitCode::from(2);
+            };
+            let public_key = match public_key_argument(args) {
+                Ok(value) => value,
+                Err(err) => return fail(&err),
+            };
+            control_call_params(
+                "trust.add",
+                json!({"key_id": key_id, "public_key": public_key}),
+            )
+        }
+        "rotate" => {
+            let (Some(old_key), Some(new_key)) = (
+                args.get(1).map(String::as_str),
+                args.get(2).map(String::as_str),
+            ) else {
+                eprintln!("harnessctl: usage: harnessctl trust rotate <old> <new> --pubkey HEX|--file PATH [--revoke-old]");
+                return ExitCode::from(2);
+            };
+            let public_key = match public_key_argument(args) {
+                Ok(value) => value,
+                Err(err) => return fail(&err),
+            };
+            control_call_params(
+                "trust.rotate",
+                json!({
+                    "old_key_id": old_key,
+                    "new_key_id": new_key,
+                    "public_key": public_key,
+                    "revoke_old": args.iter().any(|arg| arg == "--revoke-old"),
+                }),
+            )
+        }
+        "verify" => {
+            let (Some(kind), Some(path)) = (
+                args.get(1).map(String::as_str),
+                args.get(2).map(String::as_str),
+            ) else {
+                eprintln!("harnessctl: usage: harnessctl trust verify <kind> <path>");
+                return ExitCode::from(2);
+            };
+            return verify_package_local(kind, std::path::Path::new(path));
+        }
+        other => {
+            eprintln!("harnessctl: unknown trust action '{other}'");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(value) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => fail(&err),
+    }
+}
+
+fn public_key_argument(args: &[String]) -> Result<String, String> {
+    if let Some(value) = flag_value(args, "--pubkey") {
+        return Ok(value.to_string());
+    }
+    if let Some(file) = flag_value(args, "--file") {
+        return std::fs::read_to_string(file)
+            .map(|text| text.trim().to_string())
+            .map_err(|err| format!("read {file}: {err}"));
+    }
+    Err("requires --pubkey HEX or --file PATH".to_string())
 }
 
 fn web_command(args: &[String]) -> ExitCode {
@@ -5773,7 +6022,7 @@ fn print_help() {
     println!("HarnessOS console:");
     println!("  help [command]        this help / details for one command");
     println!("  harnessctl <command>  control CLI (sections below)");
-    println!("  toold <command>       tool registry: list | install <pkg> | remove <name>");
+    println!("  toold <command>       tool registry: list | install <pkg> | update <pkg> | rollback <name> | remove <name>");
     println!("  harnessd --check      validate /etc/harness.toml (supervisor)");
     println!("  agentd --check        validate config + sessions DB (agent)");
     println!("  poweroff -f           shut down the guest");
@@ -5811,6 +6060,18 @@ fn print_help() {
     println!("  manifest keygen [--seed HEX] [--out FILE]  Ed25519 public key from seed");
     println!("  manifest sign <manifest.json> --seed HEX [--out PATH]");
     println!("  manifest verify <manifest.json> [--pubkey HEX]");
+    println!();
+    println!("packages (signed agent/tool/runtime):");
+    println!("  pkg list|search <q>|show <name>    catalog and installed packages");
+    println!("  pkg verify <kind> <path>           offline trust-store verification");
+    println!("  pkg sign <kind> <path> --key-id ID --seed HEX  write detached signature");
+    println!("  pkg pubkey --seed HEX              public key for a signing seed");
+    println!("  pkg install|update <path|name>     verify and install agent/tool/runtime");
+    println!("  pkg remove|rollback <name> [--kind agent|tool|runtime]");
+    println!("  trust status|list                  trust roots, kinds and revocations");
+    println!("  trust add <key_id> --pubkey HEX|--file PATH");
+    println!("  trust rotate <old> <new> --pubkey HEX|--file PATH [--revoke-old]");
+    println!("  trust revoke|unrevoke <key_id>");
     println!();
     println!("agentd:");
     println!("  agent-status          agent pid, sessions, pending approvals");

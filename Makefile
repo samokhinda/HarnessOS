@@ -586,6 +586,12 @@ pkg-install-test:
 docker-pkg-install-test:
 	$(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE) ./tests/agent/pkg_install.py
 
+packages-test:
+	./tests/agent/packages.py
+
+docker-packages-test:
+	$(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE) ./tests/agent/packages.py
+
 skill-test:
 	./tests/agent/skill.py
 

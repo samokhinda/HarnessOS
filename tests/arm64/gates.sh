@@ -29,6 +29,7 @@ gates=(
     tests/agent/mcp_grants.py
     tests/agent/tool_scopes.py
     tests/agent/network_tools.py
+    tests/agent/packages.py
     tests/agent/schedule.py
     tests/remote/test.py
 )

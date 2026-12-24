@@ -16,6 +16,8 @@
 use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
+use std::collections::BTreeSet;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -313,6 +315,24 @@ impl PackageStore {
     }
 }
 
+pub fn seed_from_hex(value: &str) -> Result<[u8; 32], String> {
+    let bytes = unhex(value.trim())?;
+    bytes
+        .try_into()
+        .map_err(|_| "seed must be exactly 32 bytes (64 hex characters)".to_string())
+}
+
+pub fn public_key_from_seed(seed: &[u8; 32]) -> [u8; 32] {
+    let key = KeyPair::from_seed(Seed::new(*seed));
+    let mut public = [0u8; 32];
+    public.copy_from_slice(key.pk.as_ref());
+    public
+}
+
+pub fn hex_lower(bytes: &[u8]) -> String {
+    hex(bytes)
+}
+
 fn validate_key_id(value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > 32
@@ -377,9 +397,507 @@ fn nibble(byte: u8) -> Result<u8, String> {
     }
 }
 
+/// Typed package verification errors. `code` is stable and safe for audit/UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackageError {
+    MissingSignature(String),
+    UnknownKey(String),
+    WrongKind { kind: PackageKind, key_id: String },
+    RevokedKey(String),
+    DigestMismatch { expected: String, signed: String },
+    BadSignature(String),
+    UnsupportedVersion(String),
+    Invalid(String),
+    Io(String),
+}
+
+impl PackageError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::MissingSignature(_) => "missing_signature",
+            Self::UnknownKey(_) => "unknown_key",
+            Self::WrongKind { .. } => "wrong_kind",
+            Self::RevokedKey(_) => "revoked_key",
+            Self::DigestMismatch { .. } => "digest_mismatch",
+            Self::BadSignature(_) => "bad_signature",
+            Self::UnsupportedVersion(_) => "unsupported_version",
+            Self::Invalid(_) => "invalid",
+            Self::Io(_) => "io",
+        }
+    }
+}
+
+impl fmt::Display for PackageError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingSignature(message) => write!(formatter, "missing signature: {message}"),
+            Self::UnknownKey(message) => write!(formatter, "unknown key: {message}"),
+            Self::WrongKind { kind, key_id } => write!(
+                formatter,
+                "key '{key_id}' is not allowed for {} packages",
+                kind.as_str()
+            ),
+            Self::RevokedKey(key_id) => write!(formatter, "key '{key_id}' is revoked"),
+            Self::DigestMismatch { expected, signed } => write!(
+                formatter,
+                "package digest mismatch: payload {expected}, signed {signed}"
+            ),
+            Self::BadSignature(message) => {
+                write!(formatter, "invalid package signature: {message}")
+            }
+            Self::UnsupportedVersion(message) => {
+                write!(formatter, "unsupported package signature: {message}")
+            }
+            Self::Invalid(message) => write!(formatter, "invalid package: {message}"),
+            Self::Io(message) => write!(formatter, "package I/O error: {message}"),
+        }
+    }
+}
+
+impl From<std::io::Error> for PackageError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.to_string())
+    }
+}
+
+/// Key ids are namespaced by package kind. Suffixes like `tool-next` are
+/// valid rotation keys; a tool key can never verify a runtime package.
+pub fn key_allowed_for_kind(kind: PackageKind, key_id: &str) -> bool {
+    match kind {
+        PackageKind::Agent => {
+            key_id == "agent"
+                || key_id == "oci"
+                || key_id.starts_with("agent-")
+                || key_id.starts_with("oci-")
+        }
+        PackageKind::Tool => key_id == "tool" || key_id.starts_with("tool-"),
+        PackageKind::Runtime => key_id == "runtime" || key_id.starts_with("runtime-"),
+    }
+}
+
+/// Root-owned trust store: `<key_id>.pub` (hex Ed25519 key) and an optional
+/// `revoked.json` list of revoked key ids. Operators may override the root
+/// with `HARNESSOS_TRUST_DIR` for development/tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustStore {
+    root: PathBuf,
+}
+
+impl TrustStore {
+    pub const DEFAULT_ROOT: &'static str = "/etc/harness/trust";
+
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn default_store() -> Self {
+        Self::new(
+            std::env::var_os("HARNESSOS_TRUST_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(Self::DEFAULT_ROOT)),
+        )
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn key_path(&self, key_id: &str) -> PathBuf {
+        self.root.join(format!("{key_id}.pub"))
+    }
+
+    pub fn revoked_path(&self) -> PathBuf {
+        self.root.join("revoked.json")
+    }
+
+    pub fn revoked_keys(&self) -> Vec<String> {
+        let Ok(bytes) = fs::read(self.revoked_path()) else {
+            return Vec::new();
+        };
+        let Ok(values) = serde_json::from_slice::<Vec<String>>(&bytes) else {
+            return Vec::new();
+        };
+        values
+    }
+
+    pub fn is_revoked(&self, key_id: &str) -> bool {
+        self.revoked_keys().iter().any(|value| value == key_id)
+    }
+
+    fn write_revoked(&self, keys: &BTreeSet<String>) -> Result<(), PackageError> {
+        fs::create_dir_all(&self.root)?;
+        let values: Vec<&String> = keys.iter().collect();
+        let bytes = serde_json::to_vec_pretty(&values)
+            .map_err(|err| PackageError::Invalid(err.to_string()))?;
+        let staging = self.root.join(".revoked.json.tmp");
+        fs::write(&staging, bytes)?;
+        fs::rename(&staging, self.revoked_path())?;
+        Ok(())
+    }
+
+    pub fn revoke(&self, key_id: &str) -> Result<(), PackageError> {
+        if validate_key_id(key_id).is_err() {
+            return Err(PackageError::Invalid(format!("invalid key id '{key_id}'")));
+        }
+        let mut keys: BTreeSet<String> = self.revoked_keys().into_iter().collect();
+        keys.insert(key_id.to_string());
+        self.write_revoked(&keys)
+    }
+
+    pub fn unrevoke(&self, key_id: &str) -> Result<(), PackageError> {
+        let mut keys: BTreeSet<String> = self.revoked_keys().into_iter().collect();
+        keys.remove(key_id);
+        self.write_revoked(&keys)
+    }
+
+    /// Resolve a public key for `kind`/`key_id`, enforcing revocation and
+    /// kind separation. `agent` keeps the legacy fallback to `oci.pub` so
+    /// existing development packages signed with the agent key still verify.
+    pub fn public_key(&self, kind: PackageKind, key_id: &str) -> Result<[u8; 32], PackageError> {
+        validate_key_id(key_id).map_err(PackageError::Invalid)?;
+        if !key_allowed_for_kind(kind, key_id) {
+            return Err(PackageError::WrongKind {
+                kind,
+                key_id: key_id.to_string(),
+            });
+        }
+        if self.is_revoked(key_id) {
+            return Err(PackageError::RevokedKey(key_id.to_string()));
+        }
+        let candidates: Vec<PathBuf> = if kind == PackageKind::Agent && key_id == "agent" {
+            vec![self.key_path("oci"), self.key_path("agent")]
+        } else {
+            vec![self.key_path(key_id)]
+        };
+        let path = candidates
+            .iter()
+            .find(|path| path.is_file())
+            .ok_or_else(|| PackageError::UnknownKey(format!("{key_id}.pub")))?;
+        let text = fs::read_to_string(path)?;
+        let bytes = unhex(text.trim())
+            .map_err(|err| PackageError::Invalid(format!("{}: {err}", path.display())))?;
+        let key: [u8; 32] = bytes.try_into().map_err(|_| {
+            PackageError::Invalid(format!("{}: public key must be 32 bytes", path.display()))
+        })?;
+        Ok(key)
+    }
+
+    pub fn list(&self) -> Vec<Value> {
+        let revoked = self.revoked_keys();
+        let mut rows = Vec::new();
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return rows;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(key_id) = name.strip_suffix(".pub") else {
+                continue;
+            };
+            let kinds: Vec<&str> = [PackageKind::Agent, PackageKind::Tool, PackageKind::Runtime]
+                .into_iter()
+                .filter(|kind| key_allowed_for_kind(*kind, key_id))
+                .map(PackageKind::as_str)
+                .collect();
+            rows.push(json!({
+                "key_id": key_id,
+                "file": entry.path().to_string_lossy(),
+                "kinds": kinds,
+                "revoked": revoked.iter().any(|value| value == key_id),
+            }));
+        }
+        rows.sort_by(|left, right| {
+            left["key_id"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(right["key_id"].as_str().unwrap_or(""))
+        });
+        rows
+    }
+
+    pub fn add_key(&self, key_id: &str, public_hex: &str) -> Result<(), PackageError> {
+        validate_key_id(key_id).map_err(PackageError::Invalid)?;
+        let bytes = unhex(public_hex.trim())
+            .map_err(|err| PackageError::Invalid(format!("invalid public key: {err}")))?;
+        if bytes.len() != 32 {
+            return Err(PackageError::Invalid(
+                "public key must be exactly 32 bytes".to_string(),
+            ));
+        }
+        fs::create_dir_all(&self.root)?;
+        let path = self.key_path(key_id);
+        let staging = self.root.join(format!(".{key_id}.pub.tmp"));
+        fs::write(&staging, hex(&bytes))?;
+        fs::rename(&staging, path)?;
+        Ok(())
+    }
+
+    pub fn rotate(
+        &self,
+        old_key_id: &str,
+        new_key_id: &str,
+        public_hex: &str,
+        revoke_old: bool,
+    ) -> Result<Value, PackageError> {
+        self.add_key(new_key_id, public_hex)?;
+        if revoke_old {
+            self.revoke(old_key_id)?;
+        }
+        Ok(json!({
+            "old": old_key_id,
+            "new": new_key_id,
+            "revoked_old": revoke_old,
+        }))
+    }
+
+    pub fn status(&self) -> Value {
+        json!({
+            "root": self.root.to_string_lossy(),
+            "keys": self.list(),
+            "revoked": self.revoked_keys(),
+        })
+    }
+}
+
+/// Result of unified package verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedPackage {
+    pub kind: PackageKind,
+    pub digest: String,
+    pub key_id: String,
+    pub source: PathBuf,
+    pub signature: PackageSignature,
+}
+
+impl VerifiedPackage {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "kind": self.kind.as_str(),
+            "digest": self.digest,
+            "key_id": self.key_id,
+            "source": self.source.to_string_lossy(),
+        })
+    }
+}
+
+/// Digest of the immutable package payload: `index.json` for directory
+/// packages, the archive bytes for file packages.
+pub fn payload_digest(kind: PackageKind, package: &Path) -> Result<String, PackageError> {
+    if package.is_dir() {
+        let name = match kind {
+            PackageKind::Agent => "index.json",
+            PackageKind::Tool => "tool.toml",
+            PackageKind::Runtime => "runtime.json",
+        };
+        let path = package.join(name);
+        if !path.is_file() {
+            return Err(PackageError::Invalid(format!(
+                "directory package has no {name}"
+            )));
+        }
+        digest_file(&path).map_err(PackageError::Io)
+    } else if package.is_file() {
+        digest_file(package).map_err(PackageError::Io)
+    } else {
+        Err(PackageError::Invalid(format!(
+            "package not found: {}",
+            package.display()
+        )))
+    }
+}
+
+/// Single verification entry point for agent/tool/runtime packages.
+pub fn verify_package(
+    kind: PackageKind,
+    package: &Path,
+    trust: &TrustStore,
+) -> Result<VerifiedPackage, PackageError> {
+    let signature_path = PackageStore::signature_path(package);
+    if !signature_path.is_file() {
+        return Err(PackageError::MissingSignature(
+            signature_path.to_string_lossy().to_string(),
+        ));
+    }
+    let signature = PackageSignature::load(&signature_path).map_err(|err| {
+        if err.contains("version") || err.contains("algorithm") {
+            PackageError::UnsupportedVersion(err)
+        } else {
+            PackageError::BadSignature(err)
+        }
+    })?;
+    let public = trust.public_key(kind, &signature.key_id)?;
+    let expected = payload_digest(kind, package)?;
+    if signature.digest != expected {
+        return Err(PackageError::DigestMismatch {
+            expected,
+            signed: signature.digest.clone(),
+        });
+    }
+    signature
+        .verify(&public, Some(&expected))
+        .map_err(PackageError::BadSignature)?;
+    Ok(VerifiedPackage {
+        kind,
+        digest: expected,
+        key_id: signature.key_id.clone(),
+        source: package.to_path_buf(),
+        signature,
+    })
+}
+
+/// Sign a file or directory package and write its detached signature.
+pub fn sign_package(
+    kind: PackageKind,
+    package: &Path,
+    key_id: &str,
+    seed: &[u8; 32],
+) -> Result<PackageSignature, PackageError> {
+    if !key_allowed_for_kind(kind, key_id) {
+        return Err(PackageError::WrongKind {
+            kind,
+            key_id: key_id.to_string(),
+        });
+    }
+    let digest = payload_digest(kind, package)?;
+    let signature = PackageSignature::sign(seed, key_id, &digest).map_err(PackageError::Invalid)?;
+    signature
+        .write(&PackageStore::signature_path(package))
+        .map_err(PackageError::Io)?;
+    Ok(signature)
+}
+
+/// Minimal semver requirement parser for `PackageDependency.version` and
+/// `RuntimeRequirement.version`: `*`, exact, `^`, `~`, `>=`, `<=`, `>`, `<`,
+/// `=`, comma-separated comparators.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionReq {
+    raw: String,
+    comparators: Vec<Comparator>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Comparator {
+    op: Op,
+    version: (u64, u64, u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Exact,
+    Caret,
+    Tilde,
+    Greater,
+    GreaterEq,
+    Less,
+    LessEq,
+    Any,
+}
+
+impl VersionReq {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let raw = value.trim();
+        if raw.is_empty() {
+            return Err("empty version requirement".to_string());
+        }
+        let mut comparators = Vec::new();
+        for part in raw.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                return Err(format!("invalid version requirement '{value}'"));
+            }
+            if part == "*" {
+                comparators.push(Comparator {
+                    op: Op::Any,
+                    version: (0, 0, 0),
+                });
+                continue;
+            }
+            let (op, rest) = if let Some(rest) = part.strip_prefix(">=") {
+                (Op::GreaterEq, rest)
+            } else if let Some(rest) = part.strip_prefix("<=") {
+                (Op::LessEq, rest)
+            } else if let Some(rest) = part.strip_prefix('>') {
+                (Op::Greater, rest)
+            } else if let Some(rest) = part.strip_prefix('<') {
+                (Op::Less, rest)
+            } else if let Some(rest) = part.strip_prefix('^') {
+                (Op::Caret, rest)
+            } else if let Some(rest) = part.strip_prefix('~') {
+                (Op::Tilde, rest)
+            } else if let Some(rest) = part.strip_prefix('=') {
+                (Op::Exact, rest)
+            } else {
+                (Op::Exact, part)
+            };
+            let version = parse_version(rest)?;
+            comparators.push(Comparator { op, version });
+        }
+        Ok(Self {
+            raw: raw.to_string(),
+            comparators,
+        })
+    }
+
+    pub fn matches(&self, version: &str) -> bool {
+        let Ok(actual) = parse_version(version) else {
+            return false;
+        };
+        self.comparators.iter().all(|comparator| {
+            let (maj, min, _patch) = comparator.version;
+            match comparator.op {
+                Op::Any => true,
+                Op::Exact => actual == comparator.version,
+                Op::Caret => {
+                    actual >= comparator.version
+                        && if maj > 0 {
+                            actual.0 == maj
+                        } else if min > 0 {
+                            actual.0 == 0 && actual.1 == min
+                        } else {
+                            actual == comparator.version
+                        }
+                }
+                Op::Tilde => actual >= comparator.version && actual.0 == maj && actual.1 == min,
+                Op::Greater => actual > comparator.version,
+                Op::GreaterEq => actual >= comparator.version,
+                Op::Less => actual < comparator.version,
+                Op::LessEq => actual <= comparator.version,
+            }
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.raw
+    }
+}
+
+fn parse_version(value: &str) -> Result<(u64, u64, u64), String> {
+    let core = value.split(['-', '+']).next().unwrap_or(value);
+    let mut parts = core.split('.');
+    let major = parts
+        .next()
+        .ok_or_else(|| format!("invalid version '{value}'"))?
+        .parse::<u64>()
+        .map_err(|_| format!("invalid version '{value}'"))?;
+    let minor = parts
+        .next()
+        .ok_or_else(|| format!("invalid version '{value}' (expected major.minor.patch)"))?
+        .parse::<u64>()
+        .map_err(|_| format!("invalid version '{value}'"))?;
+    let patch = parts
+        .next()
+        .unwrap_or("0")
+        .parse::<u64>()
+        .map_err(|_| format!("invalid version '{value}'"))?;
+    if parts.next().is_some() {
+        return Err(format!("invalid version '{value}'"));
+    }
+    Ok((major, minor, patch))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn signature_roundtrip_and_tamper() {
@@ -412,6 +930,149 @@ mod tests {
         let mut bad_alg = value;
         bad_alg["algorithm"] = json!("rsa");
         assert!(PackageSignature::from_json(&bad_alg).is_err());
+    }
+
+    fn temp_trust(prefix: &str) -> (PathBuf, TrustStore) {
+        let root = std::env::temp_dir().join(format!(
+            "harness-{prefix}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let trust = TrustStore::new(&root);
+        fs::create_dir_all(&root).unwrap();
+        (root, trust)
+    }
+
+    fn write_pub(trust: &TrustStore, key_id: &str, seed: &[u8; 32]) {
+        let key = KeyPair::from_seed(Seed::new(*seed));
+        fs::write(trust.key_path(key_id), hex(key.pk.as_ref())).unwrap();
+    }
+
+    #[test]
+    fn unified_verify_roundtrip_and_typed_errors() {
+        let (root, trust) = temp_trust("verify");
+        let seed = [7u8; 32];
+        let other = [8u8; 32];
+        write_pub(&trust, "agent", &seed);
+        write_pub(&trust, "tool", &seed);
+        write_pub(&trust, "runtime", &seed);
+
+        // File package kind: tool.
+        let tool = root.join("demo.tool");
+        fs::write(&tool, b"tool payload").unwrap();
+        let signature = sign_package(PackageKind::Tool, &tool, "tool", &seed).unwrap();
+        let verified = verify_package(PackageKind::Tool, &tool, &trust).unwrap();
+        assert_eq!(verified.kind, PackageKind::Tool);
+        assert_eq!(verified.key_id, "tool");
+        assert_eq!(verified.digest, signature.digest);
+        assert_eq!(verified.to_json()["kind"], json!("tool"));
+
+        // Wrong kind: a tool signature cannot verify a runtime package.
+        fs::write(root.join("rt.tar.gz"), b"runtime payload").unwrap();
+        fs::write(
+            root.join("rt.tar.gz.sig"),
+            fs::read(root.join("demo.tool.sig")).unwrap(),
+        )
+        .unwrap();
+        let err =
+            verify_package(PackageKind::Runtime, &root.join("rt.tar.gz"), &trust).unwrap_err();
+        assert_eq!(err.code(), "wrong_kind");
+
+        // Missing signature.
+        fs::write(root.join("unsigned.tool"), b"unsigned").unwrap();
+        let err =
+            verify_package(PackageKind::Tool, &root.join("unsigned.tool"), &trust).unwrap_err();
+        assert_eq!(err.code(), "missing_signature");
+
+        // Tampered payload.
+        fs::write(&tool, b"tampered payload").unwrap();
+        let err = verify_package(PackageKind::Tool, &tool, &trust).unwrap_err();
+        assert_eq!(err.code(), "digest_mismatch");
+
+        // Revoked key.
+        write_pub(&trust, "runtime", &seed);
+        let rt = root.join("runtime.tool");
+        fs::write(&rt, b"runtime payload").unwrap();
+        sign_package(PackageKind::Runtime, &rt, "runtime", &seed).unwrap();
+        trust.revoke("runtime").unwrap();
+        let err = verify_package(PackageKind::Runtime, &rt, &trust).unwrap_err();
+        assert_eq!(err.code(), "revoked_key");
+        trust.unrevoke("runtime").unwrap();
+        verify_package(PackageKind::Runtime, &rt, &trust).unwrap();
+
+        // Unknown key id.
+        let unknown = root.join("unknown.tool");
+        fs::write(&unknown, b"unknown").unwrap();
+        sign_package(PackageKind::Tool, &unknown, "tool-next", &seed).unwrap();
+        let err = verify_package(PackageKind::Tool, &unknown, &trust).unwrap_err();
+        assert_eq!(err.code(), "unknown_key");
+
+        // Bad signature (public key belongs to another seed).
+        write_pub(&trust, "tool-next", &other);
+        let err = verify_package(PackageKind::Tool, &unknown, &trust).unwrap_err();
+        assert_eq!(err.code(), "bad_signature");
+
+        // Directory package kind: agent uses index.json.
+        let agent = root.join("agent");
+        fs::create_dir_all(&agent).unwrap();
+        fs::write(agent.join("index.json"), b"{}").unwrap();
+        sign_package(PackageKind::Agent, &agent, "agent", &seed).unwrap();
+        verify_package(PackageKind::Agent, &agent, &trust).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trust_store_rotates_and_revokes_keys() {
+        let (root, trust) = temp_trust("rotate");
+        let old = [9u8; 32];
+        let new = [10u8; 32];
+        write_pub(&trust, "tool", &old);
+        trust
+            .rotate("tool", "tool-next", &hex(&public_key_from_seed(&new)), true)
+            .unwrap();
+        assert!(trust.is_revoked("tool"));
+        assert_eq!(
+            trust
+                .public_key(PackageKind::Tool, "tool")
+                .unwrap_err()
+                .code(),
+            "revoked_key"
+        );
+        let next = trust.public_key(PackageKind::Tool, "tool-next").unwrap();
+        assert_eq!(next, public_key_from_seed(&new));
+        trust.unrevoke("tool").unwrap();
+        assert_eq!(
+            trust.public_key(PackageKind::Tool, "tool").unwrap(),
+            public_key_from_seed(&old)
+        );
+        let status = trust.status();
+        assert_eq!(status["revoked"], json!([]));
+        assert!(status["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["key_id"] == "tool-next"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn version_requirements_match_and_reject() {
+        let req = VersionReq::parse("^1.2.0").unwrap();
+        assert!(req.matches("1.2.0"));
+        assert!(req.matches("1.9.3"));
+        assert!(!req.matches("2.0.0"));
+        let req = VersionReq::parse("~1.2.0").unwrap();
+        assert!(req.matches("1.2.9"));
+        assert!(!req.matches("1.3.0"));
+        let req = VersionReq::parse(">=1.0.0,<2.0.0").unwrap();
+        assert!(req.matches("1.5.0"));
+        assert!(!req.matches("2.0.0"));
+        assert!(VersionReq::parse("*").unwrap().matches("9.9.9"));
+        assert!(VersionReq::parse("not-a-version").is_err());
     }
 
     #[test]

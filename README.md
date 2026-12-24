@@ -218,3 +218,11 @@ MIT — see [LICENSE](LICENSE).
 - Optional LUKS2 state: `--state-luks-image` installs a prebuilt encrypted state image, unlocked with the key supplied via fw_cfg.
 - Release signing and SBOM verification (M5) are completed after Stage 3.
 
+## Stage 3 — Signed Packages
+- One trust store (`/etc/harness/trust`) maps `key_id` to an Ed25519 public key, enforces package kind (`agent`/`tool`/`runtime`) and supports revoke/rotate plus dev/prod separation.
+- `pkg verify/sign/pubkey`, `trust list/status/add/rotate/revoke/unrevoke` and typed verification errors (`missing_signature`, `unknown_key`, `wrong_kind`, `revoked_key`, `digest_mismatch`, `bad_signature`).
+- `.tool` archives require a detached `<file>.sig` verified before extraction; verified install/update/rollback keeps the previous tool in a hidden backup.
+- Runtime packages (`runtime.json` + signed archive) install to `/var/lib/harness/runtimes` only after verification and are exposed on the sandbox `PATH`; remove is denied while an installed agent requires the runtime.
+- Agent OCI install/update resolves `dependencies` (version constraints, cycle detection) and auto-installs agent dependencies from the local catalog; tool/runtime requirements are resolved against installed packages.
+- Package operations emit `package.verify`, `package.install`, `package.update`, `package.rollback`, `package.remove` and `package.denied` audit events; `pkg list/search/show` exposes key_id/digest/trust.
+

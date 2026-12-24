@@ -328,6 +328,8 @@ if [ -d "$REPO_ROOT/skills" ]; then
 fi
 mkdir -p "$ROOTFS/etc/harness/trust"
 install -m 0644 "$REPO_ROOT/image/agents/agent.pub" "$ROOTFS/etc/harness/trust/agent.pub"
+install -m 0644 "$REPO_ROOT/image/agents/tool.pub" "$ROOTFS/etc/harness/trust/tool.pub"
+install -m 0644 "$REPO_ROOT/image/agents/runtime.pub" "$ROOTFS/etc/harness/trust/runtime.pub"
 mkdir -p "$ROOTFS/usr/share/harness"
 install -m 0644 "$REPO_ROOT/tests/agent/fixtures/demo-user.json" "$ROOTFS/usr/share/harness/demo-user.json"
 # Agent manifest template and the agent-forge skill are discoverable by the

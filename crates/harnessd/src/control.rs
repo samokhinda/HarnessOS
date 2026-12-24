@@ -10,9 +10,11 @@ use crate::services::Supervisor;
 use harnessos_agent_core::AgentId;
 use harnessos_config::Config;
 use harnessos_llm::{LlmState, SharedLlmState};
+use harnessos_packages::TrustStore;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -33,6 +35,12 @@ pub struct ControlState {
 
 pub struct ControlReply {
     pub payload: String,
+}
+
+fn audit_package(state: &ControlState, event: &str, detail: Value) {
+    if let Ok(assistant) = state.assistant.lock() {
+        let _ = assistant.audit_event("system", event, detail);
+    }
 }
 
 fn reconcile_services(state: &ControlState, agent: &AgentId, desired: bool) {
@@ -219,6 +227,348 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 "runtime manager lock poisoned".to_string(),
             )),
         },
+        "runtime.install" => {
+            let Some(path) = request
+                .get("params")
+                .and_then(|params| params.get("path"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "runtime.install requires params.path".to_string(),
+                ));
+            };
+            let result = match state.runtime.lock() {
+                Ok(mut runtime) => runtime.install_package(std::path::Path::new(path)),
+                Err(_) => Err("runtime manager lock poisoned".to_string()),
+            };
+            match result {
+                Ok(value) => {
+                    audit_package(
+                        state,
+                        "package.verify",
+                        json!({
+                            "kind": "runtime",
+                            "name": value["name"],
+                            "version": value["version"],
+                            "digest": value["digest"],
+                            "key_id": value["key_id"],
+                            "result": "ok",
+                        }),
+                    );
+                    audit_package(
+                        state,
+                        "package.install",
+                        json!({
+                            "kind": "runtime",
+                            "name": value["name"],
+                            "version": value["version"],
+                            "digest": value["digest"],
+                            "key_id": value["key_id"],
+                            "result": "installed",
+                        }),
+                    );
+                    reply(ok(id, value))
+                }
+                Err(err) => {
+                    audit_package(
+                        state,
+                        "package.verify",
+                        json!({"kind": "runtime", "path": path, "result": "denied", "error": err}),
+                    );
+                    audit_package(
+                        state,
+                        "package.denied",
+                        json!({"kind": "runtime", "path": path, "result": "denied", "error": err}),
+                    );
+                    reply(error(id, -32000, err))
+                }
+            }
+        }
+        "runtime.remove" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "runtime.remove requires params.name".to_string(),
+                ));
+            };
+            let version = params.get("version").and_then(Value::as_str);
+            let force = params
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !force {
+                let users = match state.assistant.lock() {
+                    Ok(manager) => manager.runtime_users(name, version.unwrap_or("")),
+                    Err(_) => Vec::new(),
+                };
+                // A version-less removal affects every selected version; check
+                // all installed versions too.
+                let users = if users.is_empty() && version.is_none() {
+                    match state.runtime.lock() {
+                        Ok(runtime) => {
+                            let versions =
+                                runtime.installed().get(name).cloned().unwrap_or_default();
+                            versions
+                                .iter()
+                                .flat_map(|version| match state.assistant.lock() {
+                                    Ok(manager) => manager.runtime_users(name, version),
+                                    Err(_) => Vec::new(),
+                                })
+                                .collect()
+                        }
+                        Err(_) => Vec::new(),
+                    }
+                } else {
+                    users
+                };
+                if !users.is_empty() {
+                    return reply(error(
+                        id,
+                        -32000,
+                        format!(
+                            "runtime '{name}' is required by {}; use force to remove",
+                            users.join(", ")
+                        ),
+                    ));
+                }
+            }
+            let result = match state.runtime.lock() {
+                Ok(mut runtime) => runtime.remove(name, version),
+                Err(_) => Err("runtime manager lock poisoned".to_string()),
+            };
+            match result {
+                Ok(value) => {
+                    audit_package(
+                        state,
+                        "package.remove",
+                        json!({"kind": "runtime", "name": name, "version": value["version"], "result": "removed"}),
+                    );
+                    reply(ok(id, value))
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "runtime.rollback" => {
+            let Some(name) = request
+                .get("params")
+                .and_then(|params| params.get("name"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "runtime.rollback requires params.name".to_string(),
+                ));
+            };
+            let result = match state.runtime.lock() {
+                Ok(mut runtime) => runtime.rollback(name),
+                Err(_) => Err("runtime manager lock poisoned".to_string()),
+            };
+            match result {
+                Ok(value) => {
+                    audit_package(
+                        state,
+                        "package.rollback",
+                        json!({"kind": "runtime", "name": name, "version": value["version"], "result": "rolled_back"}),
+                    );
+                    reply(ok(id, value))
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "pkg.tool" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(action) = params.get("action").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "pkg.tool requires params.action".to_string(),
+                ));
+            };
+            let argument = if matches!(action, "install" | "update") {
+                params.get("path").and_then(Value::as_str)
+            } else {
+                params.get("name").and_then(Value::as_str)
+            };
+            let Some(argument) = argument else {
+                return reply(error(
+                    id,
+                    -32602,
+                    format!(
+                        "pkg.tool {action} requires {}",
+                        if matches!(action, "install" | "update") {
+                            "params.path"
+                        } else {
+                            "params.name"
+                        }
+                    ),
+                ));
+            };
+            if !matches!(action, "install" | "update" | "remove" | "rollback") {
+                return reply(error(
+                    id,
+                    -32602,
+                    format!("unknown pkg.tool action '{action}'"),
+                ));
+            }
+            let binary = std::env::var("HARNESSOS_TOOLD_BIN")
+                .unwrap_or_else(|_| "/usr/lib/harness/toold".to_string());
+            let output = Command::new(&binary).arg(action).arg(argument).output();
+            match output {
+                Ok(output) if output.status.success() => {
+                    let text = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    audit_package(
+                        state,
+                        "package.verify",
+                        json!({"kind": "tool", "name": argument, "result": "ok"}),
+                    );
+                    audit_package(
+                        state,
+                        &format!(
+                            "package.{}",
+                            if action == "install" {
+                                "install"
+                            } else {
+                                action
+                            }
+                        ),
+                        json!({
+                            "kind": "tool",
+                            "name": argument,
+                            "result": "ok",
+                            "output": text.trim(),
+                        }),
+                    );
+                    reply(ok(
+                        id,
+                        json!({"action": action, "result": "ok", "output": text.trim()}),
+                    ))
+                }
+                Ok(output) => {
+                    let text = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    audit_package(
+                        state,
+                        "package.verify",
+                        json!({"kind": "tool", "action": action, "name": argument, "result": "denied", "error": text.trim()}),
+                    );
+                    audit_package(
+                        state,
+                        "package.denied",
+                        json!({"kind": "tool", "action": action, "name": argument, "result": "denied", "error": text.trim()}),
+                    );
+                    reply(error(id, -32000, text.trim().to_string()))
+                }
+                Err(err) => reply(error(id, -32000, format!("cannot run {binary}: {err}"))),
+            }
+        }
+        "trust.status" => {
+            let trust = TrustStore::default_store();
+            reply(ok(id, trust.status()))
+        }
+        "trust.list" => {
+            let trust = TrustStore::default_store();
+            reply(ok(id, json!({"keys": trust.list()})))
+        }
+        "trust.revoke" | "trust.unrevoke" => {
+            let Some(key_id) = request
+                .get("params")
+                .and_then(|params| params.get("key_id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    format!("{method} requires params.key_id"),
+                ));
+            };
+            let trust = TrustStore::default_store();
+            let result = if method == "trust.revoke" {
+                trust.revoke(key_id)
+            } else {
+                trust.unrevoke(key_id)
+            };
+            match result {
+                Ok(()) => {
+                    audit_package(
+                        state,
+                        if method == "trust.revoke" {
+                            "trust.revoke"
+                        } else {
+                            "trust.unrevoke"
+                        },
+                        json!({"key_id": key_id, "result": "ok"}),
+                    );
+                    reply(ok(
+                        id,
+                        json!({"key_id": key_id, "revoked": method == "trust.revoke"}),
+                    ))
+                }
+                Err(err) => reply(error(id, -32000, err.to_string())),
+            }
+        }
+        "trust.add" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let (Some(key_id), Some(public_key)) = (
+                params.get("key_id").and_then(Value::as_str),
+                params.get("public_key").and_then(Value::as_str),
+            ) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "trust.add requires params.key_id and params.public_key".to_string(),
+                ));
+            };
+            let trust = TrustStore::default_store();
+            match trust.add_key(key_id, public_key) {
+                Ok(()) => {
+                    audit_package(
+                        state,
+                        "trust.add",
+                        json!({"key_id": key_id, "result": "ok"}),
+                    );
+                    reply(ok(id, json!({"key_id": key_id, "added": true})))
+                }
+                Err(err) => reply(error(id, -32000, err.to_string())),
+            }
+        }
+        "trust.rotate" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let (Some(old_key), Some(new_key), Some(public_key)) = (
+                params.get("old_key_id").and_then(Value::as_str),
+                params.get("new_key_id").and_then(Value::as_str),
+                params.get("public_key").and_then(Value::as_str),
+            ) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "trust.rotate requires old_key_id, new_key_id and public_key".to_string(),
+                ));
+            };
+            let revoke_old = params
+                .get("revoke_old")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let trust = TrustStore::default_store();
+            match trust.rotate(old_key, new_key, public_key, revoke_old) {
+                Ok(value) => {
+                    audit_package(state, "trust.rotate", value.clone());
+                    reply(ok(id, value))
+                }
+                Err(err) => reply(error(id, -32000, err.to_string())),
+            }
+        }
         "agent.default" => match state.assistant.lock() {
             Ok(manager) => reply(ok(id, json!({"id": manager.default_agent().as_str()}))),
             Err(_) => reply(error(id, -32000, "agent manager lock poisoned".to_string())),
@@ -1231,7 +1581,21 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                     }
                     reply(ok(id, value))
                 }
-                Err(err) => reply(error(id, -32000, err)),
+                Err(err) => {
+                    audit_package(
+                        state,
+                        "package.denied",
+                        json!({
+                            "kind": "agent",
+                            "name": name,
+                            "path": path,
+                            "action": method,
+                            "result": "denied",
+                            "error": err,
+                        }),
+                    );
+                    reply(error(id, -32000, err))
+                }
             }
         }
         "app.list" | "app.check-updates" | "app.search" | "app.show" => {

@@ -350,6 +350,7 @@ dependencies = [
  "harnessos-llm-config",
  "harnessos-observability",
  "harnessos-oci",
+ "harnessos-packages",
  "harnessos-secret",
  "libc",
  "serde_json",

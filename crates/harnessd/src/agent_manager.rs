@@ -14,9 +14,10 @@ use harnessos_agent_registry::{prepare_assistant_record, AgentRecord, AgentRegis
 use harnessos_audit::AuditLog;
 use harnessos_cap_token::{mint, now_ms, CapabilityToken};
 use harnessos_observability::{trace_id_for_agent, SpanWriter};
+use harnessos_packages::{verify_package, PackageKind, TrustStore, VerifiedPackage, VersionReq};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -815,10 +816,7 @@ impl AgentManager {
     }
 
     pub fn install_oci(&mut self, package: &str) -> Result<AgentId, String> {
-        let key_path = oci_trust_path();
-        let key = harnessos_oci::read_public_key(&key_path)
-            .map_err(|err| format!("trust key {}: {err}", key_path.display()))?;
-        let manifest = harnessos_oci::verify(Path::new(package), &key)?;
+        let (manifest, _verified) = self.verify_oci_trusted(Path::new(package))?;
         let id = AgentId::parse(format!("a-{}", manifest.metadata.name))
             .map_err(|err| err.to_string())?;
         let rootfs = self.state_dir.join("oci").join("rootfs").join(id.as_str());
@@ -842,10 +840,7 @@ impl AgentManager {
     }
 
     pub fn update_oci(&mut self, package: &str) -> Result<AgentId, String> {
-        let key_path = oci_trust_path();
-        let key = harnessos_oci::read_public_key(&key_path)
-            .map_err(|err| format!("trust key {}: {err}", key_path.display()))?;
-        let manifest = harnessos_oci::verify(Path::new(package), &key)?;
+        let (manifest, _verified) = self.verify_oci_trusted(Path::new(package))?;
         let id = AgentId::parse(format!("a-{}", manifest.metadata.name))
             .map_err(|err| err.to_string())?;
         self.save_history(&id)?;
@@ -1681,13 +1676,181 @@ impl AgentManager {
         Ok(manifest_summary(&manifest))
     }
 
-    fn verify_oci_path(&self, path: &Path) -> Result<Value, String> {
-        let key_path = oci_trust_path();
-        let key = harnessos_oci::read_public_key(&key_path)
-            .map_err(|err| format!("trust key {}: {err}", key_path.display()))?;
+    fn ensure_dependencies(&mut self, manifest: &AgentManifest) -> Result<(), String> {
+        let mut visiting = BTreeSet::new();
+        visiting.insert(manifest.metadata.name.clone());
+        self.ensure_dependencies_inner(manifest, &mut visiting)
+    }
+
+    fn ensure_dependencies_inner(
+        &mut self,
+        manifest: &AgentManifest,
+        visiting: &mut BTreeSet<String>,
+    ) -> Result<(), String> {
+        for dependency in &manifest.spec.dependencies {
+            match dependency.kind {
+                PackageKind::Agent => {
+                    let id = AgentId::parse(format!("a-{}", dependency.name))
+                        .map_err(|err| err.to_string())?;
+                    let installed = self.load_installed(&id)?;
+                    let satisfied = match &installed {
+                        Some(current) => version_satisfies(
+                            dependency.version.as_deref(),
+                            &current.metadata.version,
+                        )?,
+                        None => false,
+                    };
+                    if satisfied {
+                        continue;
+                    }
+                    if !visiting.insert(dependency.name.clone()) {
+                        return Err(format!(
+                            "dependency cycle detected at agent '{}'",
+                            dependency.name
+                        ));
+                    }
+                    let path = package_path_for_name(&dependency.name)
+                        .map_err(|err| format!("dependency '{}': {err}", dependency.name))?;
+                    let (dep_manifest, _) = self.verify_oci_trusted(&path)?;
+                    if !version_satisfies(
+                        dependency.version.as_deref(),
+                        &dep_manifest.metadata.version,
+                    )? {
+                        return Err(format!(
+                            "dependency '{}' version {} does not match required {}",
+                            dependency.name,
+                            dep_manifest.metadata.version,
+                            dependency.version.as_deref().unwrap_or("*")
+                        ));
+                    }
+                    self.ensure_dependencies_inner(&dep_manifest, visiting)?;
+                    if installed.is_some() {
+                        self.update_oci(&path.to_string_lossy())?;
+                    } else {
+                        self.install_oci(&path.to_string_lossy())?;
+                    }
+                    visiting.remove(&dependency.name);
+                }
+                PackageKind::Tool => {
+                    ensure_installed_dependency(
+                        "tool",
+                        &dependency.name,
+                        dependency.version.as_deref(),
+                        &tool_dependency_versions(&dependency.name),
+                    )?;
+                }
+                PackageKind::Runtime => {
+                    ensure_installed_dependency(
+                        "runtime",
+                        &dependency.name,
+                        dependency.version.as_deref(),
+                        &runtime_dependency_versions(&dependency.name),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Installed agents that currently require this runtime name/version.
+    pub fn runtime_users(&self, name: &str, version: &str) -> Vec<String> {
+        self.all_installed_manifests()
+            .into_iter()
+            .filter(|(_, manifest)| {
+                manifest.spec.runtimes.iter().any(|runtime| {
+                    runtime.name == name
+                        && runtime
+                            .version
+                            .as_deref()
+                            .map(|req| {
+                                req == version
+                                    || VersionReq::parse(req)
+                                        .map(|r| r.matches(version))
+                                        .unwrap_or(false)
+                            })
+                            .unwrap_or(true)
+                }) || manifest.spec.dependencies.iter().any(|dep| {
+                    dep.kind == PackageKind::Runtime
+                        && dep.name == name
+                        && dep
+                            .version
+                            .as_deref()
+                            .map(|req| {
+                                VersionReq::parse(req)
+                                    .map(|r| r.matches(version))
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(true)
+                })
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Installed agents that depend on an agent package by name.
+    pub fn agent_dependents(&self, name: &str) -> Vec<String> {
+        self.all_installed_manifests()
+            .into_iter()
+            .filter(|(id, manifest)| {
+                id != &format!("a-{name}")
+                    && manifest
+                        .spec
+                        .dependencies
+                        .iter()
+                        .any(|dep| dep.kind == PackageKind::Agent && dep.name == name)
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    fn all_installed_manifests(&self) -> Vec<(String, AgentManifest)> {
+        let mut ids: Vec<AgentId> = vec![self.default_agent.clone()];
+        if let Ok(app_manager) = AgentId::parse("a-app-manager") {
+            ids.push(app_manager);
+        }
+        if let Ok(entries) = fs::read_dir(&self.catalog_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                    if let Ok(id) = AgentId::parse(stem) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        ids.into_iter()
+            .filter_map(|id| {
+                let manifest = self.manifest_for(&id).ok().flatten()?;
+                Some((id.as_str().to_string(), manifest))
+            })
+            .collect()
+    }
+
+    fn verify_oci_trusted(&self, path: &Path) -> Result<(AgentManifest, VerifiedPackage), String> {
+        let trust = TrustStore::default_store();
+        let verified = verify_package(PackageKind::Agent, path, &trust)
+            .map_err(|err| format!("package verify [{}]: {err}", err.code()))?;
+        let key = trust
+            .public_key(PackageKind::Agent, &verified.key_id)
+            .map_err(|err| format!("trust key: {err}"))?;
         let manifest =
             harnessos_oci::verify(path, &key).map_err(|err| format!("package verify: {err}"))?;
-        Ok(manifest_summary(&manifest))
+        Ok((manifest, verified))
+    }
+
+    fn verify_oci_path(&self, path: &Path) -> Result<Value, String> {
+        let (manifest, verified) = self.verify_oci_trusted(path)?;
+        let mut value = manifest_summary(&manifest);
+        value["kind"] = json!("agent");
+        value["key_id"] = json!(verified.key_id);
+        value["verified_digest"] = json!(verified.digest);
+        value["trust"] = json!("verified");
+        Ok(value)
     }
 
     pub fn verify_oci_package(&self, path: &str) -> Result<Value, String> {
@@ -1774,8 +1937,7 @@ impl AgentManager {
         if let Some(array) = installed.as_array() {
             installed_rows = array.clone();
         }
-        let key_path = oci_trust_path();
-        let key = harnessos_oci::read_public_key(&key_path).ok();
+        let trust = TrustStore::default_store();
         let mut packages = Vec::new();
         let dir = packages_dir();
         if let Ok(entries) = fs::read_dir(&dir) {
@@ -1808,12 +1970,15 @@ impl AgentManager {
                     "bytes": bytes,
                     "updated_ms": updated_ms,
                 });
-                match key.as_ref().map(|key| harnessos_oci::verify(&path, key)) {
-                    Some(Ok(manifest)) => {
+                match self.verify_oci_trusted(&path) {
+                    Ok((manifest, verified)) => {
                         let mut value = package_entry(&manifest);
                         value["file"] = json!(file);
                         value["bytes"] = json!(bytes);
                         value["updated_ms"] = json!(updated_ms);
+                        value["key_id"] = json!(verified.key_id);
+                        value["verified_digest"] = json!(verified.digest);
+                        value["trust"] = json!("verified");
                         let installed_row = installed_rows.iter().find(|row| {
                             row.get("name").and_then(Value::as_str)
                                 == Some(manifest.metadata.name.as_str())
@@ -1839,13 +2004,10 @@ impl AgentManager {
                         }
                         entry = value;
                     }
-                    Some(Err(err)) => {
+                    Err(err) => {
                         entry["valid"] = json!(false);
                         entry["error"] = json!(err);
-                    }
-                    None => {
-                        entry["valid"] = json!(false);
-                        entry["error"] = json!("package trust key is unavailable");
+                        entry["trust"] = json!("denied");
                     }
                 }
                 packages.push(entry);
@@ -1862,19 +2024,18 @@ impl AgentManager {
             .filter(|entry| entry.get("update_available").and_then(Value::as_bool) == Some(true))
             .cloned()
             .collect();
-        let trust_key = [
-            PathBuf::from("/etc/harness/trust/oci.pub"),
-            PathBuf::from("/etc/harness/trust/agent.pub"),
-        ]
-        .into_iter()
-        .find(|path| path.is_file())
-        .map(|path| path.to_string_lossy().to_string());
+        let trust_keys: Vec<String> = TrustStore::default_store()
+            .list()
+            .into_iter()
+            .filter_map(|row| row["key_id"].as_str().map(ToString::to_string))
+            .collect();
         Ok(json!({
             "installed": installed_rows,
             "packages": packages,
             "updates": updates,
             "package_dir": dir.to_string_lossy(),
-            "trust_key": trust_key,
+            "trust": trust.status(),
+            "trust_keys": trust_keys,
         }))
     }
 
@@ -2203,11 +2364,9 @@ impl AgentManager {
             return Ok(value);
         }
         if path.join("index.json").is_file() {
-            let key_path = oci_trust_path();
-            let key = harnessos_oci::read_public_key(&key_path)
-                .map_err(|err| format!("trust key {}: {err}", key_path.display()))?;
-            let manifest = harnessos_oci::verify(path, &key)
-                .map_err(|err| format!("package verify: {err}"))?;
+            let (_manifest, verified) = self.verify_oci_trusted(path)?;
+            let manifest = _manifest;
+            self.ensure_dependencies(&manifest)?;
             let id = AgentId::parse(format!("a-{}", manifest.metadata.name))
                 .map_err(|err| err.to_string())?;
             let exists = self.load_installed(&id)?.is_some();
@@ -2227,6 +2386,22 @@ impl AgentManager {
                 "app",
                 if update { "app.update" } else { "app.install" },
                 json!({"id": installed.as_str(), "format": "oci"}),
+            );
+            self.audit(
+                "package",
+                if update {
+                    "package.update"
+                } else {
+                    "package.install"
+                },
+                json!({
+                    "kind": "agent",
+                    "name": manifest.metadata.name,
+                    "version": manifest.metadata.version,
+                    "digest": manifest.metadata.digest.to_string(),
+                    "key_id": verified.key_id,
+                    "result": "installed",
+                }),
             );
             let mut value = self.verify_installed(&installed)?;
             value["installed"] = json!(true);
@@ -2309,6 +2484,13 @@ impl AgentManager {
         ) {
             return Err(format!(
                 "system agent {id} cannot be removed with app.remove"
+            ));
+        }
+        let dependents = self.agent_dependents(&manifest.metadata.name);
+        if !dependents.is_empty() {
+            return Err(format!(
+                "agent {id} is required by {}; remove or update the dependents first",
+                dependents.join(", ")
             ));
         }
         self.remove_agent(id)?;
@@ -4233,6 +4415,78 @@ fn write_agent_token(
     Ok(path)
 }
 
+fn version_satisfies(requirement: Option<&str>, version: &str) -> Result<bool, String> {
+    match requirement {
+        None => Ok(true),
+        Some(value) => Ok(VersionReq::parse(value)?.matches(version)),
+    }
+}
+
+fn ensure_installed_dependency(
+    kind: &str,
+    name: &str,
+    requirement: Option<&str>,
+    versions: &[String],
+) -> Result<(), String> {
+    if versions.is_empty() {
+        return Err(format!("{kind} dependency '{name}' is not installed"));
+    }
+    if let Some(requirement) = requirement {
+        let parsed = VersionReq::parse(requirement)?;
+        if !versions.iter().any(|version| parsed.matches(version)) {
+            return Err(format!(
+                "{kind} dependency '{name}' version '{requirement}' is not satisfied (installed: {})",
+                versions.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn tool_dependency_versions(name: &str) -> Vec<String> {
+    let mut versions = Vec::new();
+    for root in ["/usr/lib/harness/tools", "/var/lib/harness/tools"] {
+        let dir = Path::new(root).join(name);
+        let Ok(text) = fs::read_to_string(dir.join("tool.toml")) else {
+            continue;
+        };
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(value) = trimmed.strip_prefix("version") {
+                if let Some((_, value)) = value.split_once('=') {
+                    let value = value.trim().trim_matches('"');
+                    if !value.is_empty() {
+                        versions.push(value.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    versions
+}
+
+fn runtime_dependency_versions(name: &str) -> Vec<String> {
+    let mut versions = Vec::new();
+    for root in ["/usr/lib/harness/runtimes", "/var/lib/harness/runtimes"] {
+        let dir = Path::new(root).join(name);
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                let version = entry.file_name().to_string_lossy().into_owned();
+                if !version.starts_with('.') {
+                    versions.push(version);
+                }
+            }
+        }
+    }
+    versions.sort();
+    versions.dedup();
+    versions
+}
+
 fn prepare_assistant_state(base_state: &Path, dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
     // One-time migration from the pre-P1.5 shared state. New state wins.
@@ -4289,15 +4543,6 @@ fn chown_tree(path: &Path, uid: u32, gid: u32) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn oci_trust_path() -> PathBuf {
-    let oci = PathBuf::from("/etc/harness/trust/oci.pub");
-    if oci.is_file() {
-        oci
-    } else {
-        PathBuf::from("/etc/harness/trust/agent.pub")
-    }
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -5315,6 +5560,29 @@ mod tests {
             .filter(|cap| matches!(cap, Capability::Tool { name } if name == "calc"))
             .count();
         assert_eq!(calc, 1);
+    }
+
+    #[test]
+    fn dependency_version_and_presence_checks() {
+        assert!(version_satisfies(None, "1.0.0").unwrap());
+        assert!(version_satisfies(Some("^1.2.0"), "1.5.0").unwrap());
+        assert!(!version_satisfies(Some("^2.0.0"), "1.5.0").unwrap());
+        assert!(version_satisfies(Some("not-a-version"), "1.0.0").is_err());
+        assert!(ensure_installed_dependency("runtime", "missing", None, &[]).is_err());
+        assert!(ensure_installed_dependency(
+            "runtime",
+            "rust",
+            Some("^1.90.0"),
+            &["1.92.0".to_string()]
+        )
+        .is_ok());
+        assert!(ensure_installed_dependency(
+            "runtime",
+            "rust",
+            Some("^1.99.0"),
+            &["1.92.0".to_string()]
+        )
+        .is_err());
     }
 
     #[test]

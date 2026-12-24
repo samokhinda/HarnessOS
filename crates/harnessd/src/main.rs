@@ -415,7 +415,7 @@ fn run(config_path: PathBuf, config: config::Config) -> ExitCode {
     }
 
     let runtime = Arc::new(Mutex::new(runtime::RuntimeManager::new(PathBuf::from(
-        "/usr/lib/harness/runtimes",
+        "/var/lib/harness/runtimes",
     ))));
 
     let app_services = Arc::new(Mutex::new(app_services::AppServiceManager::new(

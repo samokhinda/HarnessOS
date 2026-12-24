@@ -35,6 +35,12 @@ if git ls-files | grep -qiE '(^|/)(.*\.(key|pem|p12|pfx)|id_rsa|id_ed25519)$'; t
     git ls-files | grep -iE '(^|/)(.*\.(key|pem|p12|pfx)|id_rsa|id_ed25519)$'
 fi
 
+# 3b. Signing seeds must never be tracked (dev or release).
+if git ls-files | grep -qiE '(\.seed$|-dev\.seed$|agent-local\.key$)'; then
+    bad "signing seed is tracked:"
+    git ls-files | grep -iE '(\.seed$|-dev\.seed$|agent-local\.key$)'
+fi
+
 # 4. Personal paths / identities.
 if git grep -I -n -E '/Users/[A-Za-z0-9_.-]+/|/home/[A-Za-z0-9_.-]+/|samokhinda@|sever29' -- . ':!scripts/prepublish-check.sh' >/tmp/harnessos-paths.txt 2>/dev/null; then
     bad "personal paths or identity in tracked files"
