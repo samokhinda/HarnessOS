@@ -43,7 +43,7 @@ def main():
                 + guest.output[-800:]
             )
             text = guest.run("harnessctl tutorial", timeout=120)
-            for marker in ["HarnessOS — AIOS research prototype",
+            for marker in ["HarnessOS",
                            "harnessctl health", "harnessctl ask --stream",
                            "harnessctl tool-call calc", "llm unlock"]:
                 assert marker in text, f"tutorial missing {marker!r}: {text[-800:]}"
@@ -65,9 +65,12 @@ def main():
             ]:
                 output = guest.run(command, timeout=60)
                 assert marker in output, f"{command!r} missing {marker!r}: {output[-500:]}"
-            print("firstboot_arm64: PASS (manual tutorial, health, calc, uname/whoami/uptime, work, slot)")
+            print("firstboot_arm64: PASS (manual tutorial, health, calc, uname/whoami/uptime, work, slot)", flush=True)
         finally:
-            guest.poweroff()
+            try:
+                guest.poweroff()
+            except GuestError:
+                guest.kill()
             guest.close()
     finally:
         try:

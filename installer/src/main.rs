@@ -17,6 +17,11 @@ const GRUB_MODULES_X86: &str = "part_gpt part_msdos fat ext2 normal linux boot c
 const GRUB_MODULES_ARM: &str = "part_gpt part_msdos fat ext2 normal linux fdt boot configfile search loadenv serial terminal test eval echo true";
 
 #[cfg(target_arch = "aarch64")]
+const DEFAULT_GRUB_CFG: &str = "image/grub/installed.cfg.arm64";
+#[cfg(not(target_arch = "aarch64"))]
+const DEFAULT_GRUB_CFG: &str = "image/grub/grub.cfg";
+
+#[cfg(target_arch = "aarch64")]
 const KERNEL_PAYLOAD: &str = "Image";
 #[cfg(not(target_arch = "aarch64"))]
 const KERNEL_PAYLOAD: &str = "bzImage";
@@ -948,7 +953,7 @@ fn parse_args() -> Result<Options, String> {
     let mut options = Options {
         target: PathBuf::new(),
         artifacts: PathBuf::from("image/out"),
-        grub_cfg: PathBuf::from("image/grub/grub.cfg"),
+        grub_cfg: PathBuf::from(DEFAULT_GRUB_CFG),
         force: false,
         yes: false,
         smoke: false,
