@@ -70,8 +70,12 @@ def run_prompt(guest, prompt, timeout=900):
 
 
 def mcp_running(guest):
-    out = guest.run("ps | grep -v grep | grep mcp-demo || true", timeout=30)
-    return "mcp-demo" in out
+    out = guest.run("ps | grep mcp-demo || true", timeout=30)
+    for line in out.splitlines():
+        line = line.strip()
+        if "mcp-demo" in line and "grep" not in line and "ps |" not in line:
+            return True
+    return False
 
 
 def install_override(guest, grant):
