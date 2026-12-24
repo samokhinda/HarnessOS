@@ -202,3 +202,10 @@ make arm64-release-test
 Issues and PRs are welcome. Before publishing artifacts, run `bash scripts/prepublish-check.sh`.
 
 MIT — see [LICENSE](LICENSE).
+
+## Stage 1 — AIOS Core Runtime
+- `/work` is a dedicated GPT partition (survives A/B and reboot); `storage.*` checkpoints/restore/cleanup plus a work quota live in `harnessd`.
+- `spec.services` run under `AppServiceManager` with per-app uid 60100–60999, cgroup, health-check, restart policy and logs; `servicegw` publishes them at `/api/apps/<agent>/<service>/<port>/...`.
+- The runtime layer `/usr/lib/harness/runtimes/<name>/<version>` is resolved by `harnessd` and exposed on the sandbox `PATH`; Rust/C toolchain binaries are supplied as Stage 3 runtime packages.
+- Per-agent network enforcement derives the egress allowlist from `Capability::Net` ∩ `policies.allow_net`.
+- Recurring `schedule.*` prompts are persisted per agent and advanced by `harnessd`.
