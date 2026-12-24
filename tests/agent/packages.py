@@ -201,6 +201,12 @@ def main():
         assert "a-stage3-dep" in agents and "a-stage3-app" in agents, agents[-1500:]
         verified = guest.run("harnessctl pkg verify agent /work/app-pkg", timeout=60)
         assert "key_id" in verified and "agent" in verified and "digest" in verified, verified[-1200:]
+        catalog = run_success(guest, "harnessctl pkg list", timeout=60)
+        assert "stage3-dep" in catalog and "key_id" in catalog, catalog[-1500:]
+        searched = run_success(guest, "harnessctl pkg search stage3", timeout=60)
+        assert "stage3-dep" in searched, searched[-1200:]
+        shown = run_success(guest, "harnessctl pkg show stage3-dep", timeout=60)
+        assert "stage3-dep" in shown, shown[-1200:]
 
         # dependency cycle is rejected before any installation
         for cyc_name, cyc_dep in [("stage3-cyc-a", "stage3-cyc-b"), ("stage3-cyc-b", "stage3-cyc-a")]:
