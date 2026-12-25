@@ -731,7 +731,10 @@
   "Маршрут": "route",
   "сохранить инструменты": "save tools",
   "Агент подписан release-ключом. Поля манифеста (цель, пути, лимиты, доступ, окно) доступны только для чтения. Можно менять модель по умолчанию, обычные инструменты, pinned и сеть агента.": "The agent is signed with a release key. Manifest fields (goal, paths, limits, access, window) are read-only. You can change the default model, regular tools, pinned tools and the agent network.",
-  "Агент подписан release-ключом. Его манифест доступен только для чтения. Можно менять модель по умолчанию и сеть агента.": "The agent is signed with a release key. Its manifest is read-only. You can change the default model and the agent network."
+  "Агент подписан release-ключом. Его манифест доступен только для чтения. Можно менять модель по умолчанию и сеть агента.": "The agent is signed with a release key. Its manifest is read-only. You can change the default model and the agent network.",
+  "Агент подписан release-ключом. Манифест остаётся подписанным; изменения сохраняются как operator override в state и применяются после перезапуска. Критические инструменты, identity и trust не меняются.": "The agent is signed with a release key. The manifest remains signed; changes are stored as an operator override in state and applied after restart. Critical tools, identity and trust are never changed.",
+  "Агент подписан release-ключом. Манифест остаётся подписанным; изменения сохраняются как operator override в state и применяются после перезапуска. Identity и trust не меняются.": "The agent is signed with a release key. The manifest remains signed; changes are stored as an operator override in state and applied after restart. Identity and trust are never changed.",
+  "сохранить настройки": "save settings"
 
 };
 

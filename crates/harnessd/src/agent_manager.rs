@@ -861,16 +861,9 @@ impl AgentManager {
         self.start_agent(&id, manifest)
     }
 
-    /// Manifest for `id`: the catalog copy for installed agents, or the
-    /// built-in assistant manifest (compat: `a-assistant` has no catalog file
-    /// because it ships with the image).
-    fn manifest_for(&self, id: &AgentId) -> Result<Option<AgentManifest>, String> {
-        // Ephemeral child workers are not installed manifests; their running
-        // process owns the manifest. This is needed by agent.call, which
-        // resolves the child's default model before RPCing it.
-        if let Some(process) = self.processes.get(id) {
-            return Ok(Some(process.manifest.clone()));
-        }
+    /// Base (signed) manifest for `id`, before any root-owned operator
+    /// override is applied.
+    fn base_manifest_for(&self, id: &AgentId) -> Result<Option<AgentManifest>, String> {
         if is_builtin_assistant(id) {
             if let Some(manifest) = builtin_manifest_from_image("assistant")? {
                 return Ok(Some(manifest));
@@ -879,9 +872,6 @@ impl AgentManager {
             let manifest = assistant_manifest(&worker).map_err(|err| err.to_string())?;
             return Ok(Some(manifest));
         }
-        // Built-in app-manager is shipped in the image and must stay
-        // resolvable even when its catalog copy is absent or the agent is
-        // stopped (its settings/default-model controls still operate on it).
         if id.as_str() == "a-app-manager" {
             if let Some(manifest) = builtin_manifest_from_image("app-manager")? {
                 return Ok(Some(manifest));
@@ -891,6 +881,75 @@ impl AgentManager {
             return Ok(Some(manifest));
         }
         self.load_installed(id)
+    }
+
+    fn agent_override_path(&self, id: &AgentId) -> PathBuf {
+        self.state_dir
+            .join("agent-overrides")
+            .join(format!("{}.json", id.as_str()))
+    }
+
+    fn read_agent_override_settings(&self, id: &AgentId) -> Result<Option<Value>, String> {
+        let path = self.agent_override_path(id);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let text =
+            fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|err| format!("parse {}: {err}", path.display()))?;
+        if !value.is_object() {
+            return Err(format!("{} must contain a JSON object", path.display()));
+        }
+        Ok(Some(value))
+    }
+
+    fn write_agent_override_settings(&self, id: &AgentId, settings: &Value) -> Result<(), String> {
+        let path = self.agent_override_path(id);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let body = serde_json::to_vec(settings).map_err(|err| err.to_string())?;
+        fs::write(&tmp, body).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+            .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
+        fs::rename(&tmp, &path).map_err(|err| format!("rename {}: {err}", path.display()))?;
+        Ok(())
+    }
+
+    /// Apply the root-owned operator override (if any) to a signed manifest.
+    /// The base signature/digest stay intact; overrides are operator policy,
+    /// validated with the same rules as local T3 settings and audited on save.
+    fn apply_agent_override(
+        &self,
+        id: &AgentId,
+        manifest: &AgentManifest,
+    ) -> Result<AgentManifest, String> {
+        if manifest.metadata.origin == Origin::Local {
+            return Ok(manifest.clone());
+        }
+        let Some(settings) = self.read_agent_override_settings(id)? else {
+            return Ok(manifest.clone());
+        };
+        crate::agent_forge::apply_local_settings(manifest, &settings, &gateway_model_catalog())
+    }
+
+    /// Manifest for `id`: the catalog copy for installed agents, or the
+    /// built-in assistant manifest (compat: `a-assistant` has no catalog file
+    /// because it ships with the image).
+    fn manifest_for(&self, id: &AgentId) -> Result<Option<AgentManifest>, String> {
+        // Ephemeral child workers are not installed manifests; their running
+        // process owns the manifest. This is needed by agent.call, which
+        // resolves the child's default model before RPCing it.
+        if let Some(process) = self.processes.get(id) {
+            return Ok(Some(self.apply_agent_override(id, &process.manifest)?));
+        }
+        match self.base_manifest_for(id)? {
+            Some(manifest) => Ok(Some(self.apply_agent_override(id, &manifest)?)),
+            None => Ok(None),
+        }
     }
 
     pub fn install_oci(&mut self, package: &str) -> Result<AgentId, String> {
@@ -1477,6 +1536,7 @@ impl AgentManager {
         Ok(json!({
             "id": id.as_str(),
             "editable": editable,
+            "override_editable": !editable,
             "tools_editable": tools_editable,
             "running": self.processes.contains_key(id),
             "pinned": read_agent_pinned(id),
@@ -1487,59 +1547,111 @@ impl AgentManager {
         }))
     }
 
-    /// Package assistants/app-manager keep a signed identity and critical
-    /// tool core, but ordinary tools can be toggled by the operator through a
-    /// root-owned override. Critical tools are never accepted here.
-    fn update_package_tools(
+    /// Update a package/built-in agent through a root-owned operator override.
+    /// The signed manifest remains the immutable trust base; validated field
+    /// changes are stored in `state/agent-overrides/<id>.json` and applied on
+    /// every manifest load/launch. Critical tools and identity are preserved.
+    fn update_package_agent(
         &mut self,
         id: &AgentId,
         settings: &Value,
         manifest: &AgentManifest,
     ) -> Result<Value, String> {
-        let requested = settings
-            .get("tools")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "settings.tools is required".to_string())?;
-        let mut regular = Vec::new();
-        for item in requested {
-            let name = item
-                .as_str()
-                .ok_or_else(|| "tool names must be strings".to_string())?
-                .trim()
-                .to_string();
-            if name.is_empty() || harnessos_toolhub::is_critical(&name) {
-                continue;
+        let object = settings
+            .as_object()
+            .ok_or_else(|| "settings must be a JSON object".to_string())?;
+        let dynamic = dynamic_tool_role(id.as_str()).is_some()
+            || dynamic_tool_role(manifest.metadata.name.as_str()).is_some();
+        let mut merged = self
+            .read_agent_override_settings(id)?
+            .unwrap_or_else(|| json!({}));
+        let merged_object = merged
+            .as_object_mut()
+            .ok_or_else(|| "agent override must be a JSON object".to_string())?;
+        for key in ["tools", "pinned", "network"] {
+            merged_object.remove(key);
+        }
+        for key in [
+            "goal",
+            "exposure",
+            "lifecycle",
+            "thinking",
+            "model",
+            "paths",
+            "runtimes",
+            "services",
+            "schedule",
+            "dependencies",
+            "limits",
+            "access",
+            "window",
+        ] {
+            if let Some(value) = object.get(key) {
+                merged_object.insert(key.to_string(), value.clone());
             }
-            let name = harnessos_toolhub::canonicalize_grant(&name);
-            let known = harnessos_toolhub::valid_tool_grant(&name);
-            if !known {
-                return Err(format!("unknown regular tool '{name}'"));
+        }
+        // Validate the merged operator policy against the signed base.
+        let catalog = gateway_model_catalog();
+        let updated = crate::agent_forge::apply_local_settings(manifest, &merged, &catalog)?;
+        let mut regular_tools = None;
+        if dynamic && object.contains_key("tools") {
+            let requested = object
+                .get("tools")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "settings.tools must be an array".to_string())?;
+            let mut regular: Vec<String> = Vec::new();
+            for item in requested {
+                let name = item
+                    .as_str()
+                    .ok_or_else(|| "tool names must be strings".to_string())?
+                    .trim()
+                    .to_string();
+                if name.is_empty() || harnessos_toolhub::is_critical(&name) {
+                    continue;
+                }
+                let name = harnessos_toolhub::canonicalize_grant(&name);
+                if !harnessos_toolhub::valid_tool_grant(&name) {
+                    return Err(format!("unknown regular tool '{name}'"));
+                }
+                if !regular.iter().any(|existing| existing == &name) {
+                    regular.push(name);
+                }
             }
-            if !harnessos_toolhub::is_critical(&name)
-                && !regular.iter().any(|existing| existing == &name)
-            {
-                regular.push(name);
+            let path = tools_override_path(id);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
             }
+            let body = serde_json::to_vec(&json!({"tools": regular}))
+                .map_err(|err| format!("encode tools override: {err}"))?;
+            fs::write(&path, body).map_err(|err| format!("write {}: {err}", path.display()))?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+                .map_err(|err| format!("chmod {}: {err}", path.display()))?;
+            regular_tools = Some(regular);
         }
         let pinned_setting = parse_pinned_setting(settings)?;
         let pinned_stored = match pinned_setting.as_ref() {
             Some(value) => write_agent_pinned(id, value.as_deref())?,
             None => read_agent_pinned(id),
         };
-        let path = tools_override_path(id);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+        self.write_agent_override_settings(id, &merged)?;
+        if object.contains_key("model") {
+            if let Some(profile) = merged
+                .get("model")
+                .and_then(|model| model.get("profile"))
+                .and_then(Value::as_str)
+            {
+                harnessos_llm_config::write_agent_default_profile(
+                    &self.state_dir,
+                    id.as_str(),
+                    profile,
+                )?;
+            }
         }
-        let body = serde_json::to_vec(&json!({"tools": regular}))
-            .map_err(|err| format!("encode tools override: {err}"))?;
-        fs::write(&path, body).map_err(|err| format!("write {}: {err}", path.display()))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-            .map_err(|err| format!("chmod {}: {err}", path.display()))?;
-        let restarted = self.processes.contains_key(id);
-        if restarted {
+        let was_running = self.processes.contains_key(id);
+        if was_running {
             self.stop_agent(id)?;
-            self.start_agent(id, manifest.clone())?;
+            self.start_agent(id, updated.clone())?;
         }
         self.audit(
             "agent",
@@ -1548,16 +1660,20 @@ impl AgentManager {
                 "id": id.as_str(),
                 "name": manifest.metadata.name,
                 "digest": manifest.metadata.digest.to_string(),
-                "restarted": restarted,
+                "restarted": was_running,
                 "actor": "root",
-                "tools_override": regular,
+                "override_editable": true,
+                "override": merged,
+                "regular_tools": regular_tools,
                 "pinned": pinned_stored,
             }),
         );
         Ok(json!({
             "id": id.as_str(),
-            "restarted": restarted,
-            "regular_tools": regular,
+            "restarted": was_running,
+            "override_editable": true,
+            "override": merged,
+            "regular_tools": regular_tools,
             "pinned": read_agent_pinned(id),
         }))
     }
@@ -1612,7 +1728,7 @@ impl AgentManager {
             {
                 return Err("only local T3 agents can be edited from the UI".to_string());
             }
-            return self.update_package_tools(id, settings, &manifest);
+            return self.update_package_agent(id, settings, &manifest);
         }
         let model_setting_changed = settings.get("model").is_some();
         let pinned_setting = parse_pinned_setting(settings)?;
@@ -3134,24 +3250,30 @@ impl AgentManager {
     /// always resolvable.
     pub fn resolve_installed(&self, name: &str) -> Result<AgentManifest, String> {
         if name == "worker-coder" {
-            if let Some(manifest) = builtin_manifest_from_image("worker-coder")? {
-                return Ok(manifest);
-            }
-            return worker_coder_manifest().map_err(|err| err.to_string());
+            let manifest = if let Some(manifest) = builtin_manifest_from_image("worker-coder")? {
+                manifest
+            } else {
+                worker_coder_manifest().map_err(|err| err.to_string())?
+            };
+            return self.apply_override_for_manifest(manifest);
         }
         if matches!(name, "assistant" | "a-assistant") {
-            if let Some(manifest) = builtin_manifest_from_image("assistant")? {
-                return Ok(manifest);
-            }
-            let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
-            return assistant_manifest(&worker).map_err(|err| err.to_string());
+            let manifest = if let Some(manifest) = builtin_manifest_from_image("assistant")? {
+                manifest
+            } else {
+                let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
+                assistant_manifest(&worker).map_err(|err| err.to_string())?
+            };
+            return self.apply_override_for_manifest(manifest);
         }
         if matches!(name, "app-manager" | "a-app-manager") {
-            if let Some(manifest) = builtin_manifest_from_image("app-manager")? {
-                return Ok(manifest);
-            }
-            let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
-            return app_manager_manifest(&worker).map_err(|err| err.to_string());
+            let manifest = if let Some(manifest) = builtin_manifest_from_image("app-manager")? {
+                manifest
+            } else {
+                let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
+                app_manager_manifest(&worker).map_err(|err| err.to_string())?
+            };
+            return self.apply_override_for_manifest(manifest);
         }
         if name.starts_with("sha256:") {
             if let Ok(entries) = fs::read_dir(&self.catalog_dir) {
@@ -3165,7 +3287,7 @@ impl AgentManager {
                     };
                     if let Some(manifest) = self.load_installed_str(stem)? {
                         if manifest.metadata.digest.as_str() == name {
-                            return Ok(manifest);
+                            return self.apply_override_for_manifest(manifest);
                         }
                     }
                 }
@@ -3173,10 +3295,21 @@ impl AgentManager {
             return Err(format!("manifest '{name}' is not installed"));
         }
         let bare = name.strip_prefix("a-").unwrap_or(name);
-        self.load_installed_str(bare)?
+        let manifest = self
+            .load_installed_str(bare)?
             .or_else(|| self.load_installed_str(name).ok().flatten())
             .or_else(|| self.load_installed_str(&format!("a-{bare}")).ok().flatten())
-            .ok_or_else(|| format!("manifest '{name}' is not installed"))
+            .ok_or_else(|| format!("manifest '{name}' is not installed"))?;
+        self.apply_override_for_manifest(manifest)
+    }
+
+    fn apply_override_for_manifest(
+        &self,
+        manifest: AgentManifest,
+    ) -> Result<AgentManifest, String> {
+        let id = AgentId::parse(format!("a-{}", manifest.metadata.name))
+            .map_err(|err| err.to_string())?;
+        self.apply_agent_override(&id, &manifest)
     }
 
     fn agent_depth(&self, id: &AgentId) -> usize {
@@ -5940,6 +6073,47 @@ mod tests {
         assert!(effective_network_override(&base, "a-app-manager", true)
             .unwrap()
             .is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn package_agent_settings_are_saved_as_operator_override() {
+        let base = std::env::temp_dir().join(format!("harness-override-test-{}", now_ms()));
+        let log_dir = base.join("log");
+        fs::create_dir_all(&log_dir).unwrap();
+        let mut manager = AgentManager::new_with_default(&base, &log_dir, "a-assistant").unwrap();
+        let id = AgentId::parse("a-app-manager").unwrap();
+        let before = manager.settings_json(&id).unwrap();
+        assert_eq!(before["editable"], json!(false));
+        assert_eq!(before["override_editable"], json!(true));
+        let updated = manager
+            .update_local_agent(
+                &id,
+                &json!({
+                    "goal": "Updated app manager operator goal",
+                    "access": "workspace",
+                    "limits": {"cpu_ms": 5000, "mem_mb": 256},
+                }),
+            )
+            .unwrap();
+        assert_eq!(updated["override_editable"], json!(true));
+        let after = manager.settings_json(&id).unwrap();
+        assert_eq!(after["editable"], json!(false));
+        assert_eq!(after["override_editable"], json!(true));
+        assert_eq!(
+            after["manifest"]["spec"]["goal"],
+            json!("Updated app manager operator goal")
+        );
+        assert_eq!(after["manifest"]["spec"]["access"], json!("workspace"));
+        assert_eq!(
+            after["manifest"]["spec"]["resources"]["cpu_ms"],
+            json!(5000)
+        );
+        assert_eq!(after["manifest"]["spec"]["resources"]["mem_mb"], json!(256));
+        // Validation still applies to overrides.
+        assert!(manager
+            .update_local_agent(&id, &json!({"lifecycle": "forever"}))
+            .is_err());
         let _ = fs::remove_dir_all(&base);
     }
 

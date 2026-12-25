@@ -5333,7 +5333,7 @@ function fillAgentEditTools(manifest,data,editable,lockCritical){
     if(toolData.error)list.replaceChildren(el('span','err',I18N.t('инструменты недоступны: ')+toolData.error));
   }).catch(e=>list.replaceChildren(el('span','err',I18N.t('инструменты недоступны: ')+e)));
 }
-function setAgentEditReadonly(editable,toolsEditable){
+function setAgentEditReadonly(editable,toolsEditable,localEditable){
   const form=$('agentEditForm'); if(!form)return;
   agentEditFormEditable=!!editable;
   agentEditToolsEditable=!!toolsEditable;
@@ -5349,11 +5349,11 @@ function setAgentEditReadonly(editable,toolsEditable){
   if(save)save.textContent=editable?I18N.t('сохранить'):I18N.t('сохранить инструменты');
   const note=$('agentEditReadonly');
   if(note){
-    note.hidden=!!editable;
-    if(!editable){
+    note.hidden=localEditable!==false;
+    if(!localEditable){
       note.textContent=toolsEditable
-        ?I18N.t('Агент подписан release-ключом. Поля манифеста (цель, пути, лимиты, доступ, окно) доступны только для чтения. Можно менять модель по умолчанию, обычные инструменты, pinned и сеть агента.')
-        :I18N.t('Агент подписан release-ключом. Его манифест доступен только для чтения. Можно менять модель по умолчанию и сеть агента.');
+        ?I18N.t('Агент подписан release-ключом. Манифест остаётся подписанным; изменения сохраняются как operator override в state и применяются после перезапуска. Критические инструменты, identity и trust не меняются.')
+        :I18N.t('Агент подписан release-ключом. Манифест остаётся подписанным; изменения сохраняются как operator override в state и применяются после перезапуска. Identity и trust не меняются.');
     }
   }
 }
@@ -5377,9 +5377,11 @@ async function openAgentEdit(id){
     if(!r.ok)throw new Error(data.error||text);
     const manifest=data.manifest||{};
     const spec=manifest.spec||{};
-    const editable=!!data.editable;
+    const localEditable=!!data.editable;
+    const overrideEditable=!!data.override_editable;
+    const editable=localEditable||overrideEditable;
     const toolsEditable=!!data.tools_editable;
-    setAgentEditReadonly(editable,toolsEditable);
+    setAgentEditReadonly(editable,toolsEditable,localEditable);
     const meta=(manifest.metadata||{});
     $('agentEditTitle').textContent=I18N.t('Настроить агента')+' · '+id;
     $('agentEditMeta').textContent=[id,meta.name,meta.vendor,meta.origin,spec.trust,data.running?I18N.t('запущен'):I18N.t('остановлен')].filter(Boolean).join(' · ');
@@ -5416,7 +5418,7 @@ async function openAgentEdit(id){
     $('agentEditTokensOut').value=String((spec.resources&&spec.resources.tokens_out)||20000);
     $('agentEditWall').value=String((spec.resources&&spec.resources.wall_ms)||600000);
     $('agentEditToolCalls').value=String((spec.resources&&spec.resources.tool_calls)||50);
-    fillAgentEditTools(manifest,data,editable||toolsEditable,!editable&&toolsEditable);
+    fillAgentEditTools(manifest,data,toolsEditable,!localEditable&&toolsEditable);
     loadAgentNetwork(id);
   }catch(e){
     $('agentEditMeta').textContent=I18N.t('Не удалось загрузить настройки: ')+e;
