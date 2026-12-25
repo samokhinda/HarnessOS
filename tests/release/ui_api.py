@@ -107,6 +107,8 @@ def main():
         expect_ok(rc, out, "trust status", ['"api_version"'])
         rc, out = http_get(guest, "/api/ssh", token)
         expect_ok(rc, out, "ssh", ['"sshd_state"', '"authorized_keys"'])
+        rc, out = http_get(guest, "/api/agents/network?id=a-app-manager", token)
+        expect_ok(rc, out, "agent network get", ['"network"', '"source"'])
         rc, out = http_get(guest, "/api/services", token)
         expect_ok(rc, out, "services", ['"services"', '"app_services"'])
         rc, out = http_get(guest, "/api/audit/verify", token)

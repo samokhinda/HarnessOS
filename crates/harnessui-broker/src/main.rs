@@ -482,6 +482,34 @@ fn handle_line(line: &str) -> String {
             Ok(value) => ok(id, value),
             Err(err) => error(id, -32000, err),
         },
+        "agent.network.get" => match control_params(
+            "agent.network.get",
+            request.get("params").cloned().unwrap_or_else(|| json!({})),
+            std::time::Duration::from_secs(15),
+        ) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "agent.network.set" => match control_params(
+            "agent.network.set",
+            request.get("params").cloned().unwrap_or_else(|| json!({})),
+            std::time::Duration::from_secs(30),
+        ) {
+            Ok(value) => {
+                if let Ok(audit) = harnessos_audit::AuditLog::open(Path::new(AUDIT_LOG)) {
+                    let _ = audit.append(
+                        "ui",
+                        "ui.agent_network",
+                        json!({
+                            "id": value.get("id").cloned().unwrap_or(Value::Null),
+                            "network": value.get("network").cloned().unwrap_or(Value::Null),
+                        }),
+                    );
+                }
+                ok(id, value)
+            }
+            Err(err) => error(id, -32000, err),
+        },
         "agent.update" => agent_mutate(id, "agent.update", request.get("params")),
         "agent.tools" => {
             match control_params("agent.tools", json!({}), std::time::Duration::from_secs(15)) {

@@ -995,6 +995,83 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 )),
             }
         }
+        "agent.network.get" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.network.get requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            match state.assistant.lock() {
+                Ok(manager) => match manager.network_get(&agent_id) {
+                    Ok(mut value) => {
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert(
+                                "global_allow_net".to_string(),
+                                json!(state.config.allow_net),
+                            );
+                        }
+                        reply(ok(id, value))
+                    }
+                    Err(err) => reply(error(id, -32004, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "agent.network.set" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(agent_id) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.network.set requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Some(entries) = params.get("network").and_then(Value::as_array) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.network.set requires params.network array".to_string(),
+                ));
+            };
+            let mut network: Vec<String> = Vec::new();
+            for entry in entries {
+                let Some(text) = entry.as_str() else {
+                    return reply(error(
+                        id,
+                        -32602,
+                        "agent.network.set network entries must be strings".to_string(),
+                    ));
+                };
+                network.push(text.to_string());
+            }
+            match state.assistant.lock() {
+                Ok(mut manager) => match manager.network_set(&agent_id, &network) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32000, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
         "agent.pinned" | "agent.pin" => {
             let Some(agent_id) = request
                 .get("params")

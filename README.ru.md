@@ -260,5 +260,6 @@ MIT — см. [LICENSE](LICENSE).
 - Вход по токену (`?token=` или экран входа; HttpOnly cookie, выход) и onboarding с проверкой health/готовности модели.
 - Паритет чата: живой статус/таймер хода, reasoning и preview вызовов, серверная отмена, статистика/контекст сессии, Goal bar, effort/team опции модели, подтверждение полного доступа с `acknowledge:true`, slash-команды и `@файлы`.
 - Системные экраны: Пакеты и доверие (список, verify/install/remove/rollback), Сервисы (приложения, логи, start/stop/restart), Расписания (создание/включение/удаление/run-now), Диагностика/проверка audit, Настройки (SSH публичные ключи, egress, trust roots, язык).
+- В настройках агента есть сетевой allowlist (`host:port` или `*` для всех хостов/портов), применяемый через root-owned override и новый capability token; bash остаётся без сети.
 - Каталоги RU/EN проверяются `scripts/check-i18n.py`; Playwright-гейт: `make ui-stage4-test`; guest-гейт API-контрактов: `tests/arm64/run_gate.sh tests/release/ui_api.py` (или `make arm64-ui-api-test` / `make docker-ui-api-test`).
 

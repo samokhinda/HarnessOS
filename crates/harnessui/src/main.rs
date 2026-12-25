@@ -266,6 +266,7 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
                 || path == "/api/sessions/goal"
                 || path == "/api/sessions/options"
                 || path == "/api/agents/update"
+                || path == "/api/agents/network"
                 || path == "/api/access"
                 || path == "/api/agents/create"
                 || path == "/api/agents/ui/action"
@@ -384,6 +385,40 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
             200,
             "application/json",
             harnessos_agent_ui::catalog_json(),
+        );
+        return;
+    }
+    if path == "/api/agents/network" && method == "GET" {
+        let id = query_value(query, "id").unwrap_or("");
+        let reply = rpc_params(broker, "agent.network.get", json!({"id": id}));
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the agent id and the network allowlist, then retry",
+        );
+        return;
+    }
+    if path == "/api/agents/network" && method == "POST" {
+        if !require_api_action(&mut stream, &action_header, state) {
+            return;
+        }
+        if content_length > MAX_WRITE_BODY {
+            respond_api_error(
+                &mut stream,
+                413,
+                "body_too_large",
+                "request body is too large (max 4096 bytes)",
+                "send a compact JSON body",
+                None,
+            );
+            return;
+        }
+        let request: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let reply = rpc_params(broker, "agent.network.set", request);
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "use host:port entries or * for all resources, then retry",
         );
         return;
     }

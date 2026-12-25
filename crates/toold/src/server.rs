@@ -54,6 +54,16 @@ impl NetPolicy {
 /// Effective per-agent network allowlist: the agent's `Capability::Net`
 /// entries intersected with the global `policies.allow_net` ceiling.
 fn net_for_token(payload: &harnessos_cap_token::CapabilityToken, global: &NetPolicy) -> NetPolicy {
+    // An explicit `*` grant (host "*" + port 0) means "everything the global
+    // ceiling allows"; its intersection with the ceiling is the ceiling itself.
+    if payload
+        .caps
+        .as_slice()
+        .iter()
+        .any(|cap| matches!(cap, Capability::Net { host, port, .. } if host == "*" && *port == 0))
+    {
+        return global.clone();
+    }
     let mut allow = Vec::new();
     for cap in payload.caps.as_slice() {
         if let Capability::Net { host, port, .. } = cap {
@@ -1234,6 +1244,29 @@ mod tests {
         )
         .unwrap();
         (Registry::new(system, user), root)
+    }
+
+    #[test]
+    fn wildcard_agent_capability_intersects_global_policy() {
+        let token = harnessos_cap_token::CapabilityToken::new(
+            "a-test",
+            1,
+            harnessos_cap_token::now_ms() + 60_000,
+            harnessos_agent_core::CapabilitySet::new(vec![Capability::Net {
+                host: "*".to_string(),
+                port: 0,
+                proto: harnessos_agent_core::cap::NetProto::Tcp,
+            }]),
+        )
+        .unwrap();
+        let narrow = NetPolicy::new(vec!["example.com:443".to_string()]);
+        let effective = net_for_token(&token, &narrow);
+        assert!(effective.allows("example.com:443"));
+        assert!(!effective.allows("other.example:443"));
+        let all = NetPolicy::new(vec!["*".to_string()]);
+        let effective = net_for_token(&token, &all);
+        assert!(effective.allows("static.rust-lang.org:443"));
+        assert!(effective.allows("example.com:80"));
     }
 
     #[test]

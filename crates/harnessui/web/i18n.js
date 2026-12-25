@@ -705,7 +705,25 @@
   "Укажите путь к пакету.": "Enter the package path.",
   "Путь к пакету": "Package path",
   "Тип пакета": "Package kind",
-  "Стоп": "Stop"
+  "Стоп": "Stop",
+  "Сеть агента": "Agent network",
+  "Разрешите конкретные ресурсы в формате ": "Allow specific resources as ",
+  " через запятую или отметьте «все» для доступа к любым хостам и портам. Настройка действует для этого агента и учитывает глобальный ": " separated by commas, or tick “all” for any hosts and ports. The setting applies to this agent and respects the global ",
+  "; bash-песочница остаётся без сети.": "; the bash sandbox stays offline.",
+  " все хосты и порты (*)": " all hosts and ports (*)",
+  "применить сеть": "apply network",
+  "Разрешённые сетевые ресурсы": "Allowed network resources",
+  "источник: ": "source: ",
+  " · глобальный allow_net: ": " · global allow_net: ",
+  "Не удалось загрузить сеть: ": "Failed to load network: ",
+  "Сеть сохранена: ": "Network saved: ",
+  "доступ закрыт": "access denied",
+  " · перезапустите агента для применения": " · restart the agent to apply",
+  "Ошибка сети: ": "Network error: ",
+  " · ": " · ",
+  "Разрешите конкретные ресурсы в формате": "Allow specific resources as",
+  "все хосты и порты (*)": "all hosts and ports (*)",
+  "через запятую или отметьте «все» для доступа к любым хостам и портам. Настройка действует для этого агента и учитывает глобальный": "separated by commas, or tick “all” for any hosts and ports. The setting applies to this agent and respects the global"
 
 };
 

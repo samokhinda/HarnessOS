@@ -33,6 +33,7 @@ gates=(
     tests/agent/schedule.py
     tests/remote/test.py
     tests/release/ui_api.py
+    tests/release/network_api.py
 )
 
 mkdir -p build/arm64-gates

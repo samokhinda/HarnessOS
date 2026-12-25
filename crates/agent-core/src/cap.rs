@@ -147,7 +147,15 @@ impl Capability {
                 if host.trim().is_empty() || host.contains(char::is_whitespace) {
                     return Err(invalid("net capability has an invalid host"));
                 }
-                if *port == 0 {
+                // `*` with port 0 is the explicit "all hosts and ports"
+                // grant. A literal host still needs a concrete port.
+                if host == "*" {
+                    if *port != 0 {
+                        return Err(invalid(
+                            "net wildcard capability must use port 0 (all ports)",
+                        ));
+                    }
+                } else if *port == 0 {
                     return Err(invalid("net capability port must be > 0"));
                 }
             }
@@ -195,7 +203,10 @@ impl Capability {
                     port: parent_port,
                     proto: parent_proto,
                 },
-            ) => host == parent_host && port == parent_port && proto == parent_proto,
+            ) => {
+                (parent_host == "*" && *parent_port == 0)
+                    || (host == parent_host && port == parent_port && proto == parent_proto)
+            }
             (Self::Tool { name }, Self::Tool { name: parent_name }) => {
                 harnessos_toolhub::tool_grant_covers(parent_name, name)
             }
@@ -591,6 +602,38 @@ mod tests {
         let json = caps.to_json();
         let parsed = CapabilitySet::from_json(&json).unwrap();
         assert_eq!(parsed, caps);
+    }
+
+    #[test]
+    fn wildcard_net_capability_covers_all_hosts_and_ports() {
+        let all = Capability::Net {
+            host: "*".to_string(),
+            port: 0,
+            proto: NetProto::Tcp,
+        };
+        let specific = Capability::Net {
+            host: "static.rust-lang.org".to_string(),
+            port: 443,
+            proto: NetProto::Tcp,
+        };
+        all.validate().unwrap();
+        specific.validate().unwrap();
+        assert!(specific.covered_by(&all));
+        assert!(!all.covered_by(&specific));
+        assert!(Capability::Net {
+            host: "*".to_string(),
+            port: 443,
+            proto: NetProto::Tcp,
+        }
+        .validate()
+        .is_err());
+        assert!(Capability::Net {
+            host: "example.com".to_string(),
+            port: 0,
+            proto: NetProto::Tcp,
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]

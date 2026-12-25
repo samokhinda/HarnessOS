@@ -509,6 +509,16 @@
 <div class="dialog-body">
   <p id="agentEditMeta" class="muted small"></p>
   <p id="agentEditReadonly" class="muted small" hidden>Встроенный или пакетный агент подписан release-ключом. Его манифест доступен только для чтения; модель по умолчанию при этом можно менять отдельно.</p>
+  <section class="settings-section" aria-labelledby="agentNetworkTitle">
+    <h3 id="agentNetworkTitle">Сеть агента</h3>
+    <p class="muted small">Разрешите конкретные ресурсы в формате <code>host:port</code> через запятую или отметьте «все» для доступа к любым хостам и портам. Настройка действует для этого агента и учитывает глобальный <code>allow_net</code>; bash-песочница остаётся без сети.</p>
+    <div class="filters">
+      <input id="agentEditNetwork" maxlength="1024" placeholder="static.rust-lang.org:443, wttr.in:443" aria-label="Разрешённые сетевые ресурсы">
+      <label class="check"><input type="checkbox" id="agentEditNetworkAll"> все хосты и порты (*)</label>
+      <button type="button" id="agentEditNetworkSave" class="mini primary">применить сеть</button>
+    </div>
+    <div id="agentEditNetworkStatus" class="muted small" role="status"></div>
+  </section>
   <form id="agentEditForm" class="model-form">
     <div class="model-grid">
       <label>Модель по умолчанию<select id="agentEditModel"></select></label>

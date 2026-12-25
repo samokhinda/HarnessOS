@@ -5401,6 +5401,7 @@ async function openAgentEdit(id){
     $('agentEditWall').value=String((spec.resources&&spec.resources.wall_ms)||600000);
     $('agentEditToolCalls').value=String((spec.resources&&spec.resources.tool_calls)||50);
     fillAgentEditTools(manifest,data,editable||toolsEditable,!editable&&toolsEditable);
+    loadAgentNetwork(id);
   }catch(e){
     $('agentEditMeta').textContent=I18N.t('Не удалось загрузить настройки: ')+e;
   }
@@ -6160,6 +6161,67 @@ if (window.EventSource) {
 // Keep the read-only system agents panel warm while it is visible; the broker
 // answers from cached supervisor/health data with short socket timeouts.
 setInterval(()=>{ if(document.body.dataset.view==='system' && !document.hidden) loadSystemStatus(); },5000);
+
+// ---------- per-agent network override (network capability / wildcard) ----------
+let agentNetworkLoadedId='';
+function agentNetworkError(e){
+  const msg=String(e&&e.message||e);
+  return msg;
+}
+async function loadAgentNetwork(id){
+  const input=$('agentEditNetwork'), all=$('agentEditNetworkAll'), status=$('agentEditNetworkStatus');
+  if(!input||!status)return;
+  agentNetworkLoadedId=id;
+  status.textContent=I18N.t('загрузка…');
+  try{
+    const r=await fetch('/api/agents/network?id='+encodeURIComponent(id),{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    if(agentNetworkLoadedId!==id||!$('agentEditOverlay')||$('agentEditOverlay').hidden)return;
+    const entries=Array.isArray(data.network)?data.network:[];
+    const wildcard=entries.includes('*');
+    if(all)all.checked=wildcard;
+    input.value=entries.filter(entry=>entry!=='*').join(', ');
+    input.disabled=wildcard;
+    const source=String(data.source||'');
+    const globalList=Array.isArray(data.global_allow_net)?data.global_allow_net.join(', '):String(data.global_allow_net||'');
+    status.textContent=I18N.t('источник: ')+source+(globalList?I18N.t(' · глобальный allow_net: ')+globalList:'');
+  }catch(e){
+    status.textContent=I18N.t('Не удалось загрузить сеть: ')+agentNetworkError(e);
+  }
+}
+async function saveAgentNetwork(){
+  const id=currentAgentEditId; if(!id)return;
+  const status=$('agentEditNetworkStatus'), save=$('agentEditNetworkSave');
+  const input=$('agentEditNetwork'), all=$('agentEditNetworkAll');
+  if(!status||!input)return;
+  let entries;
+  if(all&&all.checked){entries=['*'];}
+  else{
+    entries=input.value.split(/[\s,]+/).map(value=>value.trim()).filter(Boolean);
+    if(entries.includes('*'))entries=['*'];
+  }
+  status.textContent=I18N.t('сохранение…');
+  if(save)save.disabled=true;
+  try{
+    const r=await fetch('/api/agents/network',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({id,network:entries})});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    const suffix=data.restarted?I18N.t(' · агент перезапущен'):(data.restart_required?I18N.t(' · перезапустите агента для применения'):'');
+    const savedMsg=I18N.t('Сеть сохранена: ')+((data.network||[]).join(', ')||I18N.t('доступ закрыт'))+suffix+(data.restart_error?I18N.t(' · ')+data.restart_error:'');
+    await loadAgentNetwork(id);
+    status.textContent=savedMsg;
+    if(data.restarted){try{load();}catch(_){/* ignore */}}
+  }catch(e){
+    status.textContent=I18N.t('Ошибка сети: ')+agentNetworkError(e);
+  }finally{if(save)save.disabled=false;}
+}
+if($('agentEditNetworkAll'))$('agentEditNetworkAll').addEventListener('change',ev=>{
+  const input=$('agentEditNetwork'); if(!input)return;
+  input.disabled=!!ev.target.checked;
+  if(ev.target.checked)input.value='';
+});
+if($('agentEditNetworkSave'))$('agentEditNetworkSave').addEventListener('click',saveAgentNetwork);
 
 /* ================= Stage 4: login, chat parity, admin views ================= */
 (function(){

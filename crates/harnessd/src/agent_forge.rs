@@ -930,12 +930,13 @@ fn parse_optional_array<T>(
     }
 }
 
-fn parse_network_grant(value: &Value) -> Result<Capability, String> {
+pub(crate) fn parse_network_grant(value: &Value) -> Result<Capability, String> {
     let (host, port, proto) = match value {
+        Value::String(text) if text == "*" || text == "*:*" => ("*".to_string(), 0, NetProto::Tcp),
         Value::String(text) => {
             let (host, port) = text
                 .rsplit_once(':')
-                .ok_or_else(|| "network entry must be host:port".to_string())?;
+                .ok_or_else(|| "network entry must be host:port or *".to_string())?;
             let port: u16 = port
                 .parse()
                 .map_err(|_| format!("invalid network port in '{text}'"))?;
@@ -948,12 +949,15 @@ fn parse_network_grant(value: &Value) -> Result<Capability, String> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| "network[] requires a string host".to_string())?
                 .to_string();
-            let port = object
+            let raw_port = object
                 .get("port")
                 .and_then(Value::as_u64)
                 .and_then(|port| u16::try_from(port).ok())
-                .filter(|port| *port > 0)
-                .ok_or_else(|| "network[] requires a port in 1..=65535".to_string())?;
+                .ok_or_else(|| "network[] requires a port in 0..=65535".to_string())?;
+            if raw_port == 0 && host != "*" {
+                return Err("network[] port may be 0 only with host '*'".to_string());
+            }
+            let port = raw_port;
             let proto = match object.get("proto") {
                 None => NetProto::Tcp,
                 Some(Value::String(text)) => {

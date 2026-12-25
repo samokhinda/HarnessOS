@@ -181,6 +181,31 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   assert(settingsText.includes('SSH') && (settingsText.includes('Доверие') || settingsText.includes('Trust')), 'settings sections missing: '+settingsText.slice(0,600));
   await page.click('#settingsClose');
 
+  // Agent settings network override: specific host:port or wildcard *.
+  await page.click('[data-view-target="desktop"]');
+  const assistantWindow = page.locator('.agent-window[data-agent-id="a-assistant"]');
+  await assistantWindow.locator('.agent-window-gear').click();
+  await page.waitForSelector('#agentEditOverlay:not([hidden])', { timeout: 3000 });
+  await page.waitForSelector('#agentEditNetwork', { timeout: 3000 });
+  await page.waitForFunction(() => {
+    const s = document.querySelector('#agentEditNetworkStatus');
+    return s && s.textContent && !/loading|загрузка/i.test(s.textContent);
+  }, null, { timeout: 5000 });
+  await page.fill('#agentEditNetwork', 'static.rust-lang.org:443');
+  await page.click('#agentEditNetworkSave');
+  await page.waitForFunction(() => {
+    const s = document.querySelector('#agentEditNetworkStatus');
+    return s && /Сеть сохранена|Network saved/.test(s.textContent || '');
+  }, null, { timeout: 5000 });
+  await page.check('#agentEditNetworkAll');
+  assert(await page.locator('#agentEditNetwork').isDisabled(), 'network input must be disabled for wildcard');
+  await page.click('#agentEditNetworkSave');
+  await page.waitForFunction(() => {
+    const s = document.querySelector('#agentEditNetworkStatus');
+    return s && /:\s*\*|: \*/.test(s.textContent || '');
+  }, null, { timeout: 5000 });
+  await page.click('#agentEditClose');
+
   // RU -> EN switches server-driven labels and the new views.
   await page.click('#langToggle');
   await page.waitForSelector('.agent-window[data-agent-id="a-assistant"]', { timeout: 8000 });

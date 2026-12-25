@@ -46,6 +46,7 @@ SERVICES = [
     {"name": "notes-web", "agent": "a-notes", "state": "running", "port": 8091,
      "url": "http://127.0.0.1:8091", "log_name": "harnessui.log"},
 ]
+AGENT_NETWORK = {}
 
 
 def _demo_status():
@@ -494,6 +495,21 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "start": item["state"] = "running"
                 if action == "restart": item["state"] = "running"
             self._json(200, {"api_version": 1, "result": "ok", "name": name, "state": item.get("state") if item else "unknown"})
+            return
+        if self.path.startswith("/api/agents/network"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            agent_id = str(body.get("id") or "")
+            network = body.get("network")
+            if not agent_id or not isinstance(network, list):
+                self._json(400, {"code": "invalid_request", "message": "нужен id и network", "hint": "передайте список host:port или *"})
+                return
+            entries = [str(x).strip() for x in network if str(x).strip()]
+            if "*" in entries or "*:*" in entries:
+                entries = ["*"]
+            AGENT_NETWORK[agent_id] = entries
+            self._json(200, {"api_version": 1, "id": agent_id, "network": entries,
+                             "source": "override", "restarted": False, "restart_required": False})
             return
         if self.path.startswith("/api/access"):
             length = int(self.headers.get("Content-Length", "0"))
@@ -1048,6 +1064,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if self.path.startswith("/api/agents/network"):
+            from urllib.parse import parse_qs, urlparse
+            query = parse_qs(urlparse(self.path).query)
+            agent_id = (query.get("id") or [""])[0]
+            override = AGENT_NETWORK.get(agent_id)
+            self._json(200, {"api_version": 1, "id": agent_id,
+                             "network": override if override is not None else [],
+                             "manifest_network": [], "source": "override" if override is not None else "manifest",
+                             "global_allow_net": ["*"]})
             return
         if self.path.startswith("/api/status"):
             body = json.dumps(_demo_status()).encode()

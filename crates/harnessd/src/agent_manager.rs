@@ -1356,6 +1356,78 @@ impl AgentManager {
 
     /// Full manifest view for the operator settings dialog. Built-in and
     /// package agents are returned for reading but marked not editable.
+    /// Effective per-agent network allowlist plus its source. A root-owned
+    /// operator override (`state/agent-network/<id>.json`) wins over the signed
+    /// manifest network capabilities, so built-in/package agents can be granted
+    /// (or denied) network access without changing release signatures.
+    pub fn network_get(&self, id: &AgentId) -> Result<Value, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        let manifest_network = network_entries(&manifest.spec.capabilities);
+        let (network, source) = match read_network_override(&self.state_dir, id.as_str())? {
+            Some(caps) => (network_entries(&CapabilitySet::new(caps)), "override"),
+            None => (manifest_network.clone(), "manifest"),
+        };
+        Ok(json!({
+            "id": id.as_str(),
+            "network": network,
+            "manifest_network": manifest_network,
+            "source": source,
+        }))
+    }
+
+    /// Set/clear the root-owned network override for one agent and restart a
+    /// running agent so the newly minted capability token takes effect.
+    pub fn network_set(&mut self, id: &AgentId, network: &[String]) -> Result<Value, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        let caps = parse_network_entries(network)?;
+        let canonical: Vec<String> = caps.iter().filter_map(network_entry).collect();
+        write_network_override(&self.state_dir, id.as_str(), &canonical)?;
+        let was_running = self.processes.contains_key(id);
+        let mut restarted = false;
+        let mut restart_error = None;
+        if was_running {
+            match self.restart_agent(id) {
+                Ok(()) => restarted = true,
+                Err(err) if err.contains("has no parent") => {
+                    // Top-level built-ins (e.g. a-app-manager) cannot use the
+                    // worker restart path; stop and spawn them as root again.
+                    let name = manifest.metadata.name.clone();
+                    match self
+                        .stop_agent(id)
+                        .and_then(|_| self.spawn_top_level(&name).map(|_| ()))
+                    {
+                        Ok(()) => restarted = true,
+                        Err(err) => restart_error = Some(err),
+                    }
+                }
+                Err(err) => restart_error = Some(err),
+            }
+        }
+        self.audit(
+            "agent",
+            "agent.network",
+            json!({
+                "id": id.as_str(),
+                "network": canonical,
+                "restarted": restarted,
+                "restart_required": was_running && !restarted,
+                "restart_error": restart_error,
+            }),
+        );
+        Ok(json!({
+            "id": id.as_str(),
+            "network": canonical,
+            "source": "override",
+            "restarted": restarted,
+            "restart_required": was_running && !restarted,
+            "restart_error": restart_error,
+        }))
+    }
+
     pub fn settings_json(&self, id: &AgentId) -> Result<Value, String> {
         let manifest = self
             .manifest_for(id)?
@@ -2897,7 +2969,13 @@ impl AgentManager {
                 }),
             );
         }
-        let token_path = write_agent_token(state_dir, &token_acb, &self.cap_key, origin)?;
+        let token_path = write_agent_token(
+            state_dir,
+            &self.state_dir,
+            &token_acb,
+            &self.cap_key,
+            origin,
+        )?;
         self.registry.attach_cgroup(&id, cgroup_id)?;
         self.registry.transition(&id, AgentState::Admitted)?;
         self.registry.transition(&id, AgentState::Ready)?;
@@ -4480,8 +4558,98 @@ fn token_caps_for(acb: &harnessos_agent_core::AgentControlBlock, origin: Origin)
     CapabilitySet::new(items)
 }
 
+fn network_entry(cap: &Capability) -> Option<String> {
+    match cap {
+        Capability::Net { host, port, .. } => {
+            if host == "*" && *port == 0 {
+                Some("*".to_string())
+            } else {
+                Some(format!("{host}:{port}"))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn network_entries(caps: &CapabilitySet) -> Vec<String> {
+    caps.as_slice().iter().filter_map(network_entry).collect()
+}
+
+fn parse_network_entries(entries: &[String]) -> Result<Vec<Capability>, String> {
+    if entries.len() > 64 {
+        return Err("too many network entries (max 64)".to_string());
+    }
+    let mut caps: Vec<Capability> = Vec::new();
+    for entry in entries {
+        let text = entry.trim();
+        if text.is_empty() {
+            return Err("network entry must not be empty".to_string());
+        }
+        let cap = crate::agent_forge::parse_network_grant(&json!(text))?;
+        cap.validate().map_err(|err| err.to_string())?;
+        if !caps.contains(&cap) {
+            caps.push(cap);
+        }
+    }
+    Ok(caps)
+}
+
+fn network_override_path(state_root: &Path, id: &str) -> PathBuf {
+    state_root.join("agent-network").join(format!("{id}.json"))
+}
+
+fn read_network_override(state_root: &Path, id: &str) -> Result<Option<Vec<Capability>>, String> {
+    let path = network_override_path(state_root, id);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text =
+        fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|err| format!("parse {}: {err}", path.display()))?;
+    let entries = value
+        .get("network")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{}: missing network array", path.display()))?;
+    let mut list = Vec::new();
+    for entry in entries {
+        list.push(
+            entry
+                .as_str()
+                .ok_or_else(|| format!("{}: network entry must be a string", path.display()))?
+                .to_string(),
+        );
+    }
+    Ok(Some(parse_network_entries(&list)?))
+}
+
+fn write_network_override(state_root: &Path, id: &str, entries: &[String]) -> Result<(), String> {
+    let dir = state_root.join("agent-network");
+    fs::create_dir_all(&dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+    let path = dir.join(format!("{id}.json"));
+    let tmp = dir.join(format!(".{id}.json.tmp"));
+    let body = json!({"network": entries}).to_string();
+    fs::write(&tmp, body).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+        .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
+    fs::rename(&tmp, &path).map_err(|err| format!("rename {}: {err}", path.display()))?;
+    Ok(())
+}
+
+fn replace_network_caps(caps: &CapabilitySet, network: &[Capability]) -> CapabilitySet {
+    let mut items: Vec<Capability> = caps
+        .as_slice()
+        .iter()
+        .filter(|cap| !matches!(cap, Capability::Net { .. }))
+        .cloned()
+        .collect();
+    items.extend(network.iter().cloned());
+    CapabilitySet::new(items)
+}
+
 fn write_agent_token(
     state_dir: &Path,
+    state_root: &Path,
     acb: &harnessos_agent_core::AgentControlBlock,
     key: &[u8],
     origin: Origin,
@@ -4489,11 +4657,15 @@ fn write_agent_token(
     if key.len() != 32 {
         return Err("cap key is not initialized".to_string());
     }
+    let mut caps = token_caps_for(acb, origin);
+    if let Some(network) = read_network_override(state_root, acb.id.as_str())? {
+        caps = replace_network_caps(&caps, &network);
+    }
     let payload = CapabilityToken::new(
         acb.id.as_str(),
         acb.generation.get(),
         now_ms() + 86_400_000,
-        token_caps_for(acb, origin),
+        caps,
     )
     .map_err(|err| err.to_string())?;
     // HMAC-sign the final payload: the widened cap set is covered by the
@@ -5675,6 +5847,44 @@ mod tests {
             &["1.92.0".to_string()]
         )
         .is_err());
+    }
+
+    #[test]
+    fn network_override_roundtrip_specific_and_wildcard() {
+        let base = std::env::temp_dir().join(format!("harness-network-test-{}", now_ms()));
+        let specific = vec![
+            "static.rust-lang.org:443".to_string(),
+            "wttr.in:443".to_string(),
+        ];
+        let caps = parse_network_entries(&specific).unwrap();
+        let canonical: Vec<String> = caps.iter().filter_map(network_entry).collect();
+        assert_eq!(canonical, specific);
+        write_network_override(&base, "a-assistant", &canonical).unwrap();
+        let read = read_network_override(&base, "a-assistant")
+            .unwrap()
+            .expect("override");
+        assert_eq!(read.len(), 2);
+        assert!(read.iter().any(|cap| matches!(
+            cap,
+            Capability::Net { host, port: 443, .. } if host == "static.rust-lang.org"
+        )));
+
+        let wildcard = parse_network_entries(&["*".to_string()]).unwrap();
+        assert!(matches!(
+            wildcard.as_slice(),
+            [Capability::Net { host, port: 0, .. }] if host == "*"
+        ));
+        write_network_override(&base, "a-app-manager", &["*".to_string()]).unwrap();
+        let read = read_network_override(&base, "a-app-manager")
+            .unwrap()
+            .expect("wildcard override");
+        assert!(matches!(
+            read.as_slice(),
+            [Capability::Net { host, port: 0, .. }] if host == "*"
+        ));
+        assert!(parse_network_entries(&["example.com:0".to_string()]).is_err());
+        assert!(parse_network_entries(&["*:443".to_string()]).is_err());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
