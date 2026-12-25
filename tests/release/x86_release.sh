@@ -41,6 +41,16 @@ for package in sbom["packages"]:
         continue
     digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
     assert digest == package["sha256"], package["name"]
+if os.environ.get("PROD_TRUST_DIR"):
+    trust_dir = os.environ["PROD_TRUST_DIR"]
+    expected = {}
+    for name in ("agent.pub", "tool.pub", "runtime.pub"):
+        path = os.path.join(trust_dir, name)
+        expected[name] = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    actual = {p["name"].rsplit("/", 1)[-1]: p["sha256"] for p in trust_entries}
+    for name, digest in expected.items():
+        assert actual.get(name) == digest, f"SBOM trust hash mismatch for {name}"
+    print("release: SBOM trust roots match production trust dir")
 print("release: SBOM matches bundled artifacts and lists trust roots")
 PY
 

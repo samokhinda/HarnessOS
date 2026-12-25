@@ -57,6 +57,31 @@ fn is_builtin_assistant(id: &AgentId) -> bool {
     id.as_str() == DEFAULT_AGENT
 }
 
+/// Production images can carry built-in manifests re-signed with the release
+/// agent key. Prefer them over the compile-time development signatures; when
+/// absent (development images) callers fall back to the built-in constructors.
+fn builtin_manifest_from_image(name: &str) -> Result<Option<AgentManifest>, String> {
+    let dir = std::env::var("HARNESSOS_BUILTIN_MANIFEST_DIR")
+        .unwrap_or_else(|_| "/usr/share/harness/manifests".to_string());
+    let path = Path::new(&dir).join(format!("{name}.json"));
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|err| format!("parse {}: {err}", path.display()))?;
+    let manifest = AgentManifest::from_json(&value)
+        .map_err(|err| format!("manifest {}: {err}", path.display()))?;
+    if manifest.metadata.name != name {
+        return Err(format!(
+            "built-in manifest {} names '{}', expected '{name}'",
+            path.display(),
+            manifest.metadata.name
+        ));
+    }
+    Ok(Some(manifest))
+}
+
 fn agent_socket_path(id: &AgentId) -> PathBuf {
     PathBuf::from(format!("/run/harness/agents/{id}.sock"))
 }
@@ -800,6 +825,9 @@ impl AgentManager {
             return Ok(Some(process.manifest.clone()));
         }
         if is_builtin_assistant(id) {
+            if let Some(manifest) = builtin_manifest_from_image("assistant")? {
+                return Ok(Some(manifest));
+            }
             let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
             let manifest = assistant_manifest(&worker).map_err(|err| err.to_string())?;
             return Ok(Some(manifest));
@@ -808,6 +836,9 @@ impl AgentManager {
         // resolvable even when its catalog copy is absent or the agent is
         // stopped (its settings/default-model controls still operate on it).
         if id.as_str() == "a-app-manager" {
+            if let Some(manifest) = builtin_manifest_from_image("app-manager")? {
+                return Ok(Some(manifest));
+            }
             let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
             let manifest = app_manager_manifest(&worker).map_err(|err| err.to_string())?;
             return Ok(Some(manifest));
@@ -1623,8 +1654,13 @@ impl AgentManager {
     /// Install the built-in T2 app-manager manifest once (idempotent). The
     /// manifest is signed offline with the release key and verified on load.
     pub fn ensure_system_manifests(&mut self) -> Result<(), String> {
-        let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
-        let manager = app_manager_manifest(&worker).map_err(|err| err.to_string())?;
+        let manager = match builtin_manifest_from_image("app-manager")? {
+            Some(manifest) => manifest,
+            None => {
+                let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
+                app_manager_manifest(&worker).map_err(|err| err.to_string())?
+            }
+        };
         let id = AgentId::parse("a-app-manager").map_err(|err| err.to_string())?;
         match self.load_installed(&id)? {
             Some(existing) if existing.metadata.digest == manager.metadata.digest => Ok(()),
@@ -2645,7 +2681,7 @@ impl AgentManager {
             // `/run/harness/agent.sock` symlink. Every other agent uses the
             // generic path below.
             prepare_assistant_state(&self.state_dir, &state_dir)?;
-            let record = prepare_assistant_record(&mut self.registry)?;
+            let record = prepare_assistant_record(&mut self.registry, &manifest)?;
             let allowed_tools = allowed_tools_for(&manifest);
             return self.launch(
                 &binary,
@@ -2965,13 +3001,22 @@ impl AgentManager {
     /// always resolvable.
     pub fn resolve_installed(&self, name: &str) -> Result<AgentManifest, String> {
         if name == "worker-coder" {
+            if let Some(manifest) = builtin_manifest_from_image("worker-coder")? {
+                return Ok(manifest);
+            }
             return worker_coder_manifest().map_err(|err| err.to_string());
         }
         if matches!(name, "assistant" | "a-assistant") {
+            if let Some(manifest) = builtin_manifest_from_image("assistant")? {
+                return Ok(manifest);
+            }
             let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
             return assistant_manifest(&worker).map_err(|err| err.to_string());
         }
         if matches!(name, "app-manager" | "a-app-manager") {
+            if let Some(manifest) = builtin_manifest_from_image("app-manager")? {
+                return Ok(manifest);
+            }
             let worker = worker_coder_manifest().map_err(|err| err.to_string())?;
             return app_manager_manifest(&worker).map_err(|err| err.to_string());
         }

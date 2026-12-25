@@ -2127,6 +2127,60 @@ fn agent_command(args: &[String]) -> ExitCode {
         );
         return ExitCode::from(2);
     };
+    if command == "builtin-manifests" {
+        let Some(dir) = args.get(1) else {
+            eprintln!("harnessctl: agent builtin-manifests <dir> --seed <32-byte-hex>");
+            return ExitCode::from(2);
+        };
+        let Some(seed) = flag_value(args, "--seed") else {
+            eprintln!("harnessctl: agent builtin-manifests requires --seed");
+            return ExitCode::from(2);
+        };
+        let seed = match harnessos_oci::seed_from_hex(seed) {
+            Ok(seed) => seed,
+            Err(err) => return fail(&format!("seed: {err}")),
+        };
+        let mut worker = match harnessos_agent_core::worker_coder_manifest_unsigned() {
+            Ok(manifest) => manifest,
+            Err(err) => return fail(&format!("worker-coder: {err}")),
+        };
+        if let Err(err) = worker.sign_with_seed(&seed) {
+            return fail(&format!("sign worker-coder: {err}"));
+        }
+        let mut assistant = match harnessos_agent_core::assistant_manifest_unsigned(&worker) {
+            Ok(manifest) => manifest,
+            Err(err) => return fail(&format!("assistant: {err}")),
+        };
+        if let Err(err) = assistant.sign_with_seed(&seed) {
+            return fail(&format!("sign assistant: {err}"));
+        }
+        let mut manager = match harnessos_agent_core::app_manager_manifest_unsigned(&worker) {
+            Ok(manifest) => manifest,
+            Err(err) => return fail(&format!("app-manager: {err}")),
+        };
+        if let Err(err) = manager.sign_with_seed(&seed) {
+            return fail(&format!("sign app-manager: {err}"));
+        }
+        if let Err(err) = fs::create_dir_all(dir) {
+            return fail(&format!("create {dir}: {err}"));
+        }
+        for (name, manifest) in [
+            ("worker-coder", worker),
+            ("assistant", assistant),
+            ("app-manager", manager),
+        ] {
+            let value = match serde_json::to_string_pretty(&manifest.to_json()) {
+                Ok(value) => value,
+                Err(err) => return fail(&format!("serialize {name}: {err}")),
+            };
+            let path = std::path::Path::new(dir).join(format!("{name}.json"));
+            if let Err(err) = fs::write(&path, format!("{value}\n")) {
+                return fail(&format!("write {}: {err}", path.display()));
+            }
+        }
+        println!("built-in manifests written to {dir}");
+        return ExitCode::SUCCESS;
+    }
     if command == "manifest" {
         let name = args.get(1).map(String::as_str).unwrap_or("worker-coder");
         if name != "worker-coder" {

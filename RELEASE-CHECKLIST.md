@@ -12,6 +12,10 @@ key that is stored outside the repository.
 - `HARNESSOS_TRUST_DIR=/work/image/trust/prod` — directory with production
   `agent.pub`, `tool.pub`, `runtime.pub` (and optional `update.pub` /
   `update-next.pub`). It must differ from `image/agents/*.pub`.
+- `HARNESSOS_AGENT_SIGNING_SEED=<32-byte-hex>` — private agent signing seed
+  matching production `agent.pub`; used only during the image build to re-sign
+  the built-in worker-coder/assistant/app-manager manifests. Never put it in
+  the image, SBOM, repo, or logs.
 - `SOURCE_DATE_EPOCH=<unix seconds>` — fixed timestamp for reproducible SBOM/tar.
 
 ## 1. Production trust roots
@@ -30,6 +34,7 @@ docker run --rm --platform linux/amd64 \
   -v "$PWD:/work" -w /work \
   -e HARNESSOS_PRODUCTION=1 \
   -e HARNESSOS_TRUST_DIR=/work/image/trust/prod \
+  -e HARNESSOS_AGENT_SIGNING_SEED="$HARNESSOS_AGENT_SIGNING_SEED" \
   harnessos-build bash -lc '
     set -euo pipefail
     make -f Makefile _build          # rootfs/disk with production trust roots
@@ -70,8 +75,31 @@ RELEASE_PUBKEY=/path/release.pub make arm64-release-test
 - [ ] No dev `agent.pub`/`tool.pub`/`runtime.pub`, `.seed`, `*.key`, `*.pem`, or
       provider secrets (`sk-*`) are present in the bundle, image, or SBOM.
 - [ ] The SBOM lists `type: "trust"` entries for `agent.pub`, `tool.pub`,
-      `runtime.pub` and the expected artifact hashes.
+      `runtime.pub` and their hashes match the production trust directory
+      (`PROD_TRUST_DIR=...` when running the architecture release gate).
+- [ ] Production-trust guest gate passes on both architectures: image boots,
+      built-in manifests are production-signed, dev-signed tool/runtime/agent
+      packages are rejected and production-signed packages are accepted
+      (`tests/release/production_trust.py`).
+- [ ] Only the production agent/tool/runtime public keys are in the image;
+      `HARNESSOS_AGENT_SIGNING_SEED` was supplied at build time and does not
+      appear in the image/SBOM/logs.
 - [ ] `bash scripts/prepublish-check.sh` is green on a clean tree.
 - [ ] `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`
       are green.
 - [ ] README/INSTALL instructions match the produced artifacts.
+
+## Reproducibility scope
+
+Verified byte-for-byte reproducible from the same inputs and
+`SOURCE_DATE_EPOCH`:
+
+- `sbom.json` and `SHA256SUMS`;
+- release `.tar.gz` archive (normalized order, owners, mtimes, gzip header);
+- release Ed25519 signature (deterministic).
+
+Not claimed: independent rebuilds of the OS images themselves (rootfs/slots/GPT
+disk) are not guaranteed byte-identical because ext4/VFAT UUIDs, filesystem
+timestamps and native kernel/llama.cpp build metadata vary. Release builds pin
+source/version inputs and record artifact digests in the SBOM; full OS-image
+reproducibility needs a separate deterministic-build project.

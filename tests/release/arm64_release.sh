@@ -37,7 +37,8 @@ import hashlib, json, os, sys
 bundle = sys.argv[1]
 sbom = json.load(open(os.path.join(bundle, "sbom.json")))
 assert sbom.get("schema") == "harnessos-sbom/1", sbom.get("schema")
-trust = {p["name"].rsplit("/", 1)[-1] for p in sbom["packages"] if p.get("type") == "trust"}
+trust_entries = [p for p in sbom["packages"] if p.get("type") == "trust"]
+trust = {p["name"].rsplit("/", 1)[-1] for p in trust_entries}
 assert {"agent.pub", "tool.pub", "runtime.pub"} <= trust, trust
 for package in sbom["packages"]:
     path = os.path.join(bundle, package["name"])
@@ -45,6 +46,16 @@ for package in sbom["packages"]:
         continue
     digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
     assert digest == package["sha256"], package["name"]
+if os.environ.get("PROD_TRUST_DIR"):
+    trust_dir = os.environ["PROD_TRUST_DIR"]
+    expected = {}
+    for name in ("agent.pub", "tool.pub", "runtime.pub"):
+        path = os.path.join(trust_dir, name)
+        expected[name] = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    actual = {p["name"].rsplit("/", 1)[-1]: p["sha256"] for p in trust_entries}
+    for name, digest in expected.items():
+        assert actual.get(name) == digest, f"SBOM trust hash mismatch for {name}"
+    print("release: SBOM trust roots match production trust dir")
 print("release: SBOM matches bundled artifacts and lists trust roots")
 PY
 

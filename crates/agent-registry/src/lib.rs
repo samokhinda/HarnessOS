@@ -12,8 +12,8 @@
 //! A record is never removed: terminal agents stay as tombstones for audit.
 
 use harnessos_agent_core::{
-    assistant_manifest, worker_coder_manifest, AgentControlBlock, AgentId, AgentState, ContextId,
-    Generation,
+    assistant_manifest, worker_coder_manifest, AgentControlBlock, AgentId, AgentManifest,
+    AgentState, ContextId, Generation,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -399,8 +399,20 @@ pub fn assistant_acb() -> Result<AgentControlBlock, String> {
 }
 
 /// Reset a persisted assistant to a fresh generation before spawning it.
-pub fn prepare_assistant_record(registry: &mut AgentRegistry) -> Result<AgentRecord, String> {
-    let mut acb = assistant_acb()?;
+/// The caller supplies the admitted manifest (production images may carry a
+/// release-signed built-in manifest instead of the compile-time dev one).
+pub fn prepare_assistant_record(
+    registry: &mut AgentRegistry,
+    manifest: &AgentManifest,
+) -> Result<AgentRecord, String> {
+    let mut acb = manifest
+        .to_acb(
+            AgentId::parse("a-assistant").map_err(|err| err.to_string())?,
+            ContextId::parse("ctx-assistant").map_err(|err| err.to_string())?,
+            harnessos_agent_core::TraceId::parse("t-assistant").map_err(|err| err.to_string())?,
+        )
+        .map_err(|err| err.to_string())?;
+    acb.restart = manifest.spec.restart;
     if let Some(old) = registry.get(&acb.id) {
         acb.generation = Generation::new(old.acb.generation.get().saturating_add(1));
     }
