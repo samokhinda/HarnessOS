@@ -723,7 +723,9 @@
   " · ": " · ",
   "Разрешите конкретные ресурсы в формате": "Allow specific resources as",
   "все хосты и порты (*)": "all hosts and ports (*)",
-  "через запятую или отметьте «все» для доступа к любым хостам и портам. Настройка действует для этого агента и учитывает глобальный": "separated by commas, or tick “all” for any hosts and ports. The setting applies to this agent and respects the global"
+  "через запятую или отметьте «все» для доступа к любым хостам и портам. Настройка действует для этого агента и учитывает глобальный": "separated by commas, or tick “all” for any hosts and ports. The setting applies to this agent and respects the global",
+  "Подтверждение отправлено, агент выполняет действие…": "Confirmation sent; the agent is executing the action…",
+  "Отказ отправлен, агент продолжает…": "Denial sent; the agent continues…"
 
 };
 

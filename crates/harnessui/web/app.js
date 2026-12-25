@@ -1983,12 +1983,14 @@ function windowApprovalRequired(entry,v){
   const grantable=GRANTABLE_TOOLS.includes(String(v.tool||''));
   const forSession=grantable?el('button','',I18N.t('Разрешить для сессии')):null;
   if(forSession)forSession.type='button';
+  const feedback=el('div','approval-note'); feedback.setAttribute('role','status'); feedback.setAttribute('aria-live','polite');
   const decide=async(allow,scope)=>{
     if(!session||!v.state_digest){
       windowChatNotice(entry,'err',I18N.t('Нет session/state_digest — обновите approval.'));
       return;
     }
     approve.disabled=true; deny.disabled=true; if(forSession)forSession.disabled=true;
+    feedback.textContent=allow?I18N.t('Подтверждение отправлено, агент выполняет действие…'):I18N.t('Отказ отправлен, агент продолжает…');
     try{
       const r=await fetch('/api/approvals',{
         method:'POST',
@@ -2024,7 +2026,7 @@ function windowApprovalRequired(entry,v){
   actions.append(approve);
   if(forSession)actions.append(forSession);
   actions.append(deny);
-  card.append(actions);
+  card.append(actions,feedback);
   if(forSession)card.append(el('div','approval-note',I18N.t('«Для сессии»: инструмент будет выполняться без подтверждения до конца сессии (24 ч) или до отзыва. Решение пишется в audit.')));
   card.append(el('div','approval-note',I18N.t('Решение будет записано в audit и выполнено в песочнице.')));
   if(session)card.append(el('div','approval-note mono','session: '+session));
@@ -4092,6 +4094,7 @@ function approvalRequired(v){
   const decide=async(allow,scope)=>{
     if(!session||!v.state_digest){banner('err',I18N.t('Нет session/state_digest — обновите approval.'));return;}
     approve.disabled=true; deny.disabled=true; if(forSession)forSession.disabled=true;
+    banner('info',allow?I18N.t('Подтверждение отправлено, агент выполняет действие…'):I18N.t('Отказ отправлен, агент продолжает…'));
     try{
       const r=await fetch('/api/approvals',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({session,allow,state_digest:v.state_digest,scope:scope||'once'})});
       const text=await r.text();
