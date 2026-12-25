@@ -43,9 +43,14 @@ fi
 
 # 4. Personal paths / identities.
 if git grep -I -n -E '/Users/[A-Za-z0-9_.-]+/|/home/[A-Za-z0-9_.-]+/|samokhinda@|sever29' -- . ':!scripts/prepublish-check.sh' >/tmp/harnessos-paths.txt 2>/dev/null; then
-    bad "personal paths or identity in tracked files"
-    head -10 /tmp/harnessos-paths.txt
+    # /home/harness-agent is the fixed service account inside the OS image.
+    grep -v '/home/harness-agent/' /tmp/harnessos-paths.txt >/tmp/harnessos-paths-real.txt || true
+    if [ -s /tmp/harnessos-paths-real.txt ]; then
+        bad "personal paths or identity in tracked files"
+        head -10 /tmp/harnessos-paths-real.txt
+    fi
 fi
+rm -f /tmp/harnessos-paths-real.txt
 rm -f /tmp/harnessos-paths.txt
 
 # 5. A local beta key means built images in image/out + dist/ contain it.

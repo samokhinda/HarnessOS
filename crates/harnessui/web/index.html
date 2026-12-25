@@ -5,6 +5,22 @@
 <title>HarnessOS · Mission Control</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/styles.css"></head><body data-view="desktop" data-context="off" data-boot="loading">
+<section id="loginView" class="login-view" hidden role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+  <div class="login-card">
+    <div class="login-mark" aria-hidden="true">H</div>
+    <div class="login-wordmark"><span>Harness</span><span class="boot-os">OS</span></div>
+    <h1 id="loginTitle">Вход в HarnessOS</h1>
+    <p class="muted">Введите токен доступа, чтобы открыть Mission Control.</p>
+    <form id="loginForm" class="login-form" autocomplete="off">
+      <label for="loginToken">Токен доступа</label>
+      <input id="loginToken" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required maxlength="512" placeholder="токен из /run/harness/ui.token">
+      <div class="login-actions"><button type="submit" id="loginSubmit" class="btn primary">Войти</button><button type="button" id="loginLangToggle" class="mini">EN</button></div>
+    </form>
+    <div id="loginError" class="login-error" role="alert" hidden></div>
+    <p class="muted small">Где взять токен: в гостевой консоли выполните <code>cat /run/harness/ui.token</code> или откройте ссылку <code>/?token=…</code>.</p>
+    <p class="muted small">Токен хранится только в HttpOnly cookie и не записывается в localStorage.</p>
+  </div>
+</section>
 <div id="bootSplash" class="boot-splash" role="status" aria-live="polite" aria-label="Загрузка HarnessOS">
   <div class="boot-inner">
     <div class="boot-mark" aria-hidden="true">H</div>
@@ -49,6 +65,11 @@
     <section id="desktopView" class="view desktop-view" aria-label="Рабочий стол">
       <div id="desktopArea" class="desktop-area" role="group" aria-label="Рабочий стол">
         <div id="desktopIcons" class="desktop-icons" role="list" aria-label="Агенты на рабочем столе"></div>
+        <section id="onboardingPanel" class="onboarding-panel" aria-label="Состояние системы">
+          <div class="onboarding-head"><span class="kicker">Первый запуск</span><strong id="onboardingTitle">Проверка системы…</strong></div>
+          <p id="onboardingText" class="muted small">Проверяем harnessd, сервисы и модель.</p>
+          <div class="onboarding-actions"><button type="button" id="onboardingChat" class="mini">Начать чат</button><button type="button" id="onboardingDiagnostics" class="mini">Диагностика</button></div>
+        </section>
         <div id="desktopEmpty" class="desktop-empty">
           <div class="desktop-empty-mark" aria-hidden="true">H</div>
           <h2>Рабочий стол</h2>
@@ -82,7 +103,22 @@
         </div>
       </div>
 
+      <div id="turnStatus" class="turn-status" role="status" hidden></div>
       <div id="approval" class="approval-slot" aria-live="polite"></div>
+      <div id="goalBar" class="goal-bar" hidden>
+        <span class="goal-label">Цель</span>
+        <span id="goalObjective" class="goal-objective"></span>
+        <span id="goalProgress" class="muted small"></span>
+        <button type="button" id="goalPause" class="mini">пауза</button>
+        <button type="button" id="goalEdit" class="mini">изменить</button>
+        <button type="button" id="goalClear" class="mini" aria-label="Убрать цель">×</button>
+      </div>
+      <form id="goalForm" class="goal-form" hidden>
+        <label for="goalInput">Цель сессии</label>
+        <input id="goalInput" type="text" maxlength="512" placeholder="Что должно быть сделано">
+        <button type="submit" class="mini primary">сохранить</button>
+        <button type="button" id="goalCancel" class="mini">отмена</button>
+      </form>
 
       <div class="composer-wrap">
         <form id="chat" class="composer" autocomplete="off">
@@ -99,6 +135,8 @@
             </div>
             <div class="composer-right">
               <select id="composerModel" class="model-select" aria-label="Модель"></select>
+              <select id="composerEffort" class="model-select composer-effort" aria-label="Усилие reasoning" hidden></select>
+              <button type="button" id="composerTeam" class="mode-chip" aria-pressed="false" title="Командный режим">Team</button>
               <button type="button" id="stop" class="send-btn stop" hidden aria-label="Остановить">■</button>
               <button type="submit" id="send" class="send-btn primary" aria-label="Отправить">↑</button>
             </div>
@@ -109,9 +147,11 @@
           <button type="button" role="menuitem" data-composer-action="system">Система</button>
           <button type="button" role="menuitem" data-composer-action="settings">Настройки моделей</button>
           <button type="button" role="menuitem" data-composer-action="tools">Инструменты</button>
+          <button type="button" role="menuitem" data-composer-action="goal">Цель сессии</button>
         </div>
       </div>
       <div id="composerStats" class="composer-stats muted small">шагов: 0 · токены: —</div>
+      <div id="composerContext" class="composer-stats muted small" hidden></div>
       <div class="composer-hint muted small">Enter — отправить · Shift+Enter — новая строка · approvals — кнопкой в карточке или из консоли</div>
     </section>
 
@@ -145,6 +185,9 @@
                   <button type="button" class="sys-tab" id="sysTabMemory" role="tab" aria-selected="false" aria-controls="sysMemoryPane" data-sys-tab="memory" tabindex="-1">Память</button>
                   <button type="button" class="sys-tab" id="sysTabSysAgents" role="tab" aria-selected="false" aria-controls="sysSysAgentsPane" data-sys-tab="sysagents" tabindex="-1">Системные агенты</button>
                   <button type="button" class="sys-tab" id="sysTabCatalog" role="tab" aria-selected="false" aria-controls="sysCatalogPane" data-sys-tab="catalog" tabindex="-1">Каталог</button>
+                  <button type="button" class="sys-tab" id="sysTabPackages" role="tab" aria-selected="false" aria-controls="sysPackagesPane" data-sys-tab="packages" tabindex="-1">Пакеты</button>
+                  <button type="button" class="sys-tab" id="sysTabSchedules" role="tab" aria-selected="false" aria-controls="sysSchedulesPane" data-sys-tab="schedules" tabindex="-1">Расписания</button>
+                  <button type="button" class="sys-tab" id="sysTabDiagnostics" role="tab" aria-selected="false" aria-controls="sysDiagnosticsPane" data-sys-tab="diagnostics" tabindex="-1">Диагностика</button>
                   <button type="button" class="sys-tab" id="sysTabDebug" role="tab" aria-selected="false" aria-controls="sysDebugPane" data-sys-tab="debug" tabindex="-1">Отладка</button>
                 </div>
               </div>
@@ -208,6 +251,28 @@
                 <div class="filters"><input id="catalogSearch" placeholder="поиск по пакетам" aria-label="Поиск по пакетам"><button type="button" id="catalogRefresh" class="mini">обновить</button></div>
                 <div id="catalog" class="sys-scroll"></div>
                 <div id="catalogTrust" class="muted small"></div>
+              </div>
+              <div id="sysPackagesPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabPackages" hidden>
+                <div class="filters"><span class="muted small">пакеты и доверие</span><span class="top-spacer"></span><button type="button" id="packagesRefresh" class="mini">обновить</button><button type="button" id="trustRefresh" class="mini">trust</button></div>
+                <div class="filters"><select id="packageVerifyKind" aria-label="Тип пакета"><option value="tool">tool</option><option value="runtime">runtime</option><option value="agent">agent</option></select><input id="packageVerifyPath" maxlength="512" placeholder="/var/lib/harness/packages/example.tool" aria-label="Путь к пакету"><button type="button" id="packageVerifyPathBtn" class="mini">проверить</button></div>
+                <div id="packages" class="sys-scroll"><div class="muted">loading…</div></div>
+                <div id="packagesTrust" class="muted small"></div>
+                <div id="packagesStatus" class="muted small" role="status"></div>
+              </div>
+              <div id="sysSchedulesPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabSchedules" hidden>
+                <div class="filters"><span class="muted small">расписания работают без открытого UI</span><span class="top-spacer"></span><button type="button" id="schedulesRefresh" class="mini">обновить</button></div>
+                <form id="scheduleForm" class="filters schedule-form">
+                  <input id="scheduleName" maxlength="64" pattern="[a-z][a-z0-9-]{1,40}" placeholder="имя" aria-label="Имя расписания" required>
+                  <input id="schedulePrompt" maxlength="2048" placeholder="что делать по расписанию" aria-label="Запрос расписания" required>
+                  <input id="scheduleEvery" type="number" min="1" max="1440" value="60" aria-label="Интервал, минут"> <span class="muted small">мин</span>
+                  <button type="submit" class="mini primary">создать</button>
+                </form>
+                <div id="schedules" class="sys-scroll"><div class="muted">loading…</div></div>
+                <div id="scheduleStatus" class="muted small" role="status"></div>
+              </div>
+              <div id="sysDiagnosticsPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabDiagnostics" hidden>
+                <div class="filters"><span class="muted small">health, audit и подсказки</span><span class="top-spacer"></span><button type="button" id="diagnosticsRefresh" class="mini">обновить</button><button type="button" id="auditVerify" class="mini">проверить audit</button></div>
+                <div id="diagnostics" class="sys-scroll"><div class="muted">loading…</div></div>
               </div>
               <div id="sysDebugPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabDebug" hidden>
                 <pre id="raw" class="sys-scroll">—</pre>
@@ -346,6 +411,11 @@
 <div class="dialog-body">
 <section class="settings-section"><h3>Системная модель</h3><div id="systemModels"><div class="muted">loading…</div></div><p class="muted small">Модель для первичной привязки предустановленных агентов при первом запуске и для новых установок. Смена не меняет уже настроенных агентов и их открытые сессии.</p></section>
 <section class="settings-section"><h3>Агенты</h3><div id="agentModels"><div class="muted">loading…</div></div><p class="muted small">Модель по умолчанию хранится в <code>/var/lib/harness/agent-model/&lt;id&gt;</code> и подставляется в новые чаты. Выбор модели в чате хранится в сессии и не меняет паспорт агента. Смена по умолчанию не перезапускает агента и не меняет уже открытые сессии. Уровень thinking задаётся в подписанном манифесте и здесь только отображается.</p></section>
+<section class="settings-section"><h3>Язык и доступность</h3><div class="settings-row"><span class="muted small">Язык интерфейса</span><button type="button" id="settingsLang" class="mini">RU / EN</button><button type="button" id="settingsLogout" class="mini">Выйти</button><span class="muted small">Тема: тёмная; контраст и уменьшение движения следуют системным настройкам.</span></div></section>
+<section class="settings-section"><h3>SSH</h3><div id="settingsSsh" class="muted small">loading…</div></section>
+<section class="settings-section"><h3>Сеть и egress</h3><div id="settingsEgress" class="muted small">loading…</div></section>
+<section class="settings-section"><h3>Доверие и подписи</h3><div id="settingsTrust" class="muted small">loading…</div></section>
+<section class="settings-section"><h3>Системная информация</h3><div id="settingsSystem" class="muted small">loading…</div></section>
 </div></div></div>
 <div id="agentCreateOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="agentCreateTitle">
@@ -527,6 +597,17 @@
     <span id="mcpCatalogStatus" class="muted small" role="status"></span>
   </div>
   <div id="mcpCatalogList" class="tool-groups"></div>
+</div>
+</div>
+</div>
+<div id="fullAccessOverlay" class="overlay" hidden>
+<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="fullAccessTitle">
+<div class="dialog-head"><h2 id="fullAccessTitle">Полный доступ</h2><button type="button" id="fullAccessClose" class="mini" aria-label="Закрыть">закрыть</button></div>
+<div class="dialog-body">
+  <p><strong>Что изменится:</strong> агент сможет выполнять инструменты, изменяющие файлы и запускающие команды, без отдельного подтверждения. Sandbox, пути и политика egress на сервере сохраняются.</p>
+  <p class="muted small">Действие применяется к текущей сессии. Подтверждение записывается в audit. Вы сможете вернуть «Только чтение» или «Рабочая область» в любой момент.</p>
+  <label class="check"><input type="checkbox" id="fullAccessAck"> Я понимаю риск и подтверждаю полный доступ для этой сессии</label>
+  <div class="filters"><button type="button" id="fullAccessCancel" class="btn ghost">Отмена</button><button type="button" id="fullAccessConfirm" class="btn primary" disabled>Включить полный доступ</button><span id="fullAccessStatus" class="muted small" role="status"></span></div>
 </div>
 </div>
 </div>

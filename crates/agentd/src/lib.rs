@@ -322,7 +322,7 @@ fn usage() {
     println!("usage: agentd [--config PATH] [--state-dir DIR] [--socket PATH]");
     println!("              [--llm ADDR] [--toold PATH] [--check] [--version]");
     println!();
-    println!("RPC methods on the agent socket: chat, chat_stream, approve, eval, status, ping");
+    println!("RPC methods on the agent socket: chat, chat_stream, approve, session.cancel, eval, status, ping");
 }
 
 fn usage_error(message: &str) -> ExitCode {
@@ -555,6 +555,10 @@ fn stream_chat(agent: &Agent, request: &Value, stream: &mut UnixStream) {
             "action": action,
             "result": result,
         }),
+        agent::Outcome::Cancelled { session } => json!({
+            "event": "cancelled",
+            "session": session,
+        }),
     };
     emit(final_event);
 }
@@ -734,6 +738,27 @@ fn handle_line(line: &str, agent: &Agent, peer_uid: Option<u32>) -> String {
             };
             let tool = params.get("tool").and_then(Value::as_str);
             ok(id, agent.revoke_grant(session, tool))
+        }
+        "session.cancel" | "cancel" => {
+            let Some(session) = params.get("session").and_then(Value::as_str) else {
+                return error(
+                    id,
+                    -32602,
+                    "session.cancel requires params.session".to_string(),
+                );
+            };
+            if let Err(err) = harnessos_llm_config::validate_session_id(session) {
+                return error(id, -32602, err);
+            }
+            let cancelled = agent.cancel_session(session);
+            ok(
+                id,
+                json!({
+                    "cancelled": cancelled,
+                    "session": session,
+                    "api_version": 1,
+                }),
+            )
         }
         "status" => ok(
             id,

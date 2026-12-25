@@ -27,6 +27,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -655,6 +656,9 @@ pub enum Outcome {
         action: String,
         result: Value,
     },
+    Cancelled {
+        session: String,
+    },
 }
 
 impl Outcome {
@@ -712,6 +716,10 @@ impl Outcome {
                 "session": session,
                 "action": action,
                 "result": result,
+            }),
+            Outcome::Cancelled { session } => json!({
+                "status": "cancelled",
+                "session": session,
             }),
         }
     }
@@ -797,6 +805,10 @@ pub struct Agent {
     access_modes: Mutex<HashMap<String, AccessMode>>,
     default_access: AccessMode,
     session_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// In-flight runs by session. The flag is flipped by `session.cancel`.
+    active_runs: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Per-agent state directory (holds transcripts, memory and UI options).
+    state_dir: PathBuf,
     tool_scopes: Mutex<ToolScopeState>,
     tool_scopes_path: PathBuf,
     base_cache: Mutex<Option<BaseCache>>,
@@ -810,6 +822,27 @@ pub struct Agent {
     last_compaction: Mutex<HashMap<String, usize>>,
     observed_files: Mutex<ObservedFiles>,
     obs: Option<SpanWriter>,
+}
+
+/// RAII registration of one in-flight run. Dropping it removes the flag from
+/// the registry, so a cancelled/completed run never leaves stale state behind.
+struct ActiveRun<'a> {
+    runs: &'a Mutex<HashMap<String, Arc<AtomicBool>>>,
+    session: String,
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for ActiveRun<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut runs) = self.runs.lock() {
+            if runs
+                .get(&self.session)
+                .is_some_and(|flag| Arc::ptr_eq(flag, &self.flag))
+            {
+                runs.remove(&self.session);
+            }
+        }
+    }
 }
 
 fn native_history_content(calls: &[harnessos_llm::ToolCall], reasoning: &str) -> String {
@@ -977,6 +1010,10 @@ impl Agent {
                     _ => SpanWriter::open(&path).ok(),
                 }
             });
+        let state_dir = db_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
         let store = SessionStore::open(&db_path)?;
         let transcript = match db_path.parent() {
             Some(parent) => match SessionLog::open(parent.join("transcripts")) {
@@ -1071,6 +1108,8 @@ impl Agent {
             )
             .unwrap_or(AccessMode::Legacy),
             session_locks: Mutex::new(HashMap::new()),
+            active_runs: Mutex::new(HashMap::new()),
+            state_dir,
             tool_scopes: Mutex::new(tool_scopes),
             tool_scopes_path,
             base_cache: Mutex::new(None),
@@ -1112,6 +1151,81 @@ impl Agent {
             .entry(session.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
+    }
+
+    fn register_active(&self, session: &str) -> Result<ActiveRun<'_>, String> {
+        let mut runs = self
+            .active_runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if runs.contains_key(session) {
+            return Err(format!(
+                "session '{session}' is already running; cancel it or wait for completion"
+            ));
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        runs.insert(session.to_string(), Arc::clone(&flag));
+        Ok(ActiveRun {
+            runs: &self.active_runs,
+            session: session.to_string(),
+            flag,
+        })
+    }
+
+    fn cancel_requested(&self, session: &str) -> bool {
+        self.active_runs
+            .lock()
+            .ok()
+            .and_then(|runs| runs.get(session).cloned())
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    }
+
+    /// Flip the active run flag for one session. Returns false when nothing is
+    /// running for that session (an idempotent operator action).
+    pub fn cancel_session(&self, session: &str) -> bool {
+        let flag = self
+            .active_runs
+            .lock()
+            .ok()
+            .and_then(|runs| runs.get(session).cloned());
+        let cancelled = match flag {
+            Some(flag) => {
+                flag.store(true, Ordering::SeqCst);
+                true
+            }
+            None => false,
+        };
+        self.record(
+            session,
+            "agent.cancel",
+            json!({"session": session, "cancelled": cancelled}),
+        );
+        cancelled
+    }
+
+    fn cancel_outcome(&self, session: String) -> Outcome {
+        self.record(&session, "run.cancelled", json!({"session": session}));
+        self.transcript(&session, "run.cancelled", json!({}));
+        Outcome::Cancelled { session }
+    }
+
+    /// Session-scoped UI options written by the root broker. Missing or
+    /// malformed files mean defaults (team off, no effort override).
+    fn session_ui_options(&self, session: &str) -> Value {
+        let path = self
+            .state_dir
+            .join("ui-options")
+            .join(format!("{session}.json"));
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return json!({});
+        };
+        if text.len() > 16 * 1024 {
+            return json!({});
+        }
+        serde_json::from_str::<Value>(&text)
+            .ok()
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}))
     }
 
     fn memory_store(&self) -> Option<&MemoryStore> {
@@ -1729,7 +1843,8 @@ impl Agent {
             | Outcome::NeedApproval { session, .. }
             | Outcome::UserQuestion { session, .. }
             | Outcome::Error { session, .. }
-            | Outcome::ActionResult { session, .. } => session.as_str(),
+            | Outcome::ActionResult { session, .. }
+            | Outcome::Cancelled { session, .. } => session.as_str(),
         };
         let goal_id = self.ensure_memory_goal(session, message);
         self.memory_extract(session);
@@ -3630,6 +3745,15 @@ impl Agent {
             }
         };
         let model_name = profile_model_name(&profile, &self.config.model.name);
+        let _active = match self.register_active(&session) {
+            Ok(active) => active,
+            Err(err) => {
+                return Outcome::Error {
+                    session,
+                    message: err,
+                }
+            }
+        };
 
         let (trace_id, parent_span_id) = traceparent
             .and_then(|value| harnessos_observability::parse_traceparent(value).ok())
@@ -3639,6 +3763,9 @@ impl Agent {
         let _session_guard = session_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.cancel_requested(&session) {
+            return self.cancel_outcome(session);
+        }
         if let Some(access) = access {
             if let Err(err) = self.set_access(Some(&session), access) {
                 return Outcome::Error {
@@ -3710,6 +3837,16 @@ impl Agent {
         let omitted = dropped.len();
         let tool_step = self.tool_step_for_session(&session);
         let mut system_prompt = self.system_prompt(&tool_step);
+        let ui_options = self.session_ui_options(&session);
+        if ui_options
+            .get("team_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            system_prompt.push_str(
+                "\n\nTeam coordination is enabled for this session. Coordinate with other agents and shared team memory when it helps, and keep task ownership clear. Do not assume any tool or capability that is not in your allowed tool list.",
+            );
+        }
         if self.config.memory.enabled && self.config.memory.mode == "window" {
             let header = self.memory_header(&session, message);
             if !header.is_empty() {
@@ -4708,6 +4845,9 @@ impl Agent {
         let mut last_request_len: usize = 0;
         let mut overflow_retries: u32 = 0;
         loop {
+            if self.cancel_requested(&session) {
+                return self.cancel_outcome(session);
+            }
             if budget.wall_exceeded(&budget_cfg) {
                 self.record(
                     &session,
@@ -4883,14 +5023,27 @@ impl Agent {
                     "on_demand_count": on_demand_count,
                 }),
             );
+            if self.cancel_requested(&session) {
+                return self.cancel_outcome(session);
+            }
+            let mut call_start = Instant::now();
+            let first_chunk: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
+            let should_cancel = || self.cancel_requested(&session);
+            let cancel_probe: &dyn Fn() -> bool = &should_cancel;
             let attempt = if let Some(callback) = progress {
                 let mut on_token = |text: &str| {
+                    if first_chunk.get().is_none() {
+                        first_chunk.set(Some(Instant::now()));
+                    }
                     emit(progress, json!({ "event": "token", "text": text }));
                 };
                 let mut on_reasoning = |text: &str| {
+                    if first_chunk.get().is_none() {
+                        first_chunk.set(Some(Instant::now()));
+                    }
                     emit(progress, json!({ "event": "reasoning", "text": text }));
                 };
-                let streamed = harnessos_llm::chat_stream_tools_context(
+                let streamed = harnessos_llm::chat_stream_tools_context_cancel(
                     &self.llm_addr,
                     &self.config.model.name,
                     &messages,
@@ -4900,13 +5053,19 @@ impl Agent {
                     &mut on_token,
                     &mut on_reasoning,
                     Some(&model_context),
+                    Some(cancel_probe),
                 );
                 match streamed {
                     Ok(reply) => Ok(reply),
                     Err(err) => {
+                        if self.cancel_requested(&session) {
+                            return self.cancel_outcome(session);
+                        }
                         eprintln!("agentd: stream failed, falling back: {err}");
                         let _ = callback;
-                        harnessos_llm::chat_with_tools_context(
+                        call_start = Instant::now();
+                        first_chunk.set(None);
+                        harnessos_llm::chat_with_tools_context_cancel(
                             &self.llm_addr,
                             &self.config.model.name,
                             &messages,
@@ -4914,11 +5073,12 @@ impl Agent {
                             0.0,
                             &tools,
                             Some(&model_context),
+                            Some(cancel_probe),
                         )
                     }
                 }
             } else {
-                harnessos_llm::chat_with_tools_context(
+                harnessos_llm::chat_with_tools_context_cancel(
                     &self.llm_addr,
                     &self.config.model.name,
                     &messages,
@@ -4926,11 +5086,24 @@ impl Agent {
                     0.0,
                     &tools,
                     Some(&model_context),
+                    Some(cancel_probe),
                 )
             };
+            if self.cancel_requested(&session) {
+                return self.cancel_outcome(session);
+            }
+            let duration_ms = call_start.elapsed().as_millis() as u64;
+            let ttft_ms = first_chunk
+                .get()
+                .map(|first| first.saturating_duration_since(call_start).as_millis() as u64)
+                .unwrap_or(0)
+                .min(duration_ms);
             let mut reply = match attempt {
                 Ok(reply) => reply,
                 Err(err) => {
+                    if self.cancel_requested(&session) {
+                        return self.cancel_outcome(session);
+                    }
                     if let Some(mut span) = model_span.take() {
                         span.set_status(StatusCode::Error);
                         span.end_with([("error.type".to_string(), json!("LLM_UNAVAILABLE"))]);
@@ -5002,6 +5175,10 @@ impl Agent {
                     "step": step,
                     "tokens_in": reply.tokens_in,
                     "tokens_out": reply.tokens_out,
+                    "duration_ms": duration_ms,
+                    "ttft_ms": ttft_ms,
+                    "cache_read_tokens": reply.cache_read_tokens,
+                    "cache_write_tokens": reply.cache_write_tokens,
                     "content": reply.content.chars().take(200).collect::<String>(),
                 }),
             );
@@ -5012,6 +5189,10 @@ impl Agent {
                     "step": step,
                     "tokens_in": reply.tokens_in,
                     "tokens_out": reply.tokens_out,
+                    "duration_ms": duration_ms,
+                    "ttft_ms": ttft_ms,
+                    "cache_read_tokens": reply.cache_read_tokens,
+                    "cache_write_tokens": reply.cache_write_tokens,
                     "content": reply.content,
                     "tool_calls": reply.tool_calls.iter().map(|call| json!({
                         "id": call.id,
@@ -5033,6 +5214,9 @@ impl Agent {
             let _ = self
                 .store()
                 .update_usage(&session, step, budget.tokens_in, budget.tokens_out);
+            if self.cancel_requested(&session) {
+                return self.cancel_outcome(session);
+            }
 
             let action = if reply.tool_calls.is_empty() {
                 parse_action(&reply.content)
@@ -5066,6 +5250,9 @@ impl Agent {
                     tool_calls: reply.tool_calls.clone(),
                     tokens_in: reply.tokens_in,
                     tokens_out: reply.tokens_out,
+                    cache_read_tokens: reply.cache_read_tokens,
+                    cache_write_tokens: reply.cache_write_tokens,
+                    uncached_input_tokens: reply.uncached_input_tokens,
                     reasoning: reply.reasoning.clone(),
                 }
             };
@@ -5368,9 +5555,18 @@ impl Agent {
                                 )
                             })
                             .collect();
-                        let abort = std::sync::atomic::AtomicBool::new(false);
+                        let abort =
+                            std::sync::atomic::AtomicBool::new(self.cancel_requested(&session));
                         let scheduler = crate::tool_batch::ToolBatchScheduler::default();
                         let results = scheduler.run(&batch_calls, &abort, |call| {
+                            if self.cancel_requested(&session) {
+                                return Ok(harnessos_toolhub::ToolResult::failure(
+                                    harnessos_toolhub::ToolError::new(
+                                        harnessos_toolhub::codes::ABORTED,
+                                        "cancelled",
+                                    ),
+                                ));
+                            }
                             let denial =
                                 self.observation_denial(&session, &call.name, &call.arguments);
                             if let Some(error) = denial {
@@ -5392,6 +5588,9 @@ impl Agent {
                                 )),
                             }
                         });
+                        if self.cancel_requested(&session) {
+                            return self.cancel_outcome(session);
+                        }
                         for ((index, _ready), result) in kept.iter().zip(results) {
                             let ok = result
                                 .result
@@ -5466,6 +5665,9 @@ impl Agent {
                     continue;
                 }
                 Action::Tool { name, arguments } => {
+                    if self.cancel_requested(&session) {
+                        return self.cancel_outcome(session);
+                    }
                     // Apply the repeat/tool budget guard before the special
                     // native UI/todo branches as well: ui.update used
                     // to bypass it and could loop forever on the same call.
@@ -6149,6 +6351,7 @@ impl Agent {
                 Outcome::NeedApproval { session, .. } => (false, session.clone()),
                 Outcome::UserQuestion { session, .. } => (false, session.clone()),
                 Outcome::ActionResult { session, .. } => (false, session.clone()),
+                Outcome::Cancelled { session, .. } => (false, session.clone()),
             };
             self.record(
                 &session,
@@ -7887,10 +8090,11 @@ mod tests {
         let content = value["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or("");
-        let events = format!(
-            "data: {}\n\ndata: [DONE]\n\n",
-            json!({ "choices": [{ "delta": { "content": content } }] })
-        );
+        let mut chunk = json!({ "choices": [{ "delta": { "content": content } }] });
+        if let Some(usage) = value.get("usage").filter(|usage| !usage.is_null()) {
+            chunk["usage"] = usage.clone();
+        }
+        let events = format!("data: {}\n\ndata: [DONE]\n\n", chunk);
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
             events.len(),
@@ -10105,6 +10309,24 @@ mod tests {
     }
 
     #[test]
+    fn active_run_flags_cancel_and_is_cleaned_up() {
+        let agent = test_agent(
+            base_config(),
+            "127.0.0.1:1".to_string(),
+            temp_path("toold", "sock"),
+        );
+        let guard = agent.register_active("s-cancel").unwrap();
+        assert!(!agent.cancel_requested("s-cancel"));
+        assert!(agent.register_active("s-cancel").is_err());
+        assert!(agent.cancel_session("s-cancel"));
+        assert!(agent.cancel_requested("s-cancel"));
+        drop(guard);
+        assert!(!agent.cancel_requested("s-cancel"));
+        assert!(!agent.cancel_session("s-cancel"));
+        assert!(agent.register_active("s-cancel").is_ok());
+    }
+
+    #[test]
     fn writes_transcript_events() {
         let llm = MockLlm::start(vec![llm_body(r#"{"answer":"ok"}"#, 3, 1)]);
         let agent = test_agent(base_config(), llm.addr.clone(), temp_path("toold", "sock"));
@@ -10127,6 +10349,52 @@ mod tests {
         assert!(types.contains(&ASSISTANT_MESSAGE.to_string()));
         assert!(types.contains(&SESSION_FINAL.to_string()));
         if let Ok(path) = transcript.path(&session) {
+            let _ = std::fs::remove_file(path);
+        }
+        llm.join();
+    }
+
+    #[test]
+    fn model_response_records_metrics_and_cache_fields() {
+        let body = json!({
+            "choices": [{ "message": { "role": "assistant", "content": r#"{"answer":"ok"}"# } }],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 4,
+                "prompt_tokens_details": { "cached_tokens": 3 },
+                "cache_creation_input_tokens": 2
+            }
+        })
+        .to_string();
+        let llm = MockLlm::start(vec![body]);
+        let agent = test_agent(base_config(), llm.addr.clone(), temp_path("toold", "sock"));
+        let outcome = agent.chat_stream(None, "say ok", &|_event: Value| {});
+        let session = match outcome {
+            Outcome::Final { session, .. } => session,
+            other => panic!("expected final, got {other:?}"),
+        };
+        let events = agent
+            .transcript
+            .as_ref()
+            .expect("transcript")
+            .events(&session)
+            .expect("events");
+        let response = events
+            .iter()
+            .find(|event| event.event_type == MODEL_RESPONSE)
+            .expect("model.response event");
+        assert!(response.data["duration_ms"].as_u64().is_some());
+        assert!(response.data["ttft_ms"].as_u64().is_some());
+        assert_eq!(response.data["cache_read_tokens"], 3);
+        assert_eq!(response.data["cache_write_tokens"], 2);
+        assert_eq!(response.data["tokens_in"], 10);
+        assert_eq!(response.data["tokens_out"], 4);
+        if let Ok(path) = agent
+            .transcript
+            .as_ref()
+            .expect("transcript")
+            .path(&session)
+        {
             let _ = std::fs::remove_file(path);
         }
         llm.join();

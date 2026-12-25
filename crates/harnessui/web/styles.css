@@ -782,3 +782,50 @@ button.agent-window-session:hover{border-color:var(--border);background:var(--ra
 .agent-window-sidebar.has-app-sidebar .agent-window-sidebar-expanded,
 .agent-window-sidebar.has-app-sidebar .agent-window-sidebar-collapsed{display:none}
 .agent-window-app-sidebar{display:flex;flex-direction:column;gap:8px;padding:9px 8px;overflow:auto;flex:1;min-height:0;min-width:0}
+
+/* ---------- Stage 4: login, onboarding, chat parity, admin views ---------- */
+.login-view{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;padding:24px;background:radial-gradient(circle at 25% 15%,#2a2017 0,#0b0d10 55%,#050607 100%);color:#f4efe6}
+.login-view[hidden]{display:none}
+.login-card{width:min(520px,100%);background:#12161b;border:1px solid #35404c;border-radius:18px;padding:28px 30px;box-shadow:0 24px 80px #000a}
+.login-mark{width:52px;height:52px;border-radius:14px;display:grid;place-items:center;background:#f2b45e;color:#1b1308;font:800 28px/1 ui-monospace,monospace;margin-bottom:10px}
+.login-wordmark{font-weight:800;letter-spacing:.06em;font-size:22px;margin-bottom:16px}
+.login-wordmark .boot-os{color:#f2b45e}
+.login-card h1{font-size:22px;margin:0 0 6px}
+.login-form{display:grid;gap:8px;margin:18px 0}
+.login-form input{width:100%;background:#0b0f13;color:#f4efe6;border:1px solid #3d4b5a;border-radius:10px;padding:11px 12px;font:inherit}
+.login-actions{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.login-error{background:#4a1d1d;border:1px solid #b84a4a;color:#ffd9d9;border-radius:10px;padding:10px 12px;margin:8px 0}
+.login-card code{background:#0b0f13;border:1px solid #303a45;border-radius:5px;padding:1px 5px;color:#f2d29b}
+body[data-boot="login"] .app,body[data-boot="login"] .statusbar{display:none}
+.onboarding-panel{position:absolute;top:auto;bottom:46px;left:auto;right:12px;width:min(380px,calc(100% - 24px));z-index:6;background:#12171de6;border:1px solid #34404d;border-radius:14px;padding:12px 16px;display:flex;flex-direction:column;gap:6px;backdrop-filter:blur(6px);pointer-events:none}
+.onboarding-panel[hidden]{display:none}
+.onboarding-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.onboarding-actions{display:flex;gap:8px;flex-wrap:wrap;pointer-events:auto}
+.onboarding-panel button{pointer-events:auto}
+.turn-status{margin:6px 20px 0;padding:7px 12px;border-radius:9px;background:#151b22;border:1px solid #2d3843;color:#d9e2ec;font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.turn-status[hidden]{display:none}
+.turn-status[data-state="approval"]{border-color:#a77a2d;background:#2a2114}
+.turn-status[data-state="tool"]{border-color:#35617d;background:#111e28}
+.turn-status .turn-timer{color:#f2b45e;font-variant-numeric:tabular-nums}
+.goal-bar{margin:6px 20px 0;padding:7px 12px;border-radius:9px;background:#101a15;border:1px solid #2e5c43;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.goal-bar[hidden]{display:none}
+.goal-label{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#8fd3a9}
+.goal-objective{flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.goal-form{margin:6px 20px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.goal-form[hidden]{display:none}
+.goal-form input{flex:1;min-width:180px}
+.composer-effort[hidden]{display:none}
+.packages-grid{display:grid;gap:10px}
+.package-card{border:1px solid #303b46;border-radius:10px;padding:10px 12px;background:#11161c;display:grid;gap:6px}
+.package-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.package-meta{color:#9fb0c1;font-size:12px;overflow-wrap:anywhere}
+.package-actions{display:flex;gap:6px;flex-wrap:wrap}
+.trust-card{display:grid;gap:4px;border-top:1px solid #2b343f;padding-top:8px;margin-top:8px}
+.schedule-row{border:1px solid #303b46;border-radius:10px;padding:10px 12px;margin-bottom:8px;background:#11161c;display:grid;gap:6px}
+.schedule-row .actions{display:flex;gap:6px;flex-wrap:wrap}
+.diag-card{border:1px solid #303b46;border-radius:10px;padding:10px 12px;margin-bottom:8px;background:#11161c}
+.diag-card .ok{color:#7fd69f}.diag-card .warn{color:#f2b45e}.diag-card .err{color:#ff8f8f}
+.settings-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.overlay .dialog{max-height:92vh;overflow:auto}
+:focus-visible{outline:2px solid #f2b45e;outline-offset:2px}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}}

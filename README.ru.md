@@ -256,3 +256,9 @@ MIT — см. [LICENSE](LICENSE).
 - SBOM и release-архивы воспроизводимы (`SOURCE_DATE_EPOCH`); `make release` и `make arm64-release` создают `.tar.gz`, `.sha256` и Ed25519 `.sig` при заданном `SIGNING_KEY`.
 - Проверка: `verify-release-signature.sh`, `verify.sh` и release-гейты (`tests/release/x86_release.sh`, `tests/release/arm64_release.sh`). См. [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md).
 
+## Stage 4 UI
+- Вход по токену (`?token=` или экран входа; HttpOnly cookie, выход) и onboarding с проверкой health/готовности модели.
+- Паритет чата: живой статус/таймер хода, reasoning и preview вызовов, серверная отмена, статистика/контекст сессии, Goal bar, effort/team опции модели, подтверждение полного доступа с `acknowledge:true`, slash-команды и `@файлы`.
+- Системные экраны: Пакеты и доверие (список, verify/install/remove/rollback), Сервисы (приложения, логи, start/stop/restart), Расписания (создание/включение/удаление/run-now), Диагностика/проверка audit, Настройки (SSH публичные ключи, egress, trust roots, язык).
+- Каталоги RU/EN проверяются `scripts/check-i18n.py`; Playwright-гейт: `make ui-stage4-test`; guest-гейт API-контрактов: `tests/arm64/run_gate.sh tests/release/ui_api.py` (или `make arm64-ui-api-test` / `make docker-ui-api-test`).
+

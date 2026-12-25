@@ -231,3 +231,9 @@ MIT — see [LICENSE](LICENSE).
 - SBOM and release tarballs are reproducible (`SOURCE_DATE_EPOCH`); `make release` and `make arm64-release` produce `.tar.gz`, `.sha256`, and an Ed25519 `.sig` when `SIGNING_KEY` is set.
 - Verify with `verify-release-signature.sh`, `verify.sh`, and the architecture release gates (`tests/release/x86_release.sh`, `tests/release/arm64_release.sh`). See [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md).
 
+## Stage 4 UI
+- Login by token (`?token=` or the login screen; HttpOnly cookie, logout) and onboarding with health/model readiness.
+- Chat parity: live turn status/timer, reasoning/call previews, server-side cancel, session stats/context, Goal bar, model effort/team options, full-access confirmation with `acknowledge:true`, slash commands and `@file` attachments.
+- System views: Packages & trust (inventory, verify/install/remove/rollback), Services (app services, logs, start/stop/restart), Schedules (create/toggle/remove/run-now), Diagnostics/audit verify, Settings (SSH public keys, egress, trust roots, language).
+- RU/EN catalogs are checked by `scripts/check-i18n.py`; Playwright gate: `make ui-stage4-test`; guest API contract gate: `tests/arm64/run_gate.sh tests/release/ui_api.py` (or `make arm64-ui-api-test` / `make docker-ui-api-test`).
+

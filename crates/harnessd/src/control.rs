@@ -13,7 +13,6 @@ use harnessos_llm::{LlmState, SharedLlmState};
 use harnessos_packages::TrustStore;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -41,6 +40,16 @@ fn audit_package(state: &ControlState, event: &str, detail: Value) {
     if let Ok(assistant) = state.assistant.lock() {
         let _ = assistant.audit_event("system", event, detail);
     }
+}
+
+fn valid_service_name(name: &str) -> bool {
+    name.len() >= 2
+        && name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.ends_with('-')
 }
 
 fn reconcile_services(state: &ControlState, agent: &AgentId, desired: bool) {
@@ -202,7 +211,7 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
         }
         "schedule.list" | "schedule.status" => reply(ok(
             id,
-            crate::schedule::list_json(Path::new("/var/lib/harness")),
+            crate::schedule::list_json(&crate::schedule::default_state_dir()),
         )),
         "schedule.run-now" => {
             let Some(prompt) = request
@@ -216,8 +225,228 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                     "schedule.run-now requires params.prompt".to_string(),
                 ));
             };
+            if prompt.trim().is_empty() || prompt.contains('\0') || prompt.chars().count() > 16_000
+            {
+                return reply(error(
+                    id,
+                    -32602,
+                    "schedule.run-now requires a non-empty prompt (max 16000 chars)".to_string(),
+                ));
+            }
             crate::schedule::run_prompt(&state.assistant, prompt);
+            audit_package(
+                state,
+                "schedule.run_now",
+                json!({"prompt_chars": prompt.chars().count()}),
+            );
             reply(ok(id, json!({ "accepted": true })))
+        }
+        "schedule.create" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let default_agent = state
+                .assistant
+                .lock()
+                .map(|manager| manager.default_agent().as_str().to_string())
+                .unwrap_or_else(|_| "a-assistant".to_string());
+            match crate::schedule::create(
+                &crate::schedule::default_state_dir(),
+                &params,
+                &default_agent,
+            ) {
+                Ok(task) => {
+                    audit_package(
+                        state,
+                        "schedule.create",
+                        json!({
+                            "id": task.get("id"),
+                            "name": task.get("name"),
+                            "agent": task.get("agent"),
+                            "every_s": task.get("every_s"),
+                        }),
+                    );
+                    reply(ok(id, task))
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "schedule.toggle" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            match crate::schedule::toggle(&crate::schedule::default_state_dir(), &params) {
+                Ok(task) => {
+                    audit_package(
+                        state,
+                        "schedule.toggle",
+                        json!({
+                            "id": task.get("id"),
+                            "active": task.get("schedule").and_then(|s| s.get("active")),
+                        }),
+                    );
+                    reply(ok(id, task))
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "schedule.remove" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            match crate::schedule::remove(&crate::schedule::default_state_dir(), &params) {
+                Ok(value) => {
+                    audit_package(state, "schedule.remove", json!({"id": params.get("id")}));
+                    reply(ok(id, value))
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "service.start" | "service.stop" | "service.restart" | "services.start"
+        | "services.stop" | "services.restart" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(agent_text) = params.get("agent").and_then(Value::as_str) else {
+                return reply(error(id, -32602, format!("{method} requires params.agent")));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_text) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return reply(error(id, -32602, format!("{method} requires params.name")));
+            };
+            if !valid_service_name(name) {
+                return reply(error(id, -32602, format!("invalid service name '{name}'")));
+            }
+            let action = method.rsplit('.').next().unwrap_or("");
+            let result = match state.app_services.lock() {
+                Ok(mut manager) => match action {
+                    "start" => manager.start_service(&agent_id, name),
+                    "stop" => manager.stop_service(&agent_id, name),
+                    "restart" => manager.restart_service(&agent_id, name),
+                    _ => Err(format!("unknown service action '{action}'")),
+                },
+                Err(_) => Err("app service manager lock poisoned".to_string()),
+            };
+            match result {
+                Ok(mut value) => {
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("action".to_string(), json!(action));
+                    }
+                    audit_package(
+                        state,
+                        "ui.service_action",
+                        json!({
+                            "action": action,
+                            "agent": agent_id.as_str(),
+                            "name": name,
+                            "phase": value.get("phase").cloned().unwrap_or(Value::Null),
+                            "result": "ok",
+                        }),
+                    );
+                    reply(ok(id, value))
+                }
+                Err(err) => {
+                    audit_package(
+                        state,
+                        "ui.service_action",
+                        json!({
+                            "action": action,
+                            "agent": agent_id.as_str(),
+                            "name": name,
+                            "result": "denied",
+                            "error": err,
+                        }),
+                    );
+                    reply(error(id, -32000, err))
+                }
+            }
+        }
+        "services.list" => {
+            let services = state
+                .supervisor
+                .lock()
+                .map(|supervisor| {
+                    supervisor
+                        .status()
+                        .get("services")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]))
+                })
+                .unwrap_or_else(|_| json!([]));
+            let system_agents: Vec<Value> = services
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|service| {
+                    service
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(|name| name.starts_with("system-"))
+                        .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            let mut app_services = state
+                .app_services
+                .lock()
+                .map(|manager| {
+                    manager
+                        .status()
+                        .get("services")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]))
+                })
+                .unwrap_or_else(|_| json!([]));
+            let app_specs = state
+                .assistant
+                .lock()
+                .map(|manager| manager.app_service_specs_json())
+                .unwrap_or_else(|_| json!([]));
+            if let Some(services) = app_services.as_array_mut() {
+                for service in services {
+                    let agent = service
+                        .get("agent")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let name = service
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    service["log_agent"] = json!(agent);
+                    service["log_name"] = json!(name);
+                    let spec = app_specs
+                        .as_array()
+                        .and_then(|specs| {
+                            specs.iter().find(|spec| {
+                                spec.get("agent").and_then(Value::as_str) == Some(agent.as_str())
+                                    && spec.get("name").and_then(Value::as_str)
+                                        == Some(name.as_str())
+                            })
+                        })
+                        .cloned();
+                    if let Some(spec) = spec {
+                        for field in [
+                            "ports",
+                            "expose",
+                            "url",
+                            "health_url",
+                            "health_interval_s",
+                            "log_agent",
+                            "log_name",
+                        ] {
+                            if let Some(value) = spec.get(field) {
+                                service[field] = value.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            reply(ok(
+                id,
+                json!({
+                    "services": services,
+                    "system_agents": system_agents,
+                    "app_services": app_services,
+                    "app_specs": app_specs,
+                    "lifecycle": "read-only",
+                }),
+            ))
         }
         "runtime.status" => match state.runtime.lock() {
             Ok(runtime) => reply(ok(id, runtime.status())),

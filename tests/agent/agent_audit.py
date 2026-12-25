@@ -81,7 +81,7 @@ def main():
             )
 
         # 2. Agent-reported event into the hash-chain.
-        access = post("/api/access", {"session": "s-audit", "access": "full"})
+        access = post("/api/access", {"session": "s-audit", "access": "full", "acknowledge": True})
         assert "full" in access, access[-600:]
 
         tail = run("harnessctl tool-call audit.tail '{\"limit\":200}'", timeout=60)
@@ -103,7 +103,7 @@ def main():
         run(
             "wget -qO- --header='Content-Type: application/json' "
             "--header='X-Harness-UI-Action: 1' "
-            '--post-data=\'{"session":"s-admin","access":"full"}\' '
+            '--post-data=\'{"session":"s-admin","access":"full","acknowledge":true}\' '
             f'"http://127.0.0.1:8090/api/access?token={token}" 2>&1 || true',
             timeout=60,
         )

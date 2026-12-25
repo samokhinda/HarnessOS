@@ -878,6 +878,15 @@ ui-boot-test:
 ui-model-scope-test:
 	./tests/ui/run_model_scope.sh
 
+ui-stage4-test:
+	./tests/ui/run_stage4.sh
+
+arm64-ui-api-test:
+	./tests/arm64/run_gate.sh tests/release/ui_api.py
+
+docker-ui-api-test:
+	$(DOCKER_RUN) python3 tests/release/ui_api.py
+
 ui-chat-concurrency-test:
 	./tests/agent/ui_chat_concurrency.py
 

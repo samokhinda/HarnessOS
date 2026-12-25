@@ -126,9 +126,72 @@ pub struct ChatReply {
     pub tool_calls: Vec<ToolCall>,
     pub tokens_in: u64,
     pub tokens_out: u64,
+    /// Provider-reported prompt cache hit tokens (OpenAI/DeepSeek/Anthropic).
+    pub cache_read_tokens: u64,
+    /// Provider-reported prompt cache write tokens (Anthropic).
+    pub cache_write_tokens: u64,
+    /// Input tokens not served from cache. Derived safely when a provider does
+    /// not report it explicitly.
+    pub uncached_input_tokens: u64,
     /// Hidden reasoning returned by thinking-capable providers (DeepSeek).
     /// It must be passed back on assistant tool-call messages.
     pub reasoning: String,
+}
+
+/// Normalize provider-specific cache usage into (read, write, uncached).
+/// Unknown fields are ignored: an older gateway simply reports zero.
+fn parse_cache_usage(usage: &Value, tokens_in: u64) -> (u64, u64, u64) {
+    let mut read = usage
+        .get("prompt_tokens_details")
+        .and_then(|details| details.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let deepseek_hit = usage
+        .get("prompt_cache_hit_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if deepseek_hit > read {
+        read = deepseek_hit;
+    }
+    let anthropic_read = usage
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if anthropic_read > read {
+        read = anthropic_read;
+    }
+    if let Some(generic) = usage.get("cache_read_tokens").and_then(Value::as_u64) {
+        if generic > read {
+            read = generic;
+        }
+    }
+    let mut write = usage
+        .get("cache_creation_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if let Some(generic) = usage.get("cache_write_tokens").and_then(Value::as_u64) {
+        if generic > write {
+            write = generic;
+        }
+    }
+    let input = if tokens_in > 0 {
+        tokens_in
+    } else {
+        usage
+            .get("prompt_cache_hit_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .saturating_add(
+                usage
+                    .get("prompt_cache_miss_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            )
+    };
+    let read = read.min(input);
+    let write = write.min(input.saturating_sub(read));
+    let uncached = input.saturating_sub(read + write);
+    (read, write, uncached)
 }
 
 /// Call `/v1/chat/completions` and return the assistant message plus usage.
@@ -182,6 +245,7 @@ pub fn chat_with_grammar_context(
         None,
         DEFAULT_CHAT_TIMEOUT,
         context,
+        None,
     )
 }
 
@@ -207,6 +271,35 @@ pub fn chat_with_tools_context(
         Some(tools),
         DEFAULT_CHAT_TIMEOUT,
         context,
+        None,
+    )
+}
+
+/// Native-tool chat with a cancellation probe. The probe is consulted before
+/// the request and after the reply; callers that need mid-generation cancel
+/// use the streaming variant.
+#[allow(clippy::too_many_arguments)] // mirrors chat_with_tools_context plus one probe
+pub fn chat_with_tools_context_cancel(
+    addr: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    max_tokens: u32,
+    temperature: f32,
+    tools: &[ToolSchema],
+    context: Option<&ModelCall<'_>>,
+    should_cancel: Option<&dyn Fn() -> bool>,
+) -> Result<ChatReply, String> {
+    chat_with_deadline(
+        addr,
+        model,
+        messages,
+        max_tokens,
+        temperature,
+        None,
+        Some(tools),
+        DEFAULT_CHAT_TIMEOUT,
+        context,
+        should_cancel,
     )
 }
 
@@ -252,6 +345,7 @@ pub fn chat_with_timeout_context(
         None,
         timeout,
         context,
+        None,
     )
 }
 
@@ -605,7 +699,11 @@ fn chat_with_deadline(
     tools: Option<&[ToolSchema]>,
     timeout: Duration,
     context: Option<&ModelCall<'_>>,
+    should_cancel: Option<&dyn Fn() -> bool>,
 ) -> Result<ChatReply, String> {
+    if should_cancel.is_some_and(|cancel| cancel()) {
+        return Err("cancelled".to_string());
+    }
     let message_values = if tools.is_some() {
         native_request_messages(
             messages,
@@ -641,6 +739,9 @@ fn chat_with_deadline(
         token = agent_auth_header(context)
     );
     let (status, body) = request(addr, &raw, timeout)?;
+    if should_cancel.is_some_and(|cancel| cancel()) {
+        return Err("cancelled".to_string());
+    }
     if status != 200 {
         return Err(format!(
             "http {status}: {}",
@@ -660,16 +761,24 @@ fn chat_with_deadline(
     }
     let tokens_in = value["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
     let tokens_out = value["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+    let (cache_read_tokens, cache_write_tokens, uncached_input_tokens) =
+        parse_cache_usage(&value["usage"], tokens_in);
     let reasoning = message["reasoning_content"]
         .as_str()
         .or_else(|| message["reasoning"].as_str())
         .unwrap_or("")
         .to_string();
+    if should_cancel.is_some_and(|cancel| cancel()) {
+        return Err("cancelled".to_string());
+    }
     Ok(ChatReply {
         content,
         tool_calls,
         tokens_in,
         tokens_out,
+        cache_read_tokens,
+        cache_write_tokens,
+        uncached_input_tokens,
         reasoning,
     })
 }
@@ -724,6 +833,7 @@ pub fn chat_stream_context(
         on_token,
         on_reasoning,
         context,
+        None,
     )
 }
 
@@ -751,6 +861,38 @@ pub fn chat_stream_tools_context(
         on_token,
         on_reasoning,
         context,
+        None,
+    )
+}
+
+/// Streaming native-tool chat with a cancellation probe. The probe is checked
+/// while reading the response so a cancelled run closes the LLM connection
+/// promptly instead of waiting for the full generation.
+#[allow(clippy::too_many_arguments)]
+pub fn chat_stream_tools_context_cancel(
+    addr: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    max_tokens: u32,
+    temperature: f32,
+    tools: &[ToolSchema],
+    on_token: &mut dyn FnMut(&str),
+    on_reasoning: &mut dyn FnMut(&str),
+    context: Option<&ModelCall<'_>>,
+    should_cancel: Option<&dyn Fn() -> bool>,
+) -> Result<ChatReply, String> {
+    chat_stream_impl(
+        addr,
+        model,
+        messages,
+        max_tokens,
+        temperature,
+        None,
+        Some(tools),
+        on_token,
+        on_reasoning,
+        context,
+        should_cancel,
     )
 }
 
@@ -766,7 +908,11 @@ fn chat_stream_impl(
     on_token: &mut dyn FnMut(&str),
     on_reasoning: &mut dyn FnMut(&str),
     context: Option<&ModelCall<'_>>,
+    should_cancel: Option<&dyn Fn() -> bool>,
 ) -> Result<ChatReply, String> {
+    if should_cancel.is_some_and(|cancel| cancel()) {
+        return Err("cancelled".to_string());
+    }
     let message_values = if tools.is_some() {
         native_request_messages(
             messages,
@@ -852,9 +998,13 @@ fn chat_stream_impl(
         ));
     }
 
+    let cancelled = || should_cancel.is_some_and(|cancel| cancel());
     let mut body = Vec::new();
     if chunked {
         loop {
+            if cancelled() {
+                return Err("cancelled".to_string());
+            }
             let mut size_line = String::new();
             reader
                 .read_line(&mut size_line)
@@ -873,20 +1023,50 @@ fn chat_stream_impl(
         }
     } else if let Some(length) = content_length {
         body.resize(length, 0);
-        reader
-            .read_exact(&mut body)
-            .map_err(|err| format!("read body: {err}"))?;
+        let mut offset = 0usize;
+        while offset < length {
+            if cancelled() {
+                return Err("cancelled".to_string());
+            }
+            let read = reader
+                .read(&mut body[offset..])
+                .map_err(|err| format!("read body: {err}"))?;
+            if read == 0 {
+                break;
+            }
+            offset += read;
+        }
+        body.truncate(offset);
     } else {
-        reader
-            .read_to_end(&mut body)
-            .map_err(|err| format!("read body: {err}"))?;
+        let mut offset = 0usize;
+        loop {
+            if cancelled() {
+                return Err("cancelled".to_string());
+            }
+            let mut chunk = [0u8; 8192];
+            let read = reader
+                .read(&mut chunk)
+                .map_err(|err| format!("read body: {err}"))?;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..read]);
+            offset += read;
+            if offset > 64 * 1024 * 1024 {
+                return Err("stream response is too large".to_string());
+            }
+        }
     }
 
+    if cancelled() {
+        return Err("cancelled".to_string());
+    }
     let text = String::from_utf8_lossy(&body);
     let mut content = String::new();
     let mut reasoning_content = String::new();
     let mut tokens_in = 0u64;
     let mut tokens_out = 0u64;
+    let mut usage_value = Value::Null;
     let mut tool_acc: std::collections::BTreeMap<u64, (String, String, String)> =
         std::collections::BTreeMap::new();
     for line in text.lines() {
@@ -935,6 +1115,9 @@ fn chat_stream_impl(
         if let Some(tokens) = value["usage"]["completion_tokens"].as_u64() {
             tokens_out = tokens;
         }
+        if value.get("usage").is_some_and(|usage| !usage.is_null()) {
+            usage_value = value["usage"].clone();
+        }
     }
     let tool_calls = tool_acc
         .values()
@@ -953,6 +1136,11 @@ fn chat_stream_impl(
             }
         })
         .collect::<Vec<_>>();
+    if cancelled() {
+        return Err("cancelled".to_string());
+    }
+    let (cache_read_tokens, cache_write_tokens, uncached_input_tokens) =
+        parse_cache_usage(&usage_value, tokens_in);
     let final_content = content.trim().to_string();
     if final_content.is_empty() && tool_calls.is_empty() {
         return Err(
@@ -965,6 +1153,9 @@ fn chat_stream_impl(
         tool_calls,
         tokens_in,
         tokens_out,
+        cache_read_tokens,
+        cache_write_tokens,
+        uncached_input_tokens,
         reasoning: reasoning_content,
     })
 }
@@ -1614,5 +1805,35 @@ mod tests {
             None
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn parses_provider_cache_usage_safely() {
+        // OpenAI prompt_tokens_details.cached_tokens with total input.
+        let (read, write, uncached) = super::parse_cache_usage(
+            &json!({"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":40}}),
+            100,
+        );
+        assert_eq!((read, write, uncached), (40, 0, 60));
+        // DeepSeek prompt_cache_hit/miss.
+        let (read, write, uncached) = super::parse_cache_usage(
+            &json!({"prompt_tokens":90,"prompt_cache_hit_tokens":30,"prompt_cache_miss_tokens":60}),
+            90,
+        );
+        assert_eq!((read, write, uncached), (30, 0, 60));
+        // Anthropic cache read + creation tokens.
+        let (read, write, uncached) = super::parse_cache_usage(
+            &json!({"input_tokens":110,"cache_read_input_tokens":50,"cache_creation_input_tokens":20}),
+            110,
+        );
+        assert_eq!((read, write, uncached), (50, 20, 40));
+        // Unknown/absent usage stays zero and cache fields never exceed input.
+        let (read, write, uncached) = super::parse_cache_usage(&json!({}), 0);
+        assert_eq!((read, write, uncached), (0, 0, 0));
+        let (read, write, uncached) = super::parse_cache_usage(
+            &json!({"cache_read_input_tokens":500,"cache_creation_input_tokens":500}),
+            10,
+        );
+        assert_eq!((read, write, uncached), (10, 0, 0));
     }
 }

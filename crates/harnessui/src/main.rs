@@ -64,6 +64,8 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:8090";
 const DEFAULT_BROKER: &str = "/run/harness/ui-broker.sock";
 const DEFAULT_TOKEN: &str = "/run/harness/ui.token";
 const MAX_HEADER: usize = 16 * 1024;
+const MAX_WRITE_BODY: usize = 4 * 1024;
+const LOGIN_ATTEMPT_LIMIT_PER_MINUTE: usize = 10;
 
 fn main() -> ExitCode {
     let mut listen = env::var("HARNESS_UI_LISTEN").unwrap_or_else(|_| DEFAULT_LISTEN.to_string());
@@ -154,6 +156,8 @@ struct UiState {
     /// Budget for app-owned UI actions (MCP/A2UI refresh loops and widgets);
     /// dashboards legitimately poll more often than operator config edits.
     app_actions: Mutex<Vec<u64>>,
+    /// Rate limit for unauthenticated login attempts.
+    login_attempts: Mutex<Vec<u64>>,
 }
 
 fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &Arc<UiState>) {
@@ -246,6 +250,9 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
     if method != "GET"
         && !(method == "POST"
             && (path == "/api/agui"
+                || path == "/api/agui/cancel"
+                || path == "/api/login"
+                || path == "/api/logout"
                 || path == "/api/models/active"
                 || path == "/api/models/add"
                 || path == "/api/models/profile"
@@ -256,6 +263,8 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
                 || path == "/api/agents/model"
                 || path == "/api/sessions/create"
                 || path == "/api/sessions/model"
+                || path == "/api/sessions/goal"
+                || path == "/api/sessions/options"
                 || path == "/api/agents/update"
                 || path == "/api/access"
                 || path == "/api/agents/create"
@@ -275,6 +284,18 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
                 || path == "/api/catalog/install"
                 || path == "/api/catalog/rollback"
                 || path == "/api/catalog/remove"
+                || path == "/api/packages/install"
+                || path == "/api/packages/update"
+                || path == "/api/packages/remove"
+                || path == "/api/packages/rollback"
+                || path == "/api/packages/verify"
+                || path == "/api/services/start"
+                || path == "/api/services/stop"
+                || path == "/api/services/restart"
+                || path == "/api/schedules/run-now"
+                || path == "/api/schedules/create"
+                || path == "/api/schedules/toggle"
+                || path == "/api/schedules/remove"
                 || path == "/api/tool/call"))
     {
         let _ = respond(&mut stream, 405, "text/plain", "method not allowed");
@@ -284,7 +305,67 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
         let _ = respond(&mut stream, 200, "application/json", r#"{"ok":true}"#);
         return;
     }
-    if !authorized {
+    // The SPA login view needs the static shell before a cookie exists. Only
+    // these fixed assets (and `/`) are public; every API except healthz/login
+    // still requires the token.
+    if method == "GET" && is_public_static_path(path) {
+        // fall through to the static handlers below
+    } else if path == "/api/login" && method == "POST" {
+        if content_length > MAX_WRITE_BODY {
+            respond_api_error(
+                &mut stream,
+                413,
+                "body_too_large",
+                "login body is too large (max 4096 bytes)",
+                "send only {\"token\": \"...\"}",
+                None,
+            );
+            return;
+        }
+        if !allow_login_attempt(state) {
+            respond_api_error(
+                &mut stream,
+                429,
+                "rate_limited",
+                "too many login attempts",
+                "wait a minute and try again",
+                None,
+            );
+            return;
+        }
+        let (status, payload) = login_response(token, &body);
+        if status == 200 {
+            let cookie = format!(
+                "Set-Cookie: harnessui_token={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400\r\n"
+            );
+            let _ = respond_with_headers(
+                &mut stream,
+                status,
+                "application/json",
+                &payload.to_string(),
+                &cookie,
+            );
+        } else {
+            let _ = respond(
+                &mut stream,
+                status,
+                "application/json",
+                &payload.to_string(),
+            );
+        }
+        return;
+    } else if path == "/api/logout" && method == "POST" {
+        let cookie =
+            "Set-Cookie: harnessui_token=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0\r\n";
+        let _ = respond_with_headers(
+            &mut stream,
+            200,
+            "application/json",
+            r#"{"ok":true}"#,
+            cookie,
+        );
+        return;
+    } else if !authorized {
         let _ = respond(&mut stream, 401, "text/plain", "unauthorized");
         return;
     }
@@ -669,19 +750,51 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
         }
     }
     if path == "/api/access" && method == "POST" {
-        if let Err((status, reason)) = require_action(&action_header, state) {
-            let _ = respond(&mut stream, status, "application/json", reason);
+        if !require_api_action(&mut stream, &action_header, state) {
+            return;
+        }
+        if content_length > MAX_WRITE_BODY {
+            respond_api_error(
+                &mut stream,
+                413,
+                "body_too_large",
+                "request body is too large (max 4096 bytes)",
+                "send a compact JSON body",
+                None,
+            );
             return;
         }
         let request: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
         let session = request.get("session").and_then(Value::as_str).unwrap_or("");
         let access = request.get("access").and_then(Value::as_str).unwrap_or("");
-        let reply = rpc_params(
-            broker,
-            "agent.access",
-            json!({"session": session, "access": access}),
+        let acknowledge = request
+            .get("acknowledge")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if access == "full" && !acknowledge {
+            respond_api_error(
+                &mut stream,
+                400,
+                "ack_required",
+                "full access requires explicit acknowledgement",
+                "confirm the risk dialog and resend with acknowledge:true",
+                None,
+            );
+            return;
+        }
+        let mut params = json!({"session": session, "access": access});
+        if let Some(agent) = request.get("agent").and_then(Value::as_str) {
+            params["agent"] = json!(agent);
+        }
+        if acknowledge {
+            params["acknowledge"] = json!(true);
+        }
+        let reply = rpc_params(broker, "agent.access", params);
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the session id and the selected agent, then retry",
         );
-        respond_rpc(&mut stream, reply);
         return;
     }
     if path == "/api/agents/model" && method == "POST" {
@@ -948,6 +1061,129 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
         respond_rpc(&mut stream, reply);
         return;
     }
+    if path == "/api/sessions/stats" && method == "GET" {
+        let agent = query_value(query, "id")
+            .or_else(|| query_value(query, "agent"))
+            .unwrap_or("a-assistant");
+        let session = query_value(query, "session").unwrap_or("");
+        let reply = rpc_params(
+            broker,
+            "session.stats",
+            json!({"agent": agent, "session": session}),
+        );
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the agent id and session id, then retry",
+        );
+        return;
+    }
+    if path == "/api/sessions/goal" && method == "GET" {
+        let agent = query_value(query, "id")
+            .or_else(|| query_value(query, "agent"))
+            .unwrap_or("a-assistant");
+        let session = query_value(query, "session").unwrap_or("");
+        let reply = rpc_params(
+            broker,
+            "session.goal.get",
+            json!({"agent": agent, "session": session}),
+        );
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the agent id and session id, then retry",
+        );
+        return;
+    }
+    if path == "/api/sessions/goal" && method == "POST" {
+        if !require_api_action(&mut stream, &action_header, state) {
+            return;
+        }
+        if content_length > MAX_WRITE_BODY {
+            respond_api_error(
+                &mut stream,
+                413,
+                "body_too_large",
+                "request body is too large (max 4096 bytes)",
+                "send a compact JSON body",
+                None,
+            );
+            return;
+        }
+        let request: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let reply = rpc_params(broker, "session.goal.set", request);
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the objective/action and the session id, then retry",
+        );
+        return;
+    }
+    if path == "/api/sessions/options" && method == "GET" {
+        let agent = query_value(query, "id")
+            .or_else(|| query_value(query, "agent"))
+            .unwrap_or("a-assistant");
+        let session = query_value(query, "session").unwrap_or("");
+        let reply = rpc_params(
+            broker,
+            "session.options.get",
+            json!({"agent": agent, "session": session}),
+        );
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the agent id and session id, then retry",
+        );
+        return;
+    }
+    if path == "/api/sessions/options" && method == "POST" {
+        if !require_api_action(&mut stream, &action_header, state) {
+            return;
+        }
+        if content_length > MAX_WRITE_BODY {
+            respond_api_error(
+                &mut stream,
+                413,
+                "body_too_large",
+                "request body is too large (max 4096 bytes)",
+                "send a compact JSON body",
+                None,
+            );
+            return;
+        }
+        let request: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let reply = rpc_params(broker, "session.options.set", request);
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the selected profile, effort level and session id, then retry",
+        );
+        return;
+    }
+    if path == "/api/agui/cancel" && method == "POST" {
+        if !require_api_action(&mut stream, &action_header, state) {
+            return;
+        }
+        if content_length > MAX_WRITE_BODY {
+            respond_api_error(
+                &mut stream,
+                413,
+                "body_too_large",
+                "request body is too large (max 4096 bytes)",
+                "send a compact JSON body",
+                None,
+            );
+            return;
+        }
+        let request: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let reply = rpc_params(broker, "agui.cancel", request);
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the agent id and session id, then retry",
+        );
+        return;
+    }
     if path == "/api/memory/list" && method == "GET" {
         let agent = query_value(query, "agent").unwrap_or("a-assistant");
         let scope = query_value(query, "scope");
@@ -1090,6 +1326,175 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
             .unwrap_or(50);
         let reply = rpc_params(broker, "audit.tail", json!({"lines": lines}));
         respond_rpc(&mut stream, reply);
+        return;
+    }
+    if path == "/api/audit/verify" && method == "GET" {
+        let reply = rpc_params(broker, "audit.verify", json!({}));
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the audit log/service state, then retry",
+        );
+        return;
+    }
+    if path == "/api/ssh" && method == "GET" {
+        let reply = rpc_params(broker, "ssh.status", json!({}));
+        respond_api_rpc(&mut stream, reply, "check sshd/service state, then retry");
+        return;
+    }
+    if path == "/api/trust/status" && method == "GET" {
+        let reply = rpc_params(broker, "trust.status", json!({}));
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check harnessd trust store state, then retry",
+        );
+        return;
+    }
+    if path == "/api/trust" && method == "GET" {
+        let reply = rpc_params(broker, "trust.list", json!({}));
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check harnessd trust store state, then retry",
+        );
+        return;
+    }
+    if path == "/api/packages" && method == "GET" {
+        let reply = rpc_params(broker, "packages.list", json!({}));
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check harnessd package state, then retry",
+        );
+        return;
+    }
+    if path == "/api/packages/verify" && method == "POST" {
+        if !require_api_action(&mut stream, &action_header, state) {
+            return;
+        }
+        if content_length > MAX_WRITE_BODY {
+            respond_api_error(
+                &mut stream,
+                413,
+                "body_too_large",
+                "request body is too large (max 4096 bytes)",
+                "send a compact JSON body",
+                None,
+            );
+            return;
+        }
+        let request: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let reply = rpc_params(broker, "packages.verify", request);
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the package kind and name/path, then retry",
+        );
+        return;
+    }
+    for (path_name, method_name) in [
+        ("/api/packages/install", "packages.install"),
+        ("/api/packages/update", "packages.update"),
+        ("/api/packages/remove", "packages.remove"),
+        ("/api/packages/rollback", "packages.rollback"),
+        ("/api/schedules/create", "schedule.create"),
+        ("/api/schedules/toggle", "schedule.toggle"),
+        ("/api/schedules/remove", "schedule.remove"),
+        ("/api/services/start", "service.start"),
+        ("/api/services/stop", "service.stop"),
+        ("/api/services/restart", "service.restart"),
+    ] {
+        if path == path_name && method == "POST" {
+            if !require_api_action(&mut stream, &action_header, state) {
+                return;
+            }
+            if content_length > MAX_WRITE_BODY {
+                respond_api_error(
+                    &mut stream,
+                    413,
+                    "body_too_large",
+                    "request body is too large (max 4096 bytes)",
+                    "send a compact JSON body",
+                    None,
+                );
+                return;
+            }
+            let request: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+            let reply = rpc_params(broker, method_name, request);
+            respond_api_rpc(
+                &mut stream,
+                reply,
+                "check the request fields and package/schedule state, then retry",
+            );
+            return;
+        }
+    }
+    if path == "/api/schedules" && method == "GET" {
+        let reply = rpc_params(broker, "schedule.list", json!({}));
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check harnessd schedule state, then retry",
+        );
+        return;
+    }
+    if path == "/api/schedules/run-now" && method == "POST" {
+        if !require_api_action(&mut stream, &action_header, state) {
+            return;
+        }
+        if content_length > MAX_WRITE_BODY {
+            respond_api_error(
+                &mut stream,
+                413,
+                "body_too_large",
+                "request body is too large (max 4096 bytes)",
+                "send a compact JSON body",
+                None,
+            );
+            return;
+        }
+        let request: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+        let reply = rpc_params(broker, "schedule.run-now", request);
+        respond_api_rpc(&mut stream, reply, "provide a non-empty prompt and retry");
+        return;
+    }
+    if path == "/api/services" && method == "GET" {
+        let reply = rpc_params(broker, "services.list", json!({}));
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check harnessd service state, then retry",
+        );
+        return;
+    }
+    if path == "/api/services/logs" && method == "GET" {
+        let name = query_value(query, "name").unwrap_or("");
+        if name.is_empty() {
+            respond_api_error(
+                &mut stream,
+                400,
+                "invalid_name",
+                "log name is required",
+                "use a log name from /api/logs, for example harnessd.log, or agent+name for an app service",
+                None,
+            );
+            return;
+        }
+        let lines = query_value(query, "lines")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(200);
+        let agent = query_value(query, "agent").unwrap_or("");
+        let reply = rpc_params(
+            broker,
+            "services.log",
+            json!({"agent": agent, "name": name, "lines": lines}),
+        );
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the log name/agent against /api/services and /api/logs, then retry",
+        );
         return;
     }
     if path == "/api/config" && method == "GET" {
@@ -1358,12 +1763,197 @@ fn effective_model(harness: &Value, default_agent: &Value, models: &Value) -> Va
         "kind": selected.and_then(|p| p.get("kind")).cloned(),
         "data_egress": selected.and_then(|p| p.get("data_egress")).cloned(),
         "thinking": selected.and_then(|p| p.get("thinking")).cloned(),
+        "supports_effort": selected.and_then(|p| p.get("supports_effort")).cloned(),
+        "context_window": selected.and_then(|p| p.get("context_window")).cloned(),
+        "options": selected.and_then(|p| p.get("options")).cloned(),
         "max_tokens": max_tokens
     })
 }
 
 fn rpc(socket: &str, method: &str) -> Result<Value, String> {
     rpc_params(socket, method, json!({}))
+}
+
+/// Static shell assets that the browser may load before login. The SPA itself
+/// shows the login view when API calls return 401; the token never appears in
+/// these files.
+fn is_public_static_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/" | "/styles.css"
+            | "/app.js"
+            | "/i18n.js"
+            | "/a2ui.js"
+            | "/favicon.svg"
+            | "/logo-spin.gif"
+            | "/logo-spin-frame.png"
+    )
+}
+
+fn allow_login_attempt(state: &Arc<UiState>) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let Ok(mut attempts) = state.login_attempts.lock() else {
+        return false;
+    };
+    attempts.retain(|stamp| now.saturating_sub(*stamp) < 60);
+    if attempts.len() >= LOGIN_ATTEMPT_LIMIT_PER_MINUTE {
+        return false;
+    }
+    attempts.push(now);
+    true
+}
+
+fn constant_time_eq(expected: &str, supplied: &str) -> bool {
+    let left = expected.as_bytes();
+    let right = supplied.as_bytes();
+    let mut diff = left.len() ^ right.len();
+    let length = left.len().max(right.len());
+    for index in 0..length {
+        let a = left.get(index).copied().unwrap_or(0);
+        let b = right.get(index).copied().unwrap_or(0);
+        diff |= usize::from(a ^ b);
+    }
+    diff == 0
+}
+
+/// Validate the JSON login body against the per-boot token. Kept pure so the
+/// accept/reject path is unit-tested without a socket.
+fn login_response(expected_token: &str, body: &[u8]) -> (u16, Value) {
+    let request: Value = match serde_json::from_slice(body) {
+        Ok(value) => value,
+        Err(_) => {
+            return (
+                400,
+                json!({
+                    "code": "invalid_request",
+                    "message": "login body is not valid JSON",
+                    "hint": "send {\"token\": \"...\"}",
+                }),
+            )
+        }
+    };
+    let supplied = request.get("token").and_then(Value::as_str).unwrap_or("");
+    if !supplied.is_empty() && constant_time_eq(expected_token, supplied) {
+        (200, json!({"ok": true}))
+    } else {
+        (
+            401,
+            json!({
+                "code": "invalid_token",
+                "message": "токен неверный или устарел",
+                "hint": "возьмите токен в гостевой консоли: cat /run/harness/ui.token",
+            }),
+        )
+    }
+}
+
+fn api_error_json(
+    code: &str,
+    message: impl Into<String>,
+    hint: impl Into<String>,
+    details: Option<Value>,
+) -> Value {
+    let mut value = json!({
+        "code": code,
+        "message": message.into(),
+        "hint": hint.into(),
+    });
+    if let Some(details) = details {
+        value["details"] = details;
+    }
+    value
+}
+
+fn respond_api_error(
+    stream: &mut TcpStream,
+    status: u16,
+    code: &str,
+    message: impl Into<String>,
+    hint: impl Into<String>,
+    details: Option<Value>,
+) {
+    let body = api_error_json(code, message, hint, details).to_string();
+    let _ = respond(stream, status, "application/json", &body);
+}
+
+fn with_api_version(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("api_version".to_string(), json!(1));
+    }
+    value
+}
+
+/// Map a broker error string onto the unified browser-facing error contract
+/// while keeping a sensible HTTP status for each failure class.
+fn classify_api_error(err: &str) -> (u16, &'static str) {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("ack_required") {
+        return (400, "ack_required");
+    }
+    for code in [
+        "missing_signature",
+        "unknown_key",
+        "revoked_key",
+        "digest_mismatch",
+        "bad_signature",
+        "wrong_kind",
+        "unsupported_version",
+    ] {
+        if lower.contains(code) {
+            return (400, code);
+        }
+    }
+    if err.contains("invalid agent id") {
+        return (400, "invalid_agent");
+    }
+    if err.contains("invalid session id") {
+        return (400, "invalid_session");
+    }
+    if lower.contains("invalid profile")
+        || lower.contains("unknown profile")
+        || lower.contains("unknown model")
+        || lower.contains("invalid model")
+        || lower.contains("invalid effort")
+        || lower.contains("effort is not supported")
+        || lower.contains("invalid package kind")
+        || lower.contains("invalid package name")
+        || lower.contains("invalid package path")
+    {
+        return (400, "invalid_request");
+    }
+    if lower.contains("unavailable")
+        || lower.contains("cannot connect")
+        || lower.contains("read control")
+        || lower.contains("write control")
+        || lower.contains("connect to")
+        || lower.contains("broker")
+    {
+        return (502, "upstream_unavailable");
+    }
+    if lower.contains("not found")
+        || lower.contains("unknown session")
+        || lower.contains("no goal")
+        || lower.contains("unknown schedule")
+    {
+        return (404, "not_found");
+    }
+    (400, "request_failed")
+}
+
+fn respond_api_rpc(stream: &mut TcpStream, reply: Result<Value, String>, hint: &str) {
+    match reply {
+        Ok(value) => {
+            let body = with_api_version(value).to_string();
+            let _ = respond(stream, 200, "application/json", &body);
+        }
+        Err(err) => {
+            let (status, code) = classify_api_error(&err);
+            respond_api_error(stream, status, code, err, hint, None);
+        }
+    }
 }
 
 const ACTION_LIMIT_PER_MINUTE: usize = 10;
@@ -1380,6 +1970,35 @@ fn require_action(
 
 /// App-owned UI actions (MCP/A2UI tool calls, refresh loops). They are still
 /// CSRF-protected and bounded, but use a dashboard-sized budget.
+/// CSRF/rate-limit guard for the Stage 4 write endpoints: the refusal itself
+/// uses the unified JSON error shape instead of the legacy `{"error":...}`.
+fn require_api_action(
+    stream: &mut TcpStream,
+    header: &Option<String>,
+    state: &Arc<UiState>,
+) -> bool {
+    match require_action(header, state) {
+        Ok(()) => true,
+        Err((status, _)) => {
+            let (code, message, hint) = if status == 429 {
+                (
+                    "rate_limited",
+                    "too many actions, retry later",
+                    "wait a minute and try again",
+                )
+            } else {
+                (
+                    "csrf_required",
+                    "X-Harness-UI-Action: 1 required",
+                    "send the X-Harness-UI-Action: 1 header with state-changing requests",
+                )
+            };
+            respond_api_error(stream, status, code, message, hint, None);
+            false
+        }
+    }
+}
+
 fn require_app_action(
     header: &Option<String>,
     state: &Arc<UiState>,
@@ -1616,11 +2235,17 @@ fn respond_with_headers(
     let reason = match status {
         200 => "OK",
         303 => "See Other",
+        400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Payload Too Large",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        504 => "Gateway Timeout",
         _ => "Error",
     };
     let response = format!(
@@ -1672,5 +2297,107 @@ mod tests {
         }
         assert!(!allow_action_kind(&state, ActionKind::Lifecycle));
         assert!(allow_action_kind(&state, ActionKind::General));
+    }
+    #[test]
+    fn login_accepts_the_current_token_and_rejects_others() {
+        let (status, payload) = login_response("secret-token", br#"{"token":"secret-token"}"#);
+        assert_eq!(status, 200);
+        assert_eq!(payload["ok"], true);
+
+        let (status, payload) = login_response("secret-token", br#"{"token":"wrong"}"#);
+        assert_eq!(status, 401);
+        assert_eq!(payload["code"], "invalid_token");
+        assert_eq!(payload["message"], "токен неверный или устарел");
+        assert!(payload["hint"]
+            .as_str()
+            .unwrap_or("")
+            .contains("cat /run/harness/ui.token"));
+
+        let (status, payload) = login_response("secret-token", br#"{"token":""}"#);
+        assert_eq!(status, 401);
+        assert_eq!(payload["code"], "invalid_token");
+
+        let (status, payload) = login_response("secret-token", b"not json");
+        assert_eq!(status, 400);
+        assert_eq!(payload["code"], "invalid_request");
+    }
+
+    #[test]
+    fn login_comparison_is_constant_time_helper_and_rate_limited() {
+        assert!(constant_time_eq("abc", "abc"));
+        assert!(!constant_time_eq("abc", "abd"));
+        assert!(!constant_time_eq("abc", "ab"));
+        assert!(!constant_time_eq("", "x"));
+        // A NUL-padded suffix whose length differs by a multiple of 256 must
+        // still be rejected.
+        let padded = format!("{}{}", "abc", "\u{0}".repeat(256));
+        assert!(!constant_time_eq("abc", &padded));
+        let state = Arc::new(UiState::default());
+        for _ in 0..LOGIN_ATTEMPT_LIMIT_PER_MINUTE {
+            assert!(allow_login_attempt(&state));
+        }
+        assert!(!allow_login_attempt(&state));
+    }
+
+    #[test]
+    fn static_shell_is_public_but_api_is_not() {
+        for path in [
+            "/",
+            "/styles.css",
+            "/app.js",
+            "/i18n.js",
+            "/a2ui.js",
+            "/favicon.svg",
+            "/logo-spin.gif",
+            "/logo-spin-frame.png",
+        ] {
+            assert!(is_public_static_path(path), "{path} must be public");
+        }
+        for path in ["/api/status", "/api/ssh", "/api/sessions", "/index.html"] {
+            assert!(!is_public_static_path(path), "{path} must stay gated");
+        }
+    }
+
+    #[test]
+    fn unified_api_error_shape_and_version_marker() {
+        let error = api_error_json(
+            "ack_required",
+            "full access requires explicit acknowledgement",
+            "confirm the risk dialog and resend with acknowledge:true",
+            Some(json!({"field":"acknowledge"})),
+        );
+        assert_eq!(error["code"], "ack_required");
+        assert!(error["message"].as_str().is_some());
+        assert!(error["hint"].as_str().is_some());
+        assert_eq!(error["details"]["field"], "acknowledge");
+        let no_details = api_error_json("invalid_request", "bad", "fix it", None);
+        assert!(no_details.get("details").is_none());
+
+        let versioned = with_api_version(json!({"goal": null}));
+        assert_eq!(versioned["api_version"], 1);
+        assert_eq!(
+            classify_api_error("ack_required: full access").1,
+            "ack_required"
+        );
+        assert_eq!(
+            classify_api_error("invalid session id '../x'").1,
+            "invalid_session"
+        );
+        assert_eq!(
+            classify_api_error("invalid agent id '../x'").1,
+            "invalid_agent"
+        );
+        assert_eq!(
+            classify_api_error("effort is not supported by profile 'local'").1,
+            "invalid_request"
+        );
+        assert_eq!(
+            classify_api_error("package verify [missing_signature]: nope").1,
+            "missing_signature"
+        );
+        assert_eq!(
+            classify_api_error("control unavailable: x").1,
+            "upstream_unavailable"
+        );
     }
 }

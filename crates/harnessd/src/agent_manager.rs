@@ -707,6 +707,53 @@ impl AgentManager {
             .unwrap_or_default()
     }
 
+    /// Safe, read-only description of application services declared by the
+    /// installed manifests. Commands, env and working directories are
+    /// deliberately not exposed; only names, ports, URLs and health metadata
+    /// reach the browser.
+    pub fn app_service_specs_json(&self) -> Value {
+        let mut ids: BTreeSet<AgentId> = BTreeSet::new();
+        ids.insert(self.default_agent.clone());
+        if let Ok(app_manager) = AgentId::parse("a-app-manager") {
+            ids.insert(app_manager);
+        }
+        if let Ok(entries) = fs::read_dir(&self.catalog_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                    if let Ok(id) = AgentId::parse(stem) {
+                        ids.insert(id);
+                    }
+                }
+            }
+        }
+        let mut items = Vec::new();
+        for id in ids {
+            let Ok(Some(manifest)) = self.manifest_for(&id) else {
+                continue;
+            };
+            for spec in &manifest.spec.services {
+                let first_port = spec.ports.first().copied();
+                items.push(json!({
+                    "agent": id.as_str(),
+                    "name": spec.name,
+                    "ports": spec.ports,
+                    "expose": spec.expose,
+                    "url": first_port.map(|port| format!("http://127.0.0.1:{port}")),
+                    "health_url": spec.health.as_ref().map(|health| health.url.clone()),
+                    "health_interval_s": spec.health.as_ref().map(|health| health.interval_s),
+                    "log_agent": id.as_str(),
+                    "log_name": spec.name,
+                    "declared": true,
+                }));
+            }
+        }
+        Value::Array(items)
+    }
+
     pub fn ui_json(&self, id: &AgentId) -> Result<Value, String> {
         let manifest = self
             .manifest_for(id)?

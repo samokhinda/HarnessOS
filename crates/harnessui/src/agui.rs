@@ -123,6 +123,23 @@ impl Mapper<'_> {
                     }
                 }),
             ],
+            "cancelled" | "run.cancelled" => vec![
+                json!({
+                    "type": "CUSTOM",
+                    "name": "harness.cancelled",
+                    "value": {
+                        "session": event.get("session").cloned().unwrap_or_else(|| json!(self.thread_id)),
+                    }
+                }),
+                json!({
+                    "type": "RUN_FINISHED",
+                    "threadId": self.thread_id,
+                    "runId": self.run_id,
+                    "result": {
+                        "cancelled": true
+                    }
+                }),
+            ],
             "error" => vec![json!({
                 "type": "RUN_ERROR",
                 "threadId": self.thread_id,
@@ -224,5 +241,15 @@ mod tests {
         let events = mapper().map(&json!({"event":"final","answer":"ok","steps":1}));
         assert_eq!(events[0]["type"], "TEXT_MESSAGE_END");
         assert_eq!(events[1]["type"], "RUN_FINISHED");
+    }
+
+    #[test]
+    fn cancelled_emits_custom_and_finished_with_flag() {
+        let events = mapper().map(&json!({"event":"cancelled","session":"s-1"}));
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["type"], "CUSTOM");
+        assert_eq!(events[0]["name"], "harness.cancelled");
+        assert_eq!(events[1]["type"], "RUN_FINISHED");
+        assert_eq!(events[1]["result"]["cancelled"], true);
     }
 }
