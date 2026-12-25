@@ -1891,7 +1891,9 @@ function updateWindowChatBusy(entry){
   const c=entry.chat;
   if(!c||!entry.chatSend)return;
   entry.chatSend.disabled=!!c.busy;
-  entry.chatStop.hidden=!c.busy;
+  entry.chatStop.hidden=false;
+  entry.chatStop.disabled=!c.busy;
+  entry.chatStop.classList.toggle('is-cancelling',!!c.busy);
   entry.chatThread.setAttribute('aria-busy',c.busy?'true':'false');
   if(c.busy)updateWindowChatStatus(entry,I18N.t('выполняется…'));
   if(typeof syncWindowComposerControls==='function')syncWindowComposerControls(entry);
@@ -2809,9 +2811,9 @@ function createDesktopWindow(agent,index){
   const chatSend=el('button','send-btn primary agent-window-send','↑');
   chatSend.type='submit';
   chatSend.setAttribute('aria-label',I18N.t('Отправить'));
-  const chatStop=el('button','send-btn stop agent-window-stop','■');
+  const chatStop=el('button','send-btn stop agent-window-stop',I18N.t('Стоп'));
   chatStop.type='button';
-  chatStop.hidden=true;
+  chatStop.disabled=true;
   chatStop.setAttribute('aria-label',I18N.t('Остановить'));
   const composerBar=el('div','agent-window-composer-bar');
   const composerLeft=el('div','agent-window-composer-left');

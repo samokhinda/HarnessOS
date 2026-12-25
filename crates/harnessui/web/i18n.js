@@ -704,7 +704,8 @@
   "выход: ": "exit: ",
   "Укажите путь к пакету.": "Enter the package path.",
   "Путь к пакету": "Package path",
-  "Тип пакета": "Package kind"
+  "Тип пакета": "Package kind",
+  "Стоп": "Stop"
 
 };
 

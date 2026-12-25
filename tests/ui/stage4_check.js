@@ -123,9 +123,11 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   await page.screenshot({ path: require('path').join(__dirname, 'screenshots/stage4-chat-1440x900.png'), fullPage: false });
 
   // Server-side cancel: stop button sends /api/agui/cancel and the stream ends stopped.
+  assert(await win.locator('.agent-window-stop').isVisible(), 'Stop button is not visible in chat');
+  assert(await win.locator('.agent-window-stop').isDisabled(), 'Stop button must be disabled while idle');
   await input.fill('cancel-me');
   await input.press('Enter');
-  await win.locator('.agent-window-stop:not([hidden])').waitFor({ timeout: 5000 });
+  await win.locator('.agent-window-stop:not([disabled])').waitFor({ timeout: 5000 });
   await win.locator('.agent-window-stop').click();
   await page.waitForFunction(() => {
     const w = document.querySelector('.agent-window[data-agent-id="a-assistant"]');
