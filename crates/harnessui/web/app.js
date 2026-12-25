@@ -5346,7 +5346,16 @@ function setAgentEditReadonly(editable,toolsEditable){
     const button=$(id); if(button)button.disabled=!toolsEditable;
   }
   const save=$('agentEditSave'); if(save)save.hidden=!canSave;
-  const note=$('agentEditReadonly'); if(note)note.hidden=canSave;
+  if(save)save.textContent=editable?I18N.t('сохранить'):I18N.t('сохранить инструменты');
+  const note=$('agentEditReadonly');
+  if(note){
+    note.hidden=!!editable;
+    if(!editable){
+      note.textContent=toolsEditable
+        ?I18N.t('Агент подписан release-ключом. Поля манифеста (цель, пути, лимиты, доступ, окно) доступны только для чтения. Можно менять модель по умолчанию, обычные инструменты, pinned и сеть агента.')
+        :I18N.t('Агент подписан release-ключом. Его манифест доступен только для чтения. Можно менять модель по умолчанию и сеть агента.');
+    }
+  }
 }
 function setAgentEditListAll(containerId,checked,onChanged){
   const list=$(containerId); if(!list)return;
