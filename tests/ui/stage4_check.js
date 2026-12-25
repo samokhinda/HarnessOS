@@ -34,9 +34,8 @@ const assert = (condition, message) => { if (!condition) fail(message); };
 
   const win = page.locator('.agent-window[data-agent-id="a-assistant"]');
   const input = win.locator('.agent-window-input');
-  await page.waitForSelector('#onboardingPanel:not([hidden])', { timeout: 5000 });
-  const onboard = await page.locator('#onboardingTitle').innerText();
-  assert(/Система готова|System ready/.test(onboard), 'onboarding health is not ready: ' + onboard);
+  await page.waitForTimeout(300);
+  assert(await page.locator('#onboardingPanel').isHidden(), 'onboarding panel must not overlay an open agent window');
 
   // Chat parity: slash command goal bar, stats, options controls, attachments.
   const team = win.locator('.composer-effort').locator('xpath=..').locator('#composerTeam');
@@ -188,8 +187,7 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   assert((await page.locator('#sysTabSchedules').innerText()).toUpperCase() === 'SCHEDULES', 'schedules tab not translated');
   assert((await page.locator('#sysTabDiagnostics').innerText()).toUpperCase() === 'DIAGNOSTICS', 'diagnostics tab not translated');
   await page.click('[data-view-target="desktop"]');
-  await page.waitForSelector('#onboardingPanel:not([hidden])', { timeout: 5000 });
-  assert(/System ready|First run|Checking/.test(await page.locator('#onboardingPanel').innerText()), 'onboarding not translated');
+  assert(await page.locator('#onboardingPanel').isHidden(), 'onboarding panel must stay dismissed after first visit');
 
   // Secrets/tokens must not be exposed in localStorage.
   const stored = await page.evaluate(() => JSON.stringify(localStorage));

@@ -6161,7 +6161,8 @@ setInterval(()=>{ if(document.body.dataset.view==='system' && !document.hidden) 
 
 /* ================= Stage 4: login, chat parity, admin views ================= */
 (function(){
-  const S4={run:0, timer:null, activeEntry:null, lastStatus:null, services:null, schedules:null, packages:null, trust:null, fullAck:false};
+  const S4={run:0, timer:null, activeEntry:null, lastStatus:null, services:null, schedules:null, packages:null, trust:null, fullAck:false, onboarded:false};
+  try{S4.onboarded=localStorage.getItem('harnessui.onboarded')==='1';}catch(_){/* storage disabled */}
   window.__stage4=S4;
 
   function s4t(text,vars){return (window.I18N&&I18N.t)?I18N.t(text,vars):text;}
@@ -6598,6 +6599,11 @@ setInterval(()=>{ if(document.body.dataset.view==='system' && !document.hidden) 
     const llm=h.llm||{};
     const services=Array.isArray(h.services)?h.services:[];
     const bad=services.filter(s=>s&&s.state&&s.state!=='running');
+    // The onboarding card is a first-run/health hint for the empty desktop.
+    // Once an application window is open it must never cover agent windows;
+    // after the first visit it stays dismissed across reloads.
+    if(window.desktopWindows&&desktopWindows.size>0){closeOnboardingHint();return;}
+    if(S4.onboarded&&h.ready&&llm.ready&&!bad.length){panel.hidden=true;return;}
     panel.hidden=false;
     const title=$('onboardingTitle'), text=$('onboardingText');
     if(!h.ready){
@@ -6986,6 +6992,8 @@ setInterval(()=>{ if(document.body.dataset.view==='system' && !document.hidden) 
   }
   function closeOnboardingHint(){
     const panel=$('onboardingPanel'); if(panel)panel.hidden=true;
+    S4.onboarded=true;
+    try{localStorage.setItem('harnessui.onboarded','1');}catch(_){/* storage disabled */}
   }
   async function s4Init(){
     s4Bind();
