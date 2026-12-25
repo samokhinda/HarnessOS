@@ -4273,39 +4273,6 @@ pub fn rpc_ui_action(
     Ok(response["result"].clone())
 }
 
-pub fn rpc_call_tool(
-    socket: &Path,
-    session: &str,
-    tool: &str,
-    arguments: &Value,
-) -> Result<Value, String> {
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "call_tool",
-        "params": {"session": session, "tool": tool, "arguments": arguments}
-    });
-    let stream = UnixStream::connect(socket)
-        .map_err(|err| format!("agent {socket:?} is not reachable: {err}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-    let mut writer = stream.try_clone().map_err(|err| err.to_string())?;
-    writer
-        .write_all(format!("{request}\n").as_bytes())
-        .map_err(|err| format!("write {socket:?}: {err}"))?;
-    writer.flush().ok();
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|err| format!("read {socket:?}: {err}"))?;
-    let response: Value =
-        serde_json::from_str(line.trim()).map_err(|err| format!("agent json: {err}"))?;
-    if let Some(error) = response.get("error") {
-        return Err(format!("agent error: {error}"));
-    }
-    Ok(response["result"].clone())
-}
-
 /// Materialize MCP Apps assets from the signed manifest into an immutable
 /// content-addressed directory. The manifest digest binds every byte, so the
 /// host never serves mutable package content.

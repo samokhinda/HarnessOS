@@ -891,11 +891,61 @@ function mcpReply(source,id,result,error){
   const msg=error?{jsonrpc:'2.0',id,error:{code:-32000,message:String(error)}}:{jsonrpc:'2.0',id,result};
   try{source.postMessage(msg,'*')}catch(_){/* host frame gone */}
 }
+function showMcpToolApproval(host,source,msgId,tool,args,session,approval){
+  const card=el('div','approval-card');
+  const head=el('div','approval-head');
+  head.append(el('span','','⚠'),el('span','',I18N.t('Требуется подтверждение')));
+  card.append(head,el('div','approval-target',I18N.t('Инструмент: ')+String(tool)+' · '+(approval.question||I18N.t('Запрос из приложения требует подтверждения оператора.'))));
+  if(approval.arguments)card.append(el('pre','approval-args',JSON.stringify(approval.arguments,null,2)));
+  const actions=el('div','approval-actions');
+  const approve=el('button','primary',I18N.t('Подтвердить действие')); approve.type='button';
+  const deny=el('button','danger',I18N.t('Отклонить')); deny.type='button';
+  const status=el('div','approval-note','');
+  status.setAttribute('role','status'); status.setAttribute('aria-live','polite');
+  const finish=()=>{approve.disabled=false;deny.disabled=false;};
+  const decide=async(allow)=>{
+    approve.disabled=true; deny.disabled=true;
+    status.textContent=allow?I18N.t('Подтверждение отправлено, агент выполняет действие…'):I18N.t('Отказ отправлен, агент продолжает…');
+    try{
+      const r=await fetch('/api/approvals',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({session,agent:host.agentId,allow,state_digest:approval.state_digest,scope:'once'})});
+      const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){data={error:text}}
+      if(!r.ok){status.textContent=I18N.t('Не удалось ')+(allow?I18N.t('подтвердить'):I18N.t('отклонить'))+': '+(data.error||text);finish();return;}
+      if(data.status==='approval_required'){
+        if(host.result)showMcpToolApproval(host,source,msgId,tool,args,session,data);
+        return;
+      }
+      if(host.result)host.result.replaceChildren();
+      if(data.status==='action_result'){
+        const res=data.result||{};
+        if(res.status==='ok'){
+          mcpReply(source,msgId,{content:[{type:'text',text:JSON.stringify({status:'ok',tool,observation:String(res.observation||'')})}]});
+        }else{
+          mcpReply(source,msgId,{content:[{type:'text',text:JSON.stringify({status:'error',tool,message:String(res.message||'tool error')})}]});
+        }
+      }else if(data.status==='error'){
+        mcpReply(source,msgId,{content:[{type:'text',text:JSON.stringify({status:'error',tool,message:String(data.message||'approval error')})}]});
+      }else{
+        mcpReply(source,msgId,{content:[{type:'text',text:JSON.stringify({status:allow?'ok':'denied',tool,observation:''})}]});
+      }
+    }catch(err){
+      status.textContent=I18N.t('Не удалось ')+(allow?I18N.t('подтвердить'):I18N.t('отклонить'))+': '+err;
+      finish();
+    }
+  };
+  approve.addEventListener('click',()=>decide(true));
+  deny.addEventListener('click',()=>decide(false));
+  actions.append(approve,deny);
+  card.append(actions,status,el('div','approval-note mono','session: '+session));
+  if(host.result)host.result.replaceChildren(card);
+}
 window.addEventListener('message',ev=>{
-  let entry=null;
+  let entry=null, resultHost=null;
   for(const value of appWidgets.values()){
-    if(value.iframe&&value.iframe.contentWindow===ev.source){entry=value;break;}
-    if(Array.isArray(value.views)&&value.views.some(view=>view&&view.iframe&&view.iframe.contentWindow===ev.source)){entry=value;break;}
+    if(value.iframe&&value.iframe.contentWindow===ev.source){entry=value;resultHost=value.result;break;}
+    if(Array.isArray(value.views)){
+      const found=value.views.find(view=>view&&view.iframe&&view.iframe.contentWindow===ev.source);
+      if(found){entry=value;resultHost=found.result;break;}
+    }
   }
   if(!entry)return;
   const msg=ev.data;
@@ -921,7 +971,7 @@ window.addEventListener('message',ev=>{
     const params=msg.params||{};
     const tool=String(params.name||'');
     const args=(params.arguments&&typeof params.arguments==='object')?params.arguments:{};
-    const session=chatState.thread||('ui-'+entry.agentId);
+    const session='ui-'+entry.agentId;
     fetch('/api/agents/ui/tool',{
       method:'POST',
       headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},
@@ -930,8 +980,12 @@ window.addEventListener('message',ev=>{
       const text=await r.text();
       let data={};try{data=JSON.parse(text)}catch(_){data={error:text}}
       if(!r.ok){mcpReply(ev.source,msg.id,null,data.error||text);return;}
-      const result=(data.result&&data.result.result)||data.result||data;
-      mcpReply(ev.source,msg.id,{content:[{type:'text',text:typeof result==='string'?result:JSON.stringify(result)}]});
+      const toolResult=(data.result&&data.result.result)||data.result||data;
+      if(toolResult&&toolResult.status==='approval_required'&&toolResult.state_digest&&toolResult.session){
+        showMcpToolApproval({agentId:entry.agentId,result:resultHost},ev.source,msg.id,tool,args,String(toolResult.session),toolResult);
+        return;
+      }
+      mcpReply(ev.source,msg.id,{content:[{type:'text',text:typeof toolResult==='string'?toolResult:JSON.stringify(toolResult)}]});
     }).catch(e=>mcpReply(ev.source,msg.id,null,e.message||e));
     return;
   }
@@ -2004,19 +2058,40 @@ function windowApprovalRequired(entry,v){
       let data={}; try{data=JSON.parse(text)}catch(_){/* keep empty */}
       const status=String(data.status||'');
       if(status==='error'){
+        entry.chat.busy=false;
+        updateWindowChatBusy(entry);
+        if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
+        updateWindowChatStatus(entry,'');
         windowChatNotice(entry,'err',I18N.t('Агент не завершил действие: ')+(data.message||I18N.t('ошибка без текста')));
       }else if(status==='approval_required'){
         if(data.session)entry.chat.thread=String(data.session);
+        if(window.stage4WindowOnApproval)window.stage4WindowOnApproval(entry);
         windowApprovalRequired(entry,data);
       }else{
+        entry.chat.busy=false;
+        updateWindowChatBusy(entry);
+        if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
+        if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
+        if(data&&data.steps!=null){
+          entry.chat.steps=Number(data.steps)||0;
+          entry.chat.tokensIn=Number(data.tokens_in)||0;
+          entry.chat.tokensOut=Number(data.tokens_out)||0;
+          updateWindowChatStatus(entry,I18N.t('шагов: ')+entry.chat.steps+' · '+I18N.t('токены: ')+entry.chat.tokensIn+'→'+entry.chat.tokensOut);
+        }else{
+          updateWindowChatStatus(entry,'');
+        }
         windowChatNotice(entry,'info',allow
           ?(scope==='session'?I18N.t('Инструмент разрешён для этой сессии.'):I18N.t('Действие подтверждено.'))
           :I18N.t('Действие отклонено.'));
         if(data&&data.answer)appendWindowMessage(entry,'assistant',String(data.answer));
         else await syncWindowThreadAfterApproval(entry,session);
         load();
+        loadSessions();
       }
     }catch(err){
+      entry.chat.busy=false;
+      updateWindowChatBusy(entry);
+      if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
       windowChatNotice(entry,'err',I18N.t('Не удалось ')+(allow?I18N.t('подтвердить'):I18N.t('отклонить'))+': '+err);
     }finally{
       approve.disabled=false; deny.disabled=false; if(forSession)forSession.disabled=false;

@@ -345,7 +345,30 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/agents/ui/tool"):
             length = int(self.headers.get("Content-Length", "0"))
             request = json.loads(self.rfile.read(length) or b"{}")
-            data = json.dumps({"tool": request.get("tool"), "result": {"status": "ok", "observation": "mcp hello"}}).encode()
+            tool = request.get("tool")
+            if tool == "http.fetch":
+                session = str(request.get("session") or "ui-a-mcp-demo")
+                if session in UI_APPROVAL_PENDING:
+                    result = {"status": "approval_required", "kind": "ui_action",
+                              "session": session, "action": "mcp.tool.call", "tool": tool,
+                              "target": "tool", "arguments": request.get("arguments", {}),
+                              "context": {}, "question": "Выполнить mcp.tool.call (http.fetch)?",
+                              "state_digest": "c" * 64}
+                elif session in UI_APPROVAL_DECIDED:
+                    allow = bool(UI_APPROVAL_DECIDED.get(session))
+                    result = {"status": "ok" if allow else "denied", "kind": "ui_action",
+                              "action": "mcp.tool.call", "tool": tool,
+                              "observation": "approved from card" if allow else "denied by user"}
+                else:
+                    UI_APPROVAL_PENDING.add(session)
+                    result = {"status": "approval_required", "kind": "ui_action",
+                              "session": session, "action": "mcp.tool.call", "tool": tool,
+                              "target": "tool", "arguments": request.get("arguments", {}),
+                              "context": {}, "question": "Выполнить mcp.tool.call (http.fetch)?",
+                              "state_digest": "c" * 64}
+                data = json.dumps({"tool": tool, "result": result}).encode()
+            else:
+                data = json.dumps({"tool": tool, "result": {"status": "ok", "observation": "mcp hello"}}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))

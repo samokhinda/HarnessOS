@@ -1523,7 +1523,21 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 Ok(value) => value,
                 Err(err) => return reply(error(id, -32004, err)),
             };
-            match crate::agent_manager::rpc_call_tool(&socket, session, tool, &context) {
+            // MCP App widgets call tools through the same approval-capable
+            // ui_action path as A2UI source actions. A gated tool creates a
+            // pending approval with a state_digest; the host UI confirms it
+            // through /api/approvals and receives the ActionResult.
+            match crate::agent_manager::rpc_ui_action(
+                &socket,
+                session,
+                "mcp.tool.call",
+                "tool",
+                tool,
+                &context,
+                &json!({}),
+                None,
+                false,
+            ) {
                 Ok(value) => reply(ok(id, json!({"tool": tool, "result": value}))),
                 Err(err) => reply(error(id, -32000, err)),
             }

@@ -17,9 +17,15 @@ const path = require('path');
   const button = await slot.locator('.approval-actions button.primary').innerText();
   await page.screenshot({ path: 'tests/ui/screenshots/approval-1440x900.png' });
   await slot.locator('.approval-actions button.primary').click();
-  await page.waitForTimeout(500);
+  await page.waitForFunction(() => {
+    const w = document.querySelector('.agent-window[data-agent-id="a-assistant"]');
+    const st = w && w.querySelector('.turn-status');
+    return !st || st.hidden;
+  }, null, { timeout: 5000 });
   const after = await slot.innerText();
-  console.log(JSON.stringify({ button, hasCard: text.includes('Требуется подтверждение'), after, pageErrors: errors }));
+  const statusHidden = await win.locator('.turn-status').evaluate(el => el.hidden);
+  const stopDisabled = await win.locator('.agent-window-stop').isDisabled();
+  console.log(JSON.stringify({ button, hasCard: text.includes('Требуется подтверждение'), after, statusHidden, stopDisabled, pageErrors: errors }));
   await browser.close();
-  if (!text.includes('Требуется подтверждение') || button !== 'Подтвердить действие' || !after.includes('подтверждено') || errors.length) process.exit(1);
+  if (!text.includes('Требуется подтверждение') || button !== 'Подтвердить действие' || !after.includes('подтверждено') || !statusHidden || !stopDisabled || errors.length) process.exit(1);
 })();
