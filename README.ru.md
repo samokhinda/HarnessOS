@@ -251,3 +251,8 @@ MIT — см. [LICENSE](LICENSE).
 - OCI install/update агента разрешает `dependencies` (version constraints, детект циклов) и автоматически ставит agent-зависимости из локального каталога; tool/runtime требования проверяются по установленным пакетам.
 - Пакетные операции пишут в audit `package.verify`, `package.install`, `package.update`, `package.rollback`, `package.remove`, `package.denied`; `pkg list/search/show` показывает key_id/digest/trust.
 
+## Release
+- Production-релизы используют `HARNESSOS_PRODUCTION=1` и отдельный `HARNESSOS_TRUST_DIR` (не dev-ключи из `image/agents`); `scripts/check-production-trust.sh` отклоняет dev-ключи и seed-материалы.
+- SBOM и release-архивы воспроизводимы (`SOURCE_DATE_EPOCH`); `make release` и `make arm64-release` создают `.tar.gz`, `.sha256` и Ed25519 `.sig` при заданном `SIGNING_KEY`.
+- Проверка: `verify-release-signature.sh`, `verify.sh` и release-гейты (`tests/release/x86_release.sh`, `tests/release/arm64_release.sh`). См. [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md).
+

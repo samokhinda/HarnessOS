@@ -327,9 +327,17 @@ if [ -d "$REPO_ROOT/skills" ]; then
     cp -R "$REPO_ROOT/skills/." "$ROOTFS/usr/share/harness/skills/"
 fi
 mkdir -p "$ROOTFS/etc/harness/trust"
-install -m 0644 "$REPO_ROOT/image/agents/agent.pub" "$ROOTFS/etc/harness/trust/agent.pub"
-install -m 0644 "$REPO_ROOT/image/agents/tool.pub" "$ROOTFS/etc/harness/trust/tool.pub"
-install -m 0644 "$REPO_ROOT/image/agents/runtime.pub" "$ROOTFS/etc/harness/trust/runtime.pub"
+TRUST_DIR="${HARNESSOS_TRUST_DIR:-$REPO_ROOT/image/agents}"
+if [ "${HARNESSOS_PRODUCTION:-0}" = "1" ]; then
+    [ -n "${HARNESSOS_TRUST_DIR:-}" ] || die "production build requires HARNESSOS_TRUST_DIR"
+    "$REPO_ROOT/scripts/check-production-trust.sh" "$TRUST_DIR"
+fi
+for kind in agent tool runtime; do
+    install -m 0644 "$TRUST_DIR/$kind.pub" "$ROOTFS/etc/harness/trust/$kind.pub"
+done
+for extra in update.pub update-next.pub; do
+    [ -f "$TRUST_DIR/$extra" ] && install -m 0644 "$TRUST_DIR/$extra" "$ROOTFS/etc/harness/trust/$extra"
+done
 mkdir -p "$ROOTFS/usr/share/harness"
 install -m 0644 "$REPO_ROOT/tests/agent/fixtures/demo-user.json" "$ROOTFS/usr/share/harness/demo-user.json"
 # Agent manifest template and the agent-forge skill are discoverable by the

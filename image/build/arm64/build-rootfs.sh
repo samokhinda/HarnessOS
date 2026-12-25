@@ -275,9 +275,17 @@ ln -sf /usr/lib/harness/harnessctl "$ROOTFS/usr/bin/version"
 cp "$REPO_ROOT/image/llmgw/default.json" "$ROOTFS/etc/llmgw.json"
 cp "$REPO_ROOT/image/webgw/default.json" "$ROOTFS/etc/webgw.json"
 mkdir -p "$ROOTFS/etc/harness/trust" "$ROOTFS/etc/harness/tls"
-install -m 0644 "$REPO_ROOT/image/agents/agent.pub" "$ROOTFS/etc/harness/trust/agent.pub"
-install -m 0644 "$REPO_ROOT/image/agents/tool.pub" "$ROOTFS/etc/harness/trust/tool.pub"
-install -m 0644 "$REPO_ROOT/image/agents/runtime.pub" "$ROOTFS/etc/harness/trust/runtime.pub"
+TRUST_DIR="${HARNESSOS_TRUST_DIR:-$REPO_ROOT/image/agents}"
+if [ "${HARNESSOS_PRODUCTION:-0}" = "1" ]; then
+    [ -n "${HARNESSOS_TRUST_DIR:-}" ] || die "production build requires HARNESSOS_TRUST_DIR"
+    "$REPO_ROOT/scripts/check-production-trust.sh" "$TRUST_DIR"
+fi
+for kind in agent tool runtime; do
+    install -m 0644 "$TRUST_DIR/$kind.pub" "$ROOTFS/etc/harness/trust/$kind.pub"
+done
+for extra in update.pub update-next.pub; do
+    [ -f "$TRUST_DIR/$extra" ] && install -m 0644 "$TRUST_DIR/$extra" "$ROOTFS/etc/harness/trust/$extra"
+done
 mkdir -p "$ROOTFS/usr/share/harness/skills" "$ROOTFS/usr/share/harness/templates"
 cp -R "$REPO_ROOT/skills/." "$ROOTFS/usr/share/harness/skills/"
 install -m 0644 "$REPO_ROOT/image/templates/agent.v2.json" "$ROOTFS/usr/share/harness/templates/agent.v2.json"

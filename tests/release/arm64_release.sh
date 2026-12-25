@@ -6,9 +6,24 @@ set -euo pipefail
 VERSION="$(versions_get harnessos_version || echo unknown)"
 DIST="${DIST_DIR:-$REPO_ROOT/dist}"
 TARBALL="$DIST/harnessos-arm64-$VERSION.tar.gz"
+"$REPO_ROOT/tests/release/reproducible.sh"
 WORK="$REPO_ROOT/image/out-arm64/release-test"
 
 [ -f "$TARBALL" ] || die "missing $TARBALL (run make arm64-release)"
+[ -x "$REPO_ROOT/tests/release/trust_separation.sh" ] && "$REPO_ROOT/tests/release/trust_separation.sh"
+if [ -n "${RELEASE_PUBKEY:-}" ]; then
+    [ -f "$TARBALL.sig" ] || die "missing $TARBALL.sig (set SIGNING_KEY for make arm64-release)"
+    "$REPO_ROOT/scripts/verify-release-signature.sh" "$TARBALL" "$RELEASE_PUBKEY"
+    TAMPER_DIR="$(mktemp -d)"
+    cp "$TARBALL" "$TAMPER_DIR/tampered.tar.gz"
+    printf 'tamper' >> "$TAMPER_DIR/tampered.tar.gz"
+    cp "$TARBALL.sig" "$TAMPER_DIR/tampered.tar.gz.sig"
+    if "$REPO_ROOT/scripts/verify-release-signature.sh" "$TAMPER_DIR/tampered.tar.gz" "$RELEASE_PUBKEY" >/dev/null 2>&1; then
+        rm -rf "$TAMPER_DIR"; die "tampered release tarball passed signature verification"
+    fi
+    rm -rf "$TAMPER_DIR"
+    log "release: signature verified (and tamper rejected)"
+fi
 rm -rf "$WORK"; mkdir -p "$WORK"
 tar -C "$WORK" -xzf "$TARBALL"
 BUNDLE="$WORK/harnessos-arm64-$VERSION"
@@ -16,6 +31,22 @@ BUNDLE="$WORK/harnessos-arm64-$VERSION"
 
 log "release: verify bundle"
 ( cd "$BUNDLE" && ./verify.sh )
+
+python3 - "$BUNDLE" <<'PY'
+import hashlib, json, os, sys
+bundle = sys.argv[1]
+sbom = json.load(open(os.path.join(bundle, "sbom.json")))
+assert sbom.get("schema") == "harnessos-sbom/1", sbom.get("schema")
+trust = {p["name"].rsplit("/", 1)[-1] for p in sbom["packages"] if p.get("type") == "trust"}
+assert {"agent.pub", "tool.pub", "runtime.pub"} <= trust, trust
+for package in sbom["packages"]:
+    path = os.path.join(bundle, package["name"])
+    if not os.path.isfile(path):
+        continue
+    digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    assert digest == package["sha256"], package["name"]
+print("release: SBOM matches bundled artifacts and lists trust roots")
+PY
 
 log "release: inject /SMOKE into the bundled disk"
 docker run --rm --platform linux/arm64 -v "$BUNDLE:/r" harnessos-build-arm64 sh -c '

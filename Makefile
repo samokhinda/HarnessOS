@@ -29,7 +29,7 @@ RELEASE_LINK    := target/release
 DOCKER      ?= ./scripts/docker-guest.sh
 DOCKER_RUN  := $(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE)
 
-.PHONY: help bootstrap shell console arm64-build-image arm64-kernel arm64-userland arm64-llama arm64-rust arm64-initramfs arm64-stage1 arm64-hvf-bench arm64-shell arm64-rootfs arm64-boot arm64-slots arm64-disk arm64-console arm64-console-test arm64-smoke arm64-model arm64-stage2 arm64-rollback-test arm64-luks-test arm64-ci arm64-gates arm64-installer arm64-installer-iso arm64-installer-media model-iso arm64-installer-test arm64-installer-media-test arm64-installer-tui-test arm64-sbom arm64-release arm64-release-test docker-build docker-run docker-smoke docker-sbom docker-slots boot docker-rollback-test docker-ab-deploy docker-rollback docker-sandbox docker-soak docker-soak-guest docker-chaos docker-fuzz release docker-release acceptance soak-guest chaos fuzz disk ab-rollback _build binaries tools llama model kernel rootfs image run smoke validate i18n-check test fmt lint clean distclean slots state ab-deploy rollback sbom soak
+.PHONY: help bootstrap shell console arm64-build-image arm64-kernel arm64-userland arm64-llama arm64-rust arm64-initramfs arm64-stage1 arm64-hvf-bench arm64-shell arm64-rootfs arm64-boot arm64-slots arm64-disk arm64-console arm64-console-test arm64-smoke arm64-model arm64-stage2 arm64-rollback-test arm64-luks-test arm64-ci arm64-gates arm64-installer arm64-installer-iso arm64-installer-media model-iso arm64-installer-test arm64-installer-media-test arm64-installer-tui-test arm64-sbom arm64-release arm64-release-test docker-build docker-run docker-smoke docker-sbom docker-slots boot docker-rollback-test docker-ab-deploy docker-rollback docker-sandbox docker-soak docker-soak-guest docker-chaos docker-fuzz release release-test docker-release docker-release-test acceptance soak-guest chaos fuzz disk ab-rollback _build binaries tools llama model kernel rootfs image run smoke validate i18n-check test fmt lint clean distclean slots state ab-deploy rollback sbom soak
 
 help:
 	@echo "HarnessOS targets:"
@@ -368,11 +368,17 @@ sbom:
 disk:
 	./image/build/build-disk.sh
 
-release:
+release: sbom
 	./image/build/make-release.sh
+
+release-test: release
+	./tests/release/x86_release.sh
 
 docker-release:
 	$(DOCKER_RUN) make -f Makefile release
+
+docker-release-test:
+	$(DOCKER) run --rm --platform $(PLATFORM) -v "$(CURDIR):/work" -w /work $(BUILD_IMAGE) bash -lc 'set -euo pipefail; ./tests/release/trust_separation.sh; make -f Makefile sbom >/dev/null; h1=$$(sha256sum image/out/sbom.json image/out/SHA256SUMS); make -f Makefile sbom >/dev/null; h2=$$(sha256sum image/out/sbom.json image/out/SHA256SUMS); [ "$$h1" = "$$h2" ] || { echo "release: SBOM is not reproducible" >&2; exit 1; }; openssl genpkey -algorithm Ed25519 -out /tmp/release.pem; openssl pkey -in /tmp/release.pem -pubout -out /tmp/release.pub; SIGNING_KEY=/tmp/release.pem make -f Makefile release; h3=$$(sha256sum dist/harnessos-*.tar.gz dist/harnessos-*.tar.gz.sig); SIGNING_KEY=/tmp/release.pem make -f Makefile release >/dev/null; h4=$$(sha256sum dist/harnessos-*.tar.gz dist/harnessos-*.tar.gz.sig); [ "$$h3" = "$$h4" ] || { echo "release: tarball/signature is not reproducible" >&2; exit 1; }; RELEASE_PUBKEY=/tmp/release.pub ./tests/release/x86_release.sh' 
 
 acceptance:
 	$(DOCKER_RUN) ./scripts/acceptance.sh

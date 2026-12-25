@@ -226,3 +226,8 @@ MIT — see [LICENSE](LICENSE).
 - Agent OCI install/update resolves `dependencies` (version constraints, cycle detection) and auto-installs agent dependencies from the local catalog; tool/runtime requirements are resolved against installed packages.
 - Package operations emit `package.verify`, `package.install`, `package.update`, `package.rollback`, `package.remove` and `package.denied` audit events; `pkg list/search/show` exposes key_id/digest/trust.
 
+## Release
+- Production releases use `HARNESSOS_PRODUCTION=1` and a separate `HARNESSOS_TRUST_DIR` (never the development keys in `image/agents`); `scripts/check-production-trust.sh` rejects dev keys and seed material.
+- SBOM and release tarballs are reproducible (`SOURCE_DATE_EPOCH`); `make release` and `make arm64-release` produce `.tar.gz`, `.sha256`, and an Ed25519 `.sig` when `SIGNING_KEY` is set.
+- Verify with `verify-release-signature.sh`, `verify.sh`, and the architecture release gates (`tests/release/x86_release.sh`, `tests/release/arm64_release.sh`). See [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md).
+

@@ -8,8 +8,13 @@ set -euo pipefail
 
 require_linux
 need_cmd tar
+need_cmd python3
 need_cmd sha256sum
 
+if [ "${HARNESSOS_PRODUCTION:-0}" = "1" ]; then
+    [ -n "${HARNESSOS_TRUST_DIR:-}" ] || die "production release requires HARNESSOS_TRUST_DIR"
+    "$REPO_ROOT/scripts/check-production-trust.sh" "$HARNESSOS_TRUST_DIR"
+fi
 VERSION="$(versions_get harnessos_version || echo 1.1.0)"
 NAME="harnessos-$VERSION"
 DIST="${DIST_DIR:-$REPO_ROOT/dist}"
@@ -179,9 +184,14 @@ chmod 0755 "$STAGE/verify.sh"
 )
 
 TARBALL="$DIST/$NAME.tar.gz"
-rm -f "$TARBALL" "$TARBALL.sha256"
-tar -C "$DIST" -czf "$TARBALL" "$NAME"
+rm -f "$TARBALL" "$TARBALL.sha256" "$TARBALL.sig"
+python3 "$REPO_ROOT/scripts/make-release-tar.py" "$DIST" "$NAME" "$TARBALL"
 (cd "$DIST" && sha256sum "$NAME.tar.gz" | awk '{print $1}' > "$NAME.tar.gz.sha256")
+if [ -n "${SIGNING_KEY:-}" ] && [ -f "$SIGNING_KEY" ]; then
+    need_cmd openssl
+    openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY" -in "$TARBALL" -out "$TARBALL.sig"
+    log "signed: $TARBALL.sig"
+fi
 
 log "release: $TARBALL ($(du -h "$TARBALL" | cut -f1))"
 log "sha256: $(cat "$TARBALL.sha256")"
