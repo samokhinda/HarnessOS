@@ -508,7 +508,7 @@
 <div class="dialog-head"><h2 id="agentEditTitle">Настроить агента</h2><button type="button" id="agentEditClose" class="mini">закрыть</button></div>
 <div class="dialog-body">
   <p id="agentEditMeta" class="muted small"></p>
-  <p id="agentEditReadonly" class="muted small" hidden>Встроенный или пакетный агент подписан release-ключом. Его манифест доступен только для чтения; модель по умолчанию при этом можно менять отдельно.</p>
+  <p id="agentEditReadonly" class="muted small" hidden>Встроенный или пакетный агент подписан release-ключом. Поля манифеста (цель, пути, лимиты, окно и т.д.) доступны только для чтения. Можно менять модель по умолчанию, обычные инструменты, pinned и сеть агента.</p>
   <section class="settings-section" aria-labelledby="agentNetworkTitle">
     <h3 id="agentNetworkTitle">Сеть агента</h3>
     <p class="muted small">Разрешите конкретные ресурсы в формате <code>host:port</code> через запятую или отметьте «все» для доступа к любым хостам и портам. Настройка действует для этого агента и учитывает глобальный <code>allow_net</code>; bash-песочница остаётся без сети.</p>

@@ -198,7 +198,7 @@ const assert = (condition, message) => { if (!condition) fail(message); };
     return s && /Сеть сохранена|Network saved/.test(s.textContent || '');
   }, null, { timeout: 5000 });
   await page.check('#agentEditNetworkAll');
-  assert(await page.locator('#agentEditNetwork').isDisabled(), 'network input must be disabled for wildcard');
+  assert(!(await page.locator('#agentEditNetwork').isDisabled()), 'network input must stay editable after wildcard toggle');
   await page.click('#agentEditNetworkSave');
   await page.waitForFunction(() => {
     const s = document.querySelector('#agentEditNetworkStatus');

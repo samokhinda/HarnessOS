@@ -6188,8 +6188,10 @@ async function loadAgentNetwork(id){
     const entries=Array.isArray(data.network)?data.network:[];
     const wildcard=entries.includes('*');
     if(all)all.checked=wildcard;
+    input.disabled=false;
     input.value=entries.filter(entry=>entry!=='*').join(', ');
-    input.disabled=wildcard;
+    if(wildcard)input.placeholder=I18N.t('* — все хосты и порты (снимите галочку, чтобы задать конкретные)');
+    else input.placeholder='static.rust-lang.org:443, wttr.in:443';
     const source=String(data.source||'');
     const globalList=Array.isArray(data.global_allow_net)?data.global_allow_net.join(', '):String(data.global_allow_net||'');
     const sourceLabel=source==='default'?I18N.t('по умолчанию'):source;
@@ -6226,8 +6228,18 @@ async function saveAgentNetwork(){
 }
 if($('agentEditNetworkAll'))$('agentEditNetworkAll').addEventListener('change',ev=>{
   const input=$('agentEditNetwork'); if(!input)return;
-  input.disabled=!!ev.target.checked;
-  if(ev.target.checked)input.value='';
+  input.disabled=false;
+  if(ev.target.checked){
+    input.value='';
+    input.placeholder=I18N.t('* — все хосты и порты (снимите галочку, чтобы задать конкретные)');
+  }else{
+    input.placeholder='static.rust-lang.org:443, wttr.in:443';
+    input.focus();
+  }
+});
+if($('agentEditNetwork'))$('agentEditNetwork').addEventListener('input',()=>{
+  const all=$('agentEditNetworkAll');
+  if(all&&all.checked)all.checked=false;
 });
 if($('agentEditNetworkSave'))$('agentEditNetworkSave').addEventListener('click',saveAgentNetwork);
 

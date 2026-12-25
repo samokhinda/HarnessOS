@@ -725,7 +725,10 @@
   "все хосты и порты (*)": "all hosts and ports (*)",
   "через запятую или отметьте «все» для доступа к любым хостам и портам. Настройка действует для этого агента и учитывает глобальный": "separated by commas, or tick “all” for any hosts and ports. The setting applies to this agent and respects the global",
   "Подтверждение отправлено, агент выполняет действие…": "Confirmation sent; the agent is executing the action…",
-  "Отказ отправлен, агент продолжает…": "Denial sent; the agent continues…"
+  "Отказ отправлен, агент продолжает…": "Denial sent; the agent continues…",
+  "Встроенный или пакетный агент подписан release-ключом. Поля манифеста (цель, пути, лимиты, окно и т.д.) доступны только для чтения. Можно менять модель по умолчанию, обычные инструменты, pinned и сеть агента.": "The built-in or packaged agent is signed with a release key. Manifest fields (goal, paths, limits, window, etc.) are read-only. You can change the default model, regular tools, pinned tools and the agent network.",
+  "* — все хосты и порты (снимите галочку, чтобы задать конкретные)": "* — all hosts and ports (uncheck to set specific resources)",
+  "Маршрут": "route"
 
 };
 
