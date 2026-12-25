@@ -6185,7 +6185,8 @@ async function loadAgentNetwork(id){
     input.disabled=wildcard;
     const source=String(data.source||'');
     const globalList=Array.isArray(data.global_allow_net)?data.global_allow_net.join(', '):String(data.global_allow_net||'');
-    status.textContent=I18N.t('источник: ')+source+(globalList?I18N.t(' · глобальный allow_net: ')+globalList:'');
+    const sourceLabel=source==='default'?I18N.t('по умолчанию'):source;
+    status.textContent=I18N.t('источник: ')+sourceLabel+(globalList?I18N.t(' · глобальный allow_net: ')+globalList:'');
   }catch(e){
     status.textContent=I18N.t('Не удалось загрузить сеть: ')+agentNetworkError(e);
   }

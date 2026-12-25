@@ -1365,8 +1365,16 @@ impl AgentManager {
             .manifest_for(id)?
             .ok_or_else(|| format!("unknown agent {id}"))?;
         let manifest_network = network_entries(&manifest.spec.capabilities);
-        let (network, source) = match read_network_override(&self.state_dir, id.as_str())? {
-            Some(caps) => (network_entries(&CapabilitySet::new(caps)), "override"),
+        let override_caps =
+            effective_network_override(&self.state_dir, id.as_str(), !manifest_network.is_empty())?;
+        let (network, source) = match override_caps {
+            Some(caps) => {
+                let from_file = network_override_path(&self.state_dir, id.as_str()).exists();
+                (
+                    network_entries(&CapabilitySet::new(caps)),
+                    if from_file { "override" } else { "default" },
+                )
+            }
             None => (manifest_network.clone(), "manifest"),
         };
         Ok(json!({
@@ -4636,6 +4644,30 @@ fn write_network_override(state_root: &Path, id: &str, entries: &[String]) -> Re
     Ok(())
 }
 
+/// Default network policy for the two user-facing built-in agents: allow all
+/// destinations through the HTTP tools (still bounded by `policies.allow_net`
+/// and approval). A root-owned override file, including an empty one, wins.
+fn default_network_entries(agent_id: &str) -> Option<Vec<String>> {
+    matches!(agent_id, "a-assistant" | "a-app-manager").then(|| vec!["*".to_string()])
+}
+
+fn effective_network_override(
+    state_root: &Path,
+    id: &str,
+    manifest_has_network: bool,
+) -> Result<Option<Vec<Capability>>, String> {
+    if let Some(override_caps) = read_network_override(state_root, id)? {
+        return Ok(Some(override_caps));
+    }
+    if manifest_has_network {
+        return Ok(None);
+    }
+    match default_network_entries(id) {
+        Some(entries) => Ok(Some(parse_network_entries(&entries)?)),
+        None => Ok(None),
+    }
+}
+
 fn replace_network_caps(caps: &CapabilitySet, network: &[Capability]) -> CapabilitySet {
     let mut items: Vec<Capability> = caps
         .as_slice()
@@ -4658,7 +4690,14 @@ fn write_agent_token(
         return Err("cap key is not initialized".to_string());
     }
     let mut caps = token_caps_for(acb, origin);
-    if let Some(network) = read_network_override(state_root, acb.id.as_str())? {
+    let manifest_has_network = acb
+        .caps
+        .as_slice()
+        .iter()
+        .any(|cap| matches!(cap, Capability::Net { .. }));
+    if let Some(network) =
+        effective_network_override(state_root, acb.id.as_str(), manifest_has_network)?
+    {
         caps = replace_network_caps(&caps, &network);
     }
     let payload = CapabilityToken::new(
@@ -5884,6 +5923,23 @@ mod tests {
         ));
         assert!(parse_network_entries(&["example.com:0".to_string()]).is_err());
         assert!(parse_network_entries(&["*:443".to_string()]).is_err());
+        // Built-in defaults: assistant and app-manager get wildcard when no
+        // override and no manifest network; other agents keep the manifest.
+        let _ = fs::remove_file(network_override_path(&base, "a-assistant"));
+        let _ = fs::remove_file(network_override_path(&base, "a-app-manager"));
+        let default = effective_network_override(&base, "a-assistant", false)
+            .unwrap()
+            .expect("assistant default");
+        assert!(matches!(
+            default.as_slice(),
+            [Capability::Net { host, port: 0, .. }] if host == "*"
+        ));
+        assert!(effective_network_override(&base, "a-worker", false)
+            .unwrap()
+            .is_none());
+        assert!(effective_network_override(&base, "a-app-manager", true)
+            .unwrap()
+            .is_none());
         let _ = fs::remove_dir_all(&base);
     }
 
