@@ -2287,6 +2287,7 @@ function handleWindowAgui(entry,ev){
     if(ev.threadId)c.thread=ev.threadId;
     if(!c.model)c.model=agentDefaultModel(entry.agent.id)||null;
     c.busy=true; c.steps=0; c.assistant=null; c.tools.clear();
+    c.finished=false; c.awaitingApproval=false;
     windowFinishReasoning(entry); windowResetReasoning(entry);
     if(window.stage4WindowOnStart)window.stage4WindowOnStart(entry);
     entry.chatApproval.replaceChildren();
@@ -2336,6 +2337,7 @@ function handleWindowAgui(entry,ev){
   }
   if(type==='CUSTOM'){
     if(ev.name==='harness.approval.required'){
+      c.awaitingApproval=true;
       if(window.stage4WindowOnApproval)window.stage4WindowOnApproval(entry);
       windowApprovalRequired(entry,ev.value||{});
     }else if(ev.name==='harness.user.question'){
@@ -2345,6 +2347,7 @@ function handleWindowAgui(entry,ev){
         windowQuestionAnswer(entry,v);
       }
     }else if(ev.name==='harness.cancelled'){
+      c.finished=true;
       if(window.stage4WindowOnCancelled)window.stage4WindowOnCancelled(entry,ev.value||{});
       windowFinishReasoning(entry); windowResetReasoning(entry);
       c.busy=false; updateWindowChatBusy(entry); updateWindowChatStatus(entry,I18N.t('остановлено'));
@@ -2373,6 +2376,7 @@ function handleWindowAgui(entry,ev){
     return;
   }
   if(type==='RUN_FINISHED'){
+    c.finished=true;
     windowFinishReasoning(entry); windowResetReasoning(entry);
     if(entry.chatApproval){const stale=entry.chatApproval.querySelector('.question-card');if(stale)stale.remove();}
     const result=ev.result||{};
@@ -2391,6 +2395,7 @@ function handleWindowAgui(entry,ev){
     return;
   }
   if(type==='RUN_ERROR'){
+    c.finished=true;
     if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
     windowFinishReasoning(entry); windowResetReasoning(entry);
     if(entry.chatApproval){const stale=entry.chatApproval.querySelector('.question-card');if(stale)stale.remove();}
@@ -2420,6 +2425,7 @@ async function sendWindowMessage(entry){
   const controller=new AbortController();
   c.controller=controller;
   c.busy=true; c.steps=0; c.tokensIn=0; c.tokensOut=0; c.assistant=null; c.tools.clear();
+  c.finished=false; c.awaitingApproval=false;
   updateWindowChatBusy(entry);
   const payload={message,agent:entry.agent.id};
   if(c.thread)payload.session=c.thread;
@@ -2451,6 +2457,16 @@ async function sendWindowMessage(entry){
     }
     c.busy=false;
     updateWindowChatBusy(entry);
+    if(!c.finished&&!c.awaitingApproval&&!controller.signal.aborted){
+      // The stream can close without RUN_FINISHED (e.g. an idle connection is
+      // dropped during a slow local-model step). The agent may still have
+      // persisted a final answer, so recover it from the session transcript
+      // instead of leaving "Анализ запроса" on screen forever.
+      if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
+      if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
+      updateWindowChatStatus(entry,'');
+      await syncWindowThreadAfterApproval(entry,c.thread);
+    }
   }catch(err){
     if(err.name==='AbortError'){
       windowChatNotice(entry,'info',I18N.t('Отображение остановлено. Агент продолжает работу на сервере, результат останется в журнале сессии.'));
