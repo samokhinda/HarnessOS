@@ -48,8 +48,13 @@ MOTD
 install -m 0644 "$REPO_ROOT/harness.toml" "$ROOTFS/etc/harness.toml"
 # ARM64 runs on HVF/KVM: give the model a real context window. The shared
 # 4096 default leaves no room for the ~4k-token system prompt plus a task.
+# Qwen3-0.6B with an 8192-token KV cache needs more than 2 GiB once
+# llama-server allocates the per-slot compute buffers; four slots were
+# observed to OOM in the llm cgroup and restart under load. Keep the larger
+# budget and two slots for the ARM64 guest.
 sed -i -e 's/^ctx = .*/ctx = 8192/' \
-       -e 's/^mem_budget_mb = .*/mem_budget_mb = 2048/' \
+       -e 's/^parallel = .*/parallel = 2/' \
+       -e 's/^mem_budget_mb = .*/mem_budget_mb = 3072/' \
        "$ROOTFS/etc/harness.toml"
 printf 'harnessos\n' > "$ROOTFS/etc/hostname"
 printf 'root:x:0:0:root:/root:/bin/sh\nharness-agent:x:60042:60042:Harness agent:/var/lib/harness/agents:/bin/sh\nharnessui:x:60043:60043:Harness UI:/var/lib/harnessui:/bin/sh\n' > "$ROOTFS/etc/passwd"
