@@ -5479,9 +5479,14 @@ async function openAgentEdit(id){
     $('agentEditThinking').value=spec.thinking===true?'enabled':(spec.thinking===false?'disabled':'default');
     $('agentEditGoal').value=spec.goal||'';
     const accessSelect=$('agentEditAccess'); if(accessSelect)accessSelect.value=spec.access||'';
-    const windowSpec=spec.window||{};
-    if($('agentEditChat'))$('agentEditChat').checked=!!windowSpec.chat;
-    if($('agentEditSidebar'))$('agentEditSidebar').checked=!!windowSpec.sidebar;
+    const windowSpec=spec.window||null;
+    // Manifests without an explicit window block use the same fallback as
+    // effectiveWindowConfig(): chat/sidebar on for non-UI agents, off for apps
+    // with their own UI. Saving the form must not turn an omitted window into
+    // an explicit false/false (which left the Assistant window empty).
+    const windowFallback=spec.ui?false:true;
+    if($('agentEditChat'))$('agentEditChat').checked=windowSpec&&windowSpec.chat!==undefined?!!windowSpec.chat:windowFallback;
+    if($('agentEditSidebar'))$('agentEditSidebar').checked=windowSpec&&windowSpec.sidebar!==undefined?!!windowSpec.sidebar:windowFallback;
     agentEditPathsRights.clear();
     const paths=(spec.capabilities||[]).filter(c=>c.type==='path');
     paths.forEach(p=>agentEditPathsRights.set(p.path,p));

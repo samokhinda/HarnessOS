@@ -204,7 +204,16 @@ const assert = (condition, message) => { if (!condition) fail(message); };
     const s = document.querySelector('#agentEditNetworkStatus');
     return s && /:\s*\*|: \*/.test(s.textContent || '');
   }, null, { timeout: 5000 });
-  await page.click('#agentEditClose');
+  // A manifest without an explicit window block must not be saved as
+  // chat=false/sidebar=false: that made the Assistant window empty.
+  assert(await page.locator('#agentEditChat').isChecked(), 'assistant chat window must default to on');
+  assert(await page.locator('#agentEditSidebar').isChecked(), 'assistant sidebar must default to on');
+  const saveReq = page.waitForRequest(req => req.url().includes('/api/agents/update') && req.method() === 'POST');
+  await page.click('#agentEditSave');
+  const saved = JSON.parse((await saveReq).postData() || '{}');
+  assert(saved.settings && saved.settings.window && saved.settings.window.chat === true && saved.settings.window.sidebar === true,
+    'saving agent settings lost the default window flags: ' + JSON.stringify(saved.settings && saved.settings.window));
+  await page.waitForSelector('#agentEditOverlay', { state: 'hidden', timeout: 3000 });
 
   // RU -> EN switches server-driven labels and the new views.
   await page.click('#langToggle');
