@@ -470,20 +470,19 @@ pub fn apply_local_settings(
             capabilities.push(model_cap);
         }
         // Local settings are operator-authored. Switching to a cloud profile
-        // must update the manifest egress declaration as well, otherwise the
-        // agent remains permanently filtered to local profiles.
+        // must update the manifest egress declaration so the agent is not
+        // permanently filtered to local profiles. Switching the default back
+        // to a local profile must NOT downgrade an existing egress grant:
+        // signed agents keep their allowlist, and the operator must still be
+        // able to choose an installed cloud profile for a session (the model
+        // selector would otherwise hide new models while the settings dialog
+        // still lists them).
         if let Some(profile) = out.spec.model.profile.as_deref() {
             let profile_egress = catalog.get(profile).copied().unwrap_or(false);
-            out.spec.security.egress = if profile_egress {
-                "allowlist".to_string()
-            } else {
-                "none".to_string()
-            };
-            out.spec.security.secret_scope = if profile_egress {
-                "llm".to_string()
-            } else {
-                "none".to_string()
-            };
+            if profile_egress {
+                out.spec.security.egress = "allowlist".to_string();
+                out.spec.security.secret_scope = "llm".to_string();
+            }
         }
     }
     if object.contains_key("tools") {
@@ -1205,8 +1204,22 @@ mod tests {
             &catalog(),
         )
         .expect("apply local settings");
+        // A local-only source stays local-only; a manifest that already
+        // allows egress keeps it when the default profile is switched back
+        // to local (so cloud profiles remain selectable per session).
         assert_eq!(local.spec.security.egress, "none");
         assert_eq!(local.spec.security.secret_scope, "none");
+        let back_to_local = apply_local_settings(
+            &updated,
+            &json!({
+                "model": {"profile": "local", "max_tokens": 4096}
+            }),
+            &catalog(),
+        )
+        .expect("apply local settings on cloud-enabled manifest");
+        assert_eq!(back_to_local.spec.model.profile.as_deref(), Some("local"));
+        assert_eq!(back_to_local.spec.security.egress, "allowlist");
+        assert_eq!(back_to_local.spec.security.secret_scope, "llm");
     }
 
     #[test]

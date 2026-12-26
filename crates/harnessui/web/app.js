@@ -2738,6 +2738,7 @@ async function setWindowSessionModel(entry,profile){
     windowChatNotice(entry,'err',I18N.t('Не удалось сменить модель сессии: ')+e);
   }
   syncWindowComposerControls(entry);
+  if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
 }
 function resetWindowChat(entry){
   const c=entry.chat;
@@ -6576,13 +6577,16 @@ if($('agentEditNetworkSave'))$('agentEditNetworkSave').addEventListener('click',
     const s=entry.stage4; if(!s||!s.effort)return;
     const profile=s4SessionProfile(entry);
     const levels=(profile&&profile.supports_effort)?((profile.options&&profile.options.effort_levels)||profile.effort_levels||['low','medium','high']):[];
-    if(!levels.length){s.effort.hidden=true;s.effort.replaceChildren();return;}
+    // Keep the effort selector visible in the chat: "effort: off" is always
+    // a valid choice, and reasoning levels are added only for profiles that
+    // advertise support (local/DMR have no numeric effort levels).
     s.effort.hidden=false;
     const current=(options&&options.effort)||s.options&&s.options.effort||'';
     s.effort.replaceChildren();
     const none=el('option',null,s4t('effort: off')); none.value=''; s.effort.append(none);
     levels.forEach(level=>{const o=el('option',null,String(level));o.value=String(level);s.effort.append(o);});
     s.effort.value=levels.includes(current)?current:'';
+    s.effort.title=levels.length?s4t('Усилие reasoning'):s4t('Модель не поддерживает уровни effort');
   }
   function s4RenderOptions(entry,options){
     const s=entry.stage4; if(!s)return;

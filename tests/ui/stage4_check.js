@@ -77,6 +77,11 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   // Select a reasoning-capable profile: effort menu appears from models capability.
   await win.locator('.agent-window-model').selectOption('deepseek');
   await win.locator('.composer-effort:not([hidden])').waitFor({ timeout: 5000 });
+  await page.waitForFunction(() => {
+    const w = document.querySelector('.agent-window[data-agent-id="a-assistant"]');
+    const sel = w && w.querySelector('.composer-effort');
+    return sel && [...sel.options].some(o => /low/i.test(o.textContent || ''));
+  }, null, { timeout: 5000 });
   const levels = await win.locator('.composer-effort option').allInnerTexts();
   assert(levels.some((x) => /low/i.test(x)) && levels.some((x) => /high/i.test(x)), 'effort levels missing: ' + levels.join(','));
   await win.locator('.composer-effort').selectOption('high');

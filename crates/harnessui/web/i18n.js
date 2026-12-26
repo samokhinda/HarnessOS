@@ -735,7 +735,8 @@
   "Агент подписан release-ключом. Манифест остаётся подписанным; изменения сохраняются как operator override в state и применяются после перезапуска. Критические инструменты, identity и trust не меняются.": "The agent is signed with a release key. The manifest remains signed; changes are stored as an operator override in state and applied after restart. Critical tools, identity and trust are never changed.",
   "Агент подписан release-ключом. Манифест остаётся подписанным; изменения сохраняются как operator override в state и применяются после перезапуска. Identity и trust не меняются.": "The agent is signed with a release key. The manifest remains signed; changes are stored as an operator override in state and applied after restart. Identity and trust are never changed.",
   "сохранить настройки": "save settings",
-  "Запрос из приложения требует подтверждения оператора.": "The application request requires operator approval."
+  "Запрос из приложения требует подтверждения оператора.": "The application request requires operator approval.",
+  "Модель не поддерживает уровни effort": "This model has no reasoning-effort levels"
 
 };
 
