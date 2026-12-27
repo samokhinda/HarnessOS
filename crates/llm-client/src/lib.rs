@@ -38,6 +38,8 @@ const DEFAULT_CHAT_TIMEOUT: Duration = Duration::from_secs(3600);
 pub struct ModelCall<'a> {
     pub profile: Option<&'a str>,
     pub session: Option<&'a str>,
+    /// Per-session reasoning effort (low|medium|high); None means off.
+    pub effort: Option<&'a str>,
 }
 
 fn header_value(value: &str) -> Option<&str> {
@@ -81,6 +83,12 @@ fn agent_auth_header(context: Option<&ModelCall<'_>>) -> String {
         if let Some(thinking) = header_value(&thinking) {
             headers.push_str(&format!("X-Harness-Thinking: {thinking}\r\n"));
         }
+    }
+    if let Some(effort) = context
+        .and_then(|context| context.effort)
+        .and_then(header_value)
+    {
+        headers.push_str(&format!("X-Harness-Effort: {effort}\r\n"));
     }
     headers
 }

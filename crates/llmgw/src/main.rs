@@ -323,26 +323,34 @@ fn audit(gateway: &Gateway, profile: &Profile, status: &str, bytes: usize, detai
 fn handle_connection(gateway: Arc<Gateway>, mut stream: TcpStream) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
     let _ = stream.set_write_timeout(Some(LOCAL_READ_TIMEOUT));
-    let (method, path, body, agent_token, requested_profile, thinking_header, session) =
-        match read_request(&mut stream) {
-            Ok(request) => request,
-            Err(err) => {
-                // Report a readable HTTP error instead of silently closing the
-                // socket (the client would otherwise see only "write: Connection
-                // reset by peer" and lose the actual cause).
-                eprintln!("llmgw: request failed: {err}");
-                let (status, message) = if err == "request body too large" {
-                    (
-                        "413 Payload Too Large",
-                        "request body too large (limit 64 MiB)",
-                    )
-                } else {
-                    ("400 Bad Request", err.as_str())
-                };
-                let _ = respond(&mut stream, status, &json!({"error": message}).to_string());
-                return Ok(());
-            }
-        };
+    let (
+        method,
+        path,
+        body,
+        agent_token,
+        requested_profile,
+        thinking_header,
+        session,
+        effort_header,
+    ) = match read_request(&mut stream) {
+        Ok(request) => request,
+        Err(err) => {
+            // Report a readable HTTP error instead of silently closing the
+            // socket (the client would otherwise see only "write: Connection
+            // reset by peer" and lose the actual cause).
+            eprintln!("llmgw: request failed: {err}");
+            let (status, message) = if err == "request body too large" {
+                (
+                    "413 Payload Too Large",
+                    "request body too large (limit 64 MiB)",
+                )
+            } else {
+                ("400 Bad Request", err.as_str())
+            };
+            let _ = respond(&mut stream, status, &json!({"error": message}).to_string());
+            return Ok(());
+        }
+    };
 
     if method == "POST" && path == "/v1/chat/completions" {
         if let Err(err) = authorize_agent_model(
@@ -559,6 +567,16 @@ fn handle_connection(gateway: Arc<Gateway>, mut stream: TcpStream) -> Result<(),
             "disabled" => Some("disabled".to_string()),
             _ => None,
         };
+    }
+    if let Some(effort) = effort_header.as_deref() {
+        let effort = effort.trim();
+        if matches!(effort, "low" | "medium" | "high") && profile.kind == "openai" {
+            let mut options = profile.options.take().unwrap_or_else(|| json!({}));
+            if let Some(object) = options.as_object_mut() {
+                object.insert("reasoning_effort".to_string(), json!(effort));
+                profile.options = Some(options);
+            }
+        }
     }
 
     let wants_stream = serde_json::from_slice::<Value>(&body)
@@ -865,6 +883,7 @@ type RequestHead = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 fn read_request(stream: &mut TcpStream) -> Result<RequestHead, String> {
@@ -885,6 +904,7 @@ fn read_request(stream: &mut TcpStream) -> Result<RequestHead, String> {
     let mut requested_profile = None;
     let mut thinking_header = None;
     let mut session = None;
+    let mut effort_header = None;
     loop {
         let mut line = String::new();
         reader
@@ -909,6 +929,9 @@ fn read_request(stream: &mut TcpStream) -> Result<RequestHead, String> {
         if let Some(value) = lower.strip_prefix("x-harness-session:") {
             session = Some(value.trim().to_string());
         }
+        if let Some(value) = lower.strip_prefix("x-harness-effort:") {
+            effort_header = Some(value.trim().to_string());
+        }
     }
     if content_length > MAX_BODY {
         return Err("request body too large".to_string());
@@ -927,6 +950,7 @@ fn read_request(stream: &mut TcpStream) -> Result<RequestHead, String> {
         requested_profile,
         thinking_header,
         session,
+        effort_header,
     ))
 }
 

@@ -3199,6 +3199,7 @@ impl Agent {
         let context = harnessos_llm::ModelCall {
             profile: Some("local"),
             session: None,
+            effort: None,
         };
         let reply = harnessos_llm::chat_with_timeout_context(
             &self.llm_addr,
@@ -3474,6 +3475,7 @@ impl Agent {
         let context = harnessos_llm::ModelCall {
             profile: Some(profile),
             session: Some(session),
+            effort: None,
         };
         let reply = harnessos_llm::chat_with_timeout_context(
             &self.llm_addr,
@@ -4954,9 +4956,17 @@ impl Agent {
             let active_profile = profile.to_string();
             let active_model = model_name.to_string();
             let model_revision = harnessos_llm_config::profile_revision_named(profile);
+            let ui_options = self.session_ui_options(&session);
+            let effort = match ui_options.get("effort") {
+                Some(value) => value.as_str().map(ToString::to_string),
+                // No session options file yet: reasoning-capable profiles
+                // default to medium; unsupported profiles ignore the header.
+                None => Some("medium".to_string()),
+            };
             let model_context = harnessos_llm::ModelCall {
                 profile: Some(profile),
                 session: Some(&session),
+                effort: effort.as_deref(),
             };
             let mut model_span = match (&self.obs, step_span.as_ref()) {
                 (Some(obs), Some(parent)) => {

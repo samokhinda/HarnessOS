@@ -2490,7 +2490,9 @@ fn validate_effort_value(value: &Value, supported: bool, profile: &str) -> Resul
 
 fn default_options() -> Value {
     json!({
-        "effort": Value::Null,
+        // Reasoning-capable profiles default to medium; unsupported profiles
+        // are normalized to null by session_options_get.
+        "effort": "medium",
         "team_enabled": false,
         "model": "",
         "profile": "",
@@ -5136,6 +5138,7 @@ mod tests {
         assert!(profile_supports_effort(Some(&anthropic)));
         assert!(!profile_supports_effort(None));
         assert_eq!(effort_options()["effort_levels"][1], "low");
+        assert_eq!(default_options()["effort"], json!("medium"));
         assert!(validate_effort_value(&json!("high"), true, "openai").is_ok());
         assert_eq!(
             validate_effort_value(&json!("default"), true, "openai").unwrap(),
