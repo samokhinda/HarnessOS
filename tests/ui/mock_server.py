@@ -647,6 +647,8 @@ class Handler(BaseHTTPRequestHandler):
                     {"type": "TOOL_CALL_START", "toolCallId": "md-1", "toolCallName": "fs.read"},
                     {"type": "TOOL_CALL_ARGS", "toolCallId": "md-1", "delta": "{\"path\":\"/work/ok.txt\"}"},
                     {"type": "TOOL_CALL_RESULT", "toolCallId": "md-1", "content": "ok", "isError": False},
+                    {"type": "TEXT_MESSAGE_CONTENT", "delta": ""},
+                    {"type": "TEXT_MESSAGE_CONTENT", "delta": "   "},
                     {"type": "TEXT_MESSAGE_CONTENT", "delta": answer},
                     {"type": "RUN_FINISHED", "result": {"answer": answer, "steps": 2, "tokensIn": 120, "tokensOut": 60}},
                 ]

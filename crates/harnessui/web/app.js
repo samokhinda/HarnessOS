@@ -2316,7 +2316,7 @@ function windowApprovalRequired(entry,v){
         windowChatNotice(entry,'info',allow
           ?(scope==='session'?I18N.t('Инструмент разрешён для этой сессии.'):I18N.t('Действие подтверждено.'))
           :I18N.t('Действие отклонено.'));
-        if(data&&data.answer)appendWindowMessage(entry,'assistant',String(data.answer));
+        if(data&&data.answer&&String(data.answer).trim())appendWindowMessage(entry,'assistant',String(data.answer));
         else await syncWindowThreadAfterApproval(entry,session);
         load();
         loadSessions();
@@ -2415,7 +2415,7 @@ async function syncWindowThreadAfterApproval(entry,session){
     const assistants=(data.events||[]).filter(ev=>ev.type==='assistant.message');
     const last=assistants[assistants.length-1];
     const content=last&&last.data&&last.data.content;
-    if(!content)return;
+    if(!content||!String(content).trim())return;
     const seen=[...entry.chatThread.querySelectorAll('.msg.assistant .bubble')].some(b=>b.dataset.raw===content||b.textContent===content);
     if(!seen)appendWindowMessage(entry,'assistant',String(content));
   }catch(_){/* keep the streamed view */}
@@ -2426,7 +2426,7 @@ function renderWindowTranscriptEvent(entry,ev,index){
     windowFinishProcess(entry); entry.chat.process=null;
     appendWindowMessage(entry,'user',d.content||'');
   }else if(type==='assistant.message'){
-    if(d.content!==''&&d.content!=null){
+    if(d.content!=null&&String(d.content).trim()){
       windowFinishProcess(entry);
       appendWindowMessage(entry,'assistant',d.content||'');
     }
@@ -2552,9 +2552,14 @@ function handleWindowAgui(entry,ev){
   }
   if(type==='TEXT_MESSAGE_CONTENT'){
     if(window.stage4WindowOnText)window.stage4WindowOnText(entry);
+    const delta=String(ev.delta||'');
+    if(!delta)return;
+    c.assistantSource=(c.assistantSource||'')+delta;
+    // Some providers stream empty/whitespace content chunks for tool-call
+    // steps; never create an empty assistant row/H avatar for them.
+    if(!c.assistantSource.trim())return;
     clearWindowChatEmpty(entry);
-    if(!c.assistant||!c.assistant.isConnected)c.assistant=appendWindowMessage(entry,'assistant','');
-    c.assistantSource=(c.assistantSource||'')+String(ev.delta||'');
+    if(!c.assistant||!c.assistant.isConnected)c.assistant=appendWindowMessage(entry,'assistant',c.assistantSource);
     c.assistant.dataset.raw=c.assistantSource;
     scheduleWindowAssistantMarkdown(entry);
     windowChatScroll(entry);
@@ -2627,9 +2632,9 @@ function handleWindowAgui(entry,ev){
     windowFinishReasoning(entry); windowFinishProcess(entry); windowResetReasoning(entry);
     if(entry.chatApproval){const stale=entry.chatApproval.querySelector('.question-card');if(stale)stale.remove();}
     const result=ev.result||{};
-    if(typeof result.answer==='string'&&result.answer!==''){
-      if(!c.assistant||!c.assistant.isConnected)c.assistant=appendWindowMessage(entry,'assistant','');
+    if(typeof result.answer==='string'&&result.answer.trim()!==''){
       if(c.mdTimer){clearTimeout(c.mdTimer);c.mdTimer=null;}
+      if(!c.assistant||!c.assistant.isConnected)c.assistant=appendWindowMessage(entry,'assistant',result.answer);
       windowRenderAssistantMarkdown(entry,result.answer);
     }
     if(result.steps!=null)c.steps=Number(result.steps)||0;

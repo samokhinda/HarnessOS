@@ -74,6 +74,11 @@ const path = require('path');
   if (!await mdProcess.locator('.tool').first().isVisible()) {
     throw new Error('expanded process must show its tool call');
   }
+  const emptyAssistants = await history.locator('.msg.assistant').evaluateAll(rows => rows.filter(row => {
+    const bubble = row.querySelector('.bubble');
+    return !bubble || !(bubble.textContent || '').trim();
+  }).length);
+  if (emptyAssistants !== 0) throw new Error('empty assistant rows/H avatars found: ' + emptyAssistants);
   const mdBubble = history.locator('.msg.assistant .bubble').last();
   for (const selector of ['strong', 'code', 'ul li', 'table td', 'a[href="https://example.com/"]']) {
     if (await mdBubble.locator(selector).count() < 1) {
