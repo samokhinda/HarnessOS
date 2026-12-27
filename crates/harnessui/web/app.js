@@ -2080,6 +2080,14 @@ function windowApprovalRequired(entry,v){
         if(data.session)entry.chat.thread=String(data.session);
         if(window.stage4WindowOnApproval)window.stage4WindowOnApproval(entry);
         windowApprovalRequired(entry,data);
+      }else if(status==='cancelled'){
+        entry.chat.busy=false;
+        updateWindowChatBusy(entry);
+        if(window.stage4WindowOnCancelled)window.stage4WindowOnCancelled(entry,{});
+        updateWindowChatStatus(entry,I18N.t('остановлено'));
+        windowChatNotice(entry,'info',I18N.t('Остановлено.'));
+        load();
+        loadSessions();
       }else{
         entry.chat.busy=false;
         updateWindowChatBusy(entry);

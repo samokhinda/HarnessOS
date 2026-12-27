@@ -3975,6 +3975,18 @@ impl Agent {
                 message: "session scope requires a positive decision".to_string(),
             };
         }
+        // Approval continuation executes the tool and resumes the ReAct loop
+        // outside the original chat stream. Register an active run so Stop /
+        // session.cancel can interrupt it just like a normal run.
+        let _active = match self.register_active(session) {
+            Ok(active) => active,
+            Err(err) => {
+                return Outcome::Error {
+                    session: session.to_string(),
+                    message: err,
+                }
+            }
+        };
         let session_lock = self.session_lock(session);
         let _session_guard = session_lock
             .lock()
@@ -5933,10 +5945,15 @@ impl Agent {
                         // Wait for the operator indefinitely: there is no
                         // automatic continuation while a human answer is pending.
                         let answer = loop {
+                            if self.cancel_requested(&session) {
+                                let _ = std::fs::remove_file(&question_path);
+                                let _ = std::fs::remove_file(&answer_path);
+                                return self.cancel_outcome(session);
+                            }
                             if let Ok(text) = std::fs::read_to_string(&answer_path) {
                                 break text.trim().to_string();
                             }
-                            std::thread::sleep(std::time::Duration::from_millis(200));
+                            std::thread::sleep(std::time::Duration::from_millis(100));
                         };
                         let _ = std::fs::remove_file(&question_path);
                         let _ = std::fs::remove_file(&answer_path);
@@ -10334,6 +10351,59 @@ mod tests {
         assert!(!agent.cancel_requested("s-cancel"));
         assert!(!agent.cancel_session("s-cancel"));
         assert!(agent.register_active("s-cancel").is_ok());
+    }
+
+    #[test]
+    fn approval_continuation_respects_an_already_active_run_and_keeps_pending() {
+        let agent = test_agent(
+            base_config(),
+            "127.0.0.1:1".to_string(),
+            PathBuf::from("/nonexistent"),
+        );
+        let session = "s-approval-active";
+        let active = agent.register_active(session).expect("active run");
+        let arguments = json!({});
+        let digest = tool_args_hash("calc", &arguments);
+        agent.pending_guard().insert(
+            session.to_string(),
+            Pending {
+                kind: "chat".to_string(),
+                action: String::new(),
+                target: "tool".to_string(),
+                context: json!({}),
+                source: None,
+                question: "run tool?".to_string(),
+                messages: Vec::new(),
+                step: 1,
+                budget: BudgetState::new(),
+                tool: "calc".to_string(),
+                arguments,
+                args_hash: digest.clone(),
+                state_digest: digest.clone(),
+                trace_id: trace_id_for_session(session),
+                approval_started_unix_nano: harnessos_observability::now_unix_nano(),
+                created_ms: now_ms(),
+                reasoning: String::new(),
+            },
+        );
+        let outcome = agent.approve_with_digest(session, true, Some(&digest));
+        assert!(
+            matches!(outcome, Outcome::Error { .. }),
+            "approval must not run concurrently: {outcome:?}"
+        );
+        assert_eq!(
+            agent.pending(),
+            1,
+            "pending approval must survive the rejection"
+        );
+        drop(active);
+        // After the active run ends, the pending decision can be processed.
+        let outcome = agent.approve_with_digest(session, false, Some(&digest));
+        assert!(
+            matches!(outcome, Outcome::Error { .. }),
+            "no toold/LLM in this test"
+        );
+        assert_eq!(agent.pending(), 0);
     }
 
     #[test]

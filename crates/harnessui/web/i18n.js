@@ -738,7 +738,8 @@
   "Запрос из приложения требует подтверждения оператора.": "The application request requires operator approval.",
   "Модель не поддерживает уровни effort": "This model has no reasoning-effort levels",
   "Агент выполняет действие…": "The agent is executing the action…",
-  "Агент продолжает…": "The agent is continuing…"
+  "Агент продолжает…": "The agent is continuing…",
+  "Остановлено.": "Stopped."
 
 };
 
