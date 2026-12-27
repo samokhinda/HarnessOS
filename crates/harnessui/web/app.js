@@ -2046,6 +2046,17 @@ function windowApprovalRequired(entry,v){
       return;
     }
     approve.disabled=true; deny.disabled=true; if(forSession)forSession.disabled=true;
+    // The approval HTTP call resumes the agent through the tool and the next
+    // model step, so show a live working state immediately: enable Stop, start
+    // the turn timer, and replace the "waiting" heading. Without this the card
+    // looked frozen until the whole continuation returned.
+    entry.chat.busy=true;
+    updateWindowChatBusy(entry);
+    const headLabel=head.children&&head.children[1];
+    if(headLabel)headLabel.textContent=allow?I18N.t('Агент выполняет действие…'):I18N.t('Агент продолжает…');
+    card.classList.add('is-working');
+    if(window.stage4WindowOnStart)window.stage4WindowOnStart(entry);
+    if(window.stage4WindowOnToolStart)window.stage4WindowOnToolStart(entry,String(v.tool||'tool'));
     feedback.textContent=allow?I18N.t('Подтверждение отправлено, агент выполняет действие…'):I18N.t('Отказ отправлен, агент продолжает…');
     try{
       const r=await fetch('/api/approvals',{
@@ -2064,6 +2075,8 @@ function windowApprovalRequired(entry,v){
         updateWindowChatStatus(entry,'');
         windowChatNotice(entry,'err',I18N.t('Агент не завершил действие: ')+(data.message||I18N.t('ошибка без текста')));
       }else if(status==='approval_required'){
+        entry.chat.busy=false;
+        updateWindowChatBusy(entry);
         if(data.session)entry.chat.thread=String(data.session);
         if(window.stage4WindowOnApproval)window.stage4WindowOnApproval(entry);
         windowApprovalRequired(entry,data);
