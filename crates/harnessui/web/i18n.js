@@ -741,7 +741,10 @@
   "Агент продолжает…": "The agent is continuing…",
   "Остановлено.": "Stopped.",
   "Подтверждение принято. Агент выполняет действие…": "Confirmation accepted. The agent is executing the action…",
-  "Отказ принят. Агент продолжает…": "Denial accepted. The agent is continuing…"
+  "Отказ принят. Агент продолжает…": "Denial accepted. The agent is continuing…",
+  "Работа агента": "Agent activity",
+  "Анализ запроса": "Analyzing request",
+  "Выполняю ": "Running "
 
 };
 

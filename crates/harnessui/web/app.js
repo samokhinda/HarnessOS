@@ -23,6 +23,137 @@ applyDisplayScale();
 window.addEventListener('resize',applyDisplayScale);
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 function stat(k,v,cls){const r=el('div','stat');r.append(el('span','k',k),el('span','v'+(cls?' '+cls:''),v));return r}
+function mdSafeUrl(raw){
+  const value=String(raw||'').trim();
+  if(!value)return null;
+  try{
+    const url=new URL(value,window.location.href);
+    if(url.protocol==='http:'||url.protocol==='https:'||url.protocol==='mailto:')return url.href;
+  }catch(_){/* invalid URL */}
+  return null;
+}
+function mdInline(text){
+  const frag=document.createDocumentFragment();
+  const source=String(text==null?'':text);
+  const re=/(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|\*([^*\n]+)\*|_([^_\n]+)_|<(https?:\/\/[^>\s]+)>/g;
+  let last=0; let match;
+  while((match=re.exec(source))!==null){
+    if(match.index>last)frag.append(document.createTextNode(source.slice(last,match.index)));
+    if(match[1]!==undefined){
+      const code=el('code'); code.textContent=match[2].replace(/^ | $/g,''); frag.append(code);
+    }else if(match[3]!==undefined){
+      const url=mdSafeUrl(match[4]);
+      if(url){const img=el('img'); img.alt=match[3]||''; img.src=url; img.loading='lazy'; img.referrerPolicy='no-referrer'; frag.append(img);}
+      else frag.append(document.createTextNode(match[3]||''));
+    }else if(match[5]!==undefined){
+      const url=mdSafeUrl(match[6]); const a=el('a'); a.append(mdInline(match[5]));
+      if(url){a.href=url; a.target='_blank'; a.rel='noopener noreferrer';}
+      frag.append(a);
+    }else if(match[7]!==undefined||match[8]!==undefined){
+      const strong=el('strong'); strong.append(mdInline(match[7]!==undefined?match[7]:match[8])); frag.append(strong);
+    }else if(match[9]!==undefined){
+      const del=el('del'); del.append(mdInline(match[9])); frag.append(del);
+    }else if(match[10]!==undefined||match[11]!==undefined){
+      const em=el('em'); em.append(mdInline(match[10]!==undefined?match[10]:match[11])); frag.append(em);
+    }else if(match[12]!==undefined){
+      const a=el('a'); a.href=match[12]; a.target='_blank'; a.rel='noopener noreferrer'; a.textContent=match[12]; frag.append(a);
+    }
+    last=re.lastIndex;
+  }
+  if(last<source.length)frag.append(document.createTextNode(source.slice(last)));
+  return frag;
+}
+function mdTableSeparator(line){
+  const cells=String(line||'').trim().replace(/^\|/,'').replace(/\|$/,'').split('|');
+  return cells.length>0&&cells.every(cell=>/^:?-{3,}:?$/.test(cell.trim()));
+}
+function mdBlockStart(lines,i){
+  const line=lines[i]; if(line===undefined)return true;
+  if(!line.trim())return true;
+  if(/^\s*```/.test(line))return true;
+  if(/^\s{0,3}#{1,6}\s+/.test(line))return true;
+  if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line))return true;
+  if(/^\s*>\s?/.test(line))return true;
+  if(/^\s*([-+*]|\d+[.)])\s+/.test(line))return true;
+  if(line.includes('|')&&i+1<lines.length&&mdTableSeparator(lines[i+1]))return true;
+  return false;
+}
+function mdBlocks(lines){
+  const frag=document.createDocumentFragment();
+  let i=0;
+  while(i<lines.length){
+    const line=lines[i];
+    if(!line.trim()){i++;continue;}
+    const fence=/^\s*```(.*)$/.exec(line);
+    if(fence){
+      const codeLines=[]; i++;
+      while(i<lines.length&&!/^\s*```/.test(lines[i])){codeLines.push(lines[i]);i++;}
+      if(i<lines.length)i++;
+      const pre=el('pre'); const code=el('code'); code.textContent=codeLines.join('\n'); pre.append(code); frag.append(pre);
+      continue;
+    }
+    const heading=/^\s{0,3}(#{1,6})\s+(.*)$/.exec(line);
+    if(heading){
+      const level=Math.min(4,heading[1].length); const h=el('h'+level);
+      h.append(mdInline(heading[2].replace(/\s+#+\s*$/,''))); frag.append(h); i++; continue;
+    }
+    if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)){frag.append(el('hr'));i++;continue;}
+    const quote=/^\s*>\s?(.*)$/.exec(line);
+    if(quote){
+      const inner=[];
+      while(i<lines.length){const q=/^\s*>\s?(.*)$/.exec(lines[i]); if(!q)break; inner.push(q[1]); i++;}
+      const bq=el('blockquote'); bq.append(mdBlocks(inner)); frag.append(bq); continue;
+    }
+    const list=/^\s*([-+*]|\d+[.)])\s+(.*)$/.exec(line);
+    if(list){
+      const ordered=/^\d/.test(list[1]);
+      const listEl=el(ordered?'ol':'ul');
+      while(i<lines.length){
+        const item=/^\s*([-+*]|\d+[.)])\s+(.*)$/.exec(lines[i]);
+        if(!item||/^\d/.test(item[1])!==ordered)break;
+        const li=el('li'); let body=item[2];
+        const task=/^\[([ xX])\]\s+(.*)$/.exec(body);
+        if(task){
+          const box=el('input'); box.type='checkbox'; box.disabled=true; box.checked=task[1].toLowerCase()==='x';
+          li.append(box,' '); body=task[2];
+        }
+        li.append(mdInline(body)); listEl.append(li); i++;
+      }
+      frag.append(listEl); continue;
+    }
+    if(line.includes('|')&&i+1<lines.length&&mdTableSeparator(lines[i+1])){
+      const splitRow=row=>row.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(cell=>cell.trim());
+      const table=el('table'); const thead=el('thead'); const headRow=el('tr');
+      splitRow(line).forEach(cell=>{const th=el('th'); th.append(mdInline(cell)); headRow.append(th);});
+      thead.append(headRow); table.append(thead); i+=2;
+      const tbody=el('tbody');
+      while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')){
+        const row=el('tr');
+        splitRow(lines[i]).forEach(cell=>{const td=el('td'); td.append(mdInline(cell)); row.append(td);});
+        tbody.append(row); i++;
+      }
+      table.append(tbody); frag.append(table); continue;
+    }
+    const para=[line]; i++;
+    while(i<lines.length&&!mdBlockStart(lines,i)){para.push(lines[i]);i++;}
+    const p=el('p');
+    para.forEach((part,index)=>{if(index)p.append(el('br')); p.append(mdInline(part));});
+    frag.append(p);
+  }
+  return frag;
+}
+function renderMarkdownInto(target,text){
+  if(!target)return;
+  const lines=String(text==null?'':text).replace(/\r\n?/g,'\n').split('\n');
+  target.replaceChildren(mdBlocks(lines));
+}
+function renderMarkdownBubble(bubble,text){
+  if(!bubble)return;
+  bubble.classList.add('markdown');
+  bubble.dataset.raw=String(text==null?'':text);
+  renderMarkdownInto(bubble,text);
+}
+
 function row(name,state){const r=el('div','row');const l=el('span');const d=el('span','dot '+(state||''));l.append(d,el('span','',name));r.append(l,el('span','pill',state||'?'));return r}
 function show(id,node){const n=$(id);n.replaceChildren(node)}
 function errText(e){return 'error: '+e}
@@ -1934,7 +2065,9 @@ function clearWindowChatEmpty(entry){
 function appendWindowMessage(entry,role,text){
   clearWindowChatEmpty(entry);
   const wrap=el('div','msg '+role);
-  const bubble=el('div','bubble',text==null?'':String(text));
+  const bubble=el('div','bubble');
+  if(role==='assistant')renderMarkdownBubble(bubble,text==null?'':String(text));
+  else{const value=text==null?'':String(text);bubble.textContent=value;bubble.dataset.raw=value;}
   wrap.append(bubble);
   entry.chatThread.append(wrap);
   windowChatScroll(entry);
@@ -1958,67 +2091,105 @@ function windowChatNotice(entry,kind,text){
   if(!entry.chatApproval)return;
   entry.chatApproval.replaceChildren(el('div','banner '+kind,text));
 }
-function windowToolCard(entry,id,name){
+function windowToolCard(entry,id,name,countTool){
   const c=entry.chat;
   let card=c.tools.get(id);
   if(card)return card;
+  const p=windowProcessRow(entry);
   clearWindowChatEmpty(entry);
   const details=el('details','tool');
   const summary=el('summary','',name||'tool');
   const args=el('div','muted','');
   const body=el('div','muted','');
   details.append(summary,args,body);
-  entry.chatThread.append(details);
+  p.body.append(details);
+  if(countTool!==false)p.count++;
+  p.lastTool=name||'tool';
+  if(p.running){
+    p.root.dataset.state='running';
+    if(p.icon)p.icon.src='/logo-spin.gif';
+    p.summary.textContent=I18N.t('Выполняю ')+p.lastTool;
+  }
   card={details,summary,args,body,argsText:''};
   c.tools.set(id,card);
   c.assistant=null;
   windowChatScroll(entry);
   return card;
 }
+function windowRenderAssistantMarkdown(entry,text){
+  const c=entry&&entry.chat; if(!c||!c.assistant)return;
+  c.assistantSource=String(text==null?'':text);
+  renderMarkdownBubble(c.assistant,c.assistantSource);
+}
+function scheduleWindowAssistantMarkdown(entry){
+  const c=entry&&entry.chat; if(!c||c.mdTimer)return;
+  c.mdTimer=setTimeout(()=>{c.mdTimer=null;if(c.assistant)renderMarkdownBubble(c.assistant,c.assistantSource||'');windowChatScroll(entry);},60);
+}
+function windowProcessRow(entry){
+  const c=entry.chat;
+  if(c.process)return c.process;
+  clearWindowChatEmpty(entry);
+  const root=el('div','agent-process'); root.dataset.state='running'; root.dataset.expanded='0';
+  const head=el('button','agent-process-head'); head.type='button'; head.setAttribute('aria-expanded','false');
+  const icon=el('img','agent-process-icon'); icon.src='/logo-spin.gif'; icon.alt=''; icon.setAttribute('aria-hidden','true');
+  const title=el('span','agent-process-title',I18N.t('Работа агента'));
+  const summary=el('span','agent-process-summary',I18N.t('Анализ запроса'));
+  const chevron=el('span','agent-process-chevron','›'); chevron.setAttribute('aria-hidden','true');
+  head.append(icon,title,summary,chevron);
+  const body=el('div','agent-process-body');
+  root.append(head,body);
+  head.addEventListener('click',()=>{
+    const open=root.dataset.expanded!=='1';
+    root.dataset.expanded=open?'1':'0';
+    head.setAttribute('aria-expanded',open?'true':'false');
+    if(open)body.scrollTop=body.scrollHeight;
+    windowChatScroll(entry);
+  });
+  entry.chatThread.append(root);
+  c.process={root,head,icon,title,summary,body,count:0,lastTool:'',running:true,started:Date.now()};
+  windowChatScroll(entry);
+  return c.process;
+}
+function windowFinishProcess(entry){
+  const c=entry&&entry.chat; const p=c&&c.process; if(!p||!p.running)return;
+  p.running=false; p.root.dataset.state='ok';
+  if(p.icon)p.icon.src='/logo-spin-frame.png';
+  const parts=[];
+  if(p.count)parts.push(I18N.t('инструментов: ')+p.count);
+  parts.push(formatRunDuration(Math.max(1000,Date.now()-p.started)));
+  p.summary.textContent=parts.join(' · ');
+  windowChatScroll(entry);
+}
 function windowReasoningRow(entry){
   const c=entry.chat;
   if(c.reasoning)return c.reasoning;
-  clearWindowChatEmpty(entry);
-  const root=el('div','reasoning'); root.dataset.state='running';
-  const head=el('button','reasoning-head'); head.type='button'; head.setAttribute('aria-expanded','false');
-  const icon=el('img','reasoning-icon'); icon.src='/logo-spin.gif'; icon.alt=''; icon.setAttribute('aria-hidden','true');
-  const title=el('span','reasoning-title',I18N.t('Размышление'));
-  const dot=el('span','reasoning-dot'); dot.setAttribute('aria-hidden','true');
-  const summary=el('span','reasoning-summary');
-  const chevron=el('span','reasoning-chevron','›'); chevron.setAttribute('aria-hidden','true');
-  head.append(icon,title,dot,summary,chevron);
-  const body=el('div','reasoning-body'); body.id='window-reasoning-'+(++reasoningId);
-  head.setAttribute('aria-controls',body.id);
-  const status=el('span','sr-only');
-  root.append(head,body,status);
-  head.addEventListener('click',()=>{
-    const open=root.dataset.expanded!=='1';
-    if(open)root.dataset.expanded='1'; else delete root.dataset.expanded;
-    head.setAttribute('aria-expanded',open?'true':'false');
-    if(open)body.scrollTop=body.scrollHeight;
-  });
-  entry.chatThread.append(root);
-  c.reasoning={root,head,summary,body,status,icon,text:'',running:true,timer:null};
+  const p=windowProcessRow(entry);
+  const body=el('div','agent-process-reasoning');
+  p.body.append(body);
+  p.lastTool=''; p.summary.textContent=I18N.t('Анализ запроса');
+  c.reasoning={body,text:'',running:true,timer:null,process:p};
   windowChatScroll(entry);
   return c.reasoning;
 }
 function windowRenderReasoning(entry){
   const r=entry&&entry.chat&&entry.chat.reasoning; if(!r)return;
   r.timer=null;
-  const summary=reasoningSummary(r.text,r.running);
-  r.summary.textContent=summary;
-  if(summary)r.root.dataset.preview='1'; else delete r.root.dataset.preview;
-  r.body.textContent=r.text;
-  r.status.textContent=r.running?I18N.t('размышляет…'):'';
-  if(r.root.dataset.expanded==='1')r.body.scrollTop=r.body.scrollHeight;
+  if(r.body)r.body.textContent=r.text;
+  const p=r.process||(entry.chat&&entry.chat.process);
+  if(p&&r.running&&!p.lastTool&&p.summary){
+    const summary=reasoningSummary(r.text,r.running);
+    p.summary.textContent=summary||I18N.t('Анализ запроса');
+  }
+  if(p&&p.root.dataset.expanded==='1')p.body.scrollTop=p.body.scrollHeight;
   windowChatScroll(entry);
 }
 function windowFinishReasoning(entry){
   const r=entry&&entry.chat&&entry.chat.reasoning; if(!r)return;
   if(r.timer){clearTimeout(r.timer);r.timer=null;}
-  r.running=false; r.root.dataset.state='ok';
-  if(r.icon)r.icon.src='/logo-spin-frame.png';
-  windowRenderReasoning(entry);
+  r.running=false;
+  if(r.body)r.body.textContent=r.text;
+  const p=r.process||(entry.chat&&entry.chat.process);
+  if(p&&p.root.dataset.expanded==='1')p.body.scrollTop=p.body.scrollHeight;
 }
 function windowResetReasoning(entry){
   const r=entry&&entry.chat&&entry.chat.reasoning;
@@ -2054,6 +2225,8 @@ function windowApprovalRequired(entry,v){
     // for follow-up tool calls. Without this the approval card looked frozen
     // until the whole continuation returned.
     stopPoll();
+    windowFinishProcess(entry);
+    entry.chat.process=null;
     entry.chat.busy=true;
     updateWindowChatBusy(entry);
     if(window.stage4WindowOnStart)window.stage4WindowOnStart(entry);
@@ -2104,18 +2277,21 @@ function windowApprovalRequired(entry,v){
       let data={}; try{data=JSON.parse(text)}catch(_){/* keep empty */}
       const status=String(data.status||'');
       if(status==='error'){
+        windowFinishProcess(entry);
         entry.chat.busy=false;
         updateWindowChatBusy(entry);
         if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
         updateWindowChatStatus(entry,'');
         windowChatNotice(entry,'err',I18N.t('Агент не завершил действие: ')+(data.message||I18N.t('ошибка без текста')));
       }else if(status==='approval_required'){
+        windowFinishProcess(entry);
         entry.chat.busy=false;
         updateWindowChatBusy(entry);
         if(data.session)entry.chat.thread=String(data.session);
         if(window.stage4WindowOnApproval)window.stage4WindowOnApproval(entry);
         windowApprovalRequired(entry,data);
       }else if(status==='cancelled'){
+        windowFinishProcess(entry);
         entry.chat.busy=false;
         updateWindowChatBusy(entry);
         if(window.stage4WindowOnCancelled)window.stage4WindowOnCancelled(entry,{});
@@ -2124,6 +2300,7 @@ function windowApprovalRequired(entry,v){
         load();
         loadSessions();
       }else{
+        windowFinishProcess(entry);
         entry.chat.busy=false;
         updateWindowChatBusy(entry);
         if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
@@ -2145,6 +2322,7 @@ function windowApprovalRequired(entry,v){
         loadSessions();
       }
     }catch(err){
+      windowFinishProcess(entry);
       entry.chat.busy=false;
       updateWindowChatBusy(entry);
       if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
@@ -2238,22 +2416,26 @@ async function syncWindowThreadAfterApproval(entry,session){
     const last=assistants[assistants.length-1];
     const content=last&&last.data&&last.data.content;
     if(!content)return;
-    const seen=[...entry.chatThread.querySelectorAll('.msg.assistant .bubble')].some(b=>b.textContent===content);
+    const seen=[...entry.chatThread.querySelectorAll('.msg.assistant .bubble')].some(b=>b.dataset.raw===content||b.textContent===content);
     if(!seen)appendWindowMessage(entry,'assistant',String(content));
   }catch(_){/* keep the streamed view */}
 }
 function renderWindowTranscriptEvent(entry,ev,index){
   const type=ev.type||''; const d=ev.data||{};
   if(type==='user.message'){
+    windowFinishProcess(entry); entry.chat.process=null;
     appendWindowMessage(entry,'user',d.content||'');
   }else if(type==='assistant.message'){
-    appendWindowMessage(entry,'assistant',d.content||'');
+    if(d.content!==''&&d.content!=null){
+      windowFinishProcess(entry);
+      appendWindowMessage(entry,'assistant',d.content||'');
+    }
   }else if(type==='tool.call'){
     const card=windowToolCard(entry,'hist-'+index+'-'+(d.tool||'tool'),d.tool||'tool');
     card.argsText=JSON.stringify(d.arguments||{});
     card.args.textContent=card.argsText;
   }else if(type==='tool.result'){
-    const card=windowToolCard(entry,'hist-'+index+'-'+(d.tool||'tool'),d.tool||'tool');
+    const card=windowToolCard(entry,'hist-'+index+'-'+(d.tool||'tool'),d.tool||'tool',false);
     card.details.className='tool '+(d.ok?'ok':'err');
     card.body.textContent=String(d.observation||'');
   }else if(type==='approval.request'||type==='approval.denied'||type==='error'){
@@ -2267,7 +2449,8 @@ async function openWindowSession(entry,session){
     c.controller=null;}
   c.busy=false;
   updateWindowChatBusy(entry);
-  c.thread=session; c.assistant=null; c.tools.clear();
+  c.thread=session; c.assistant=null; c.assistantSource=''; c.tools.clear();
+  c.process=null; c.reasoning=null;
   entry.chatApproval.replaceChildren();
   entry.chatThread.replaceChildren();
   updateWindowChatStatus(entry,I18N.t('загрузка…'));
@@ -2281,6 +2464,7 @@ async function openWindowSession(entry,session){
       if(mr.ok){const md=await mr.json(); c.model=md.profile||null; c.modelSource=md.source||null;}
     }catch(_){/* the selector falls back to the agent default */}
     if(data.truncated)entry.chatThread.append(el('div','muted small',I18N.t('Показаны последние события (история обрезана).')));
+    windowFinishProcess(entry);
     if(!entry.chatThread.childElementCount)windowChatEmpty(entry);
     updateWindowChatStatus(entry,'thread: '+session);
     syncWindowComposerControls(entry);
@@ -2324,7 +2508,8 @@ async function newAssistantChat(){
   const c=entry.chat;
   if(c.controller){try{c.controller.abort()}catch(_){/* ignore */}
     c.controller=null;}
-  c.thread=null; c.model=null; c.modelSource=null; c.busy=false; c.assistant=null; c.tools.clear();
+  c.thread=null; c.model=null; c.modelSource=null; c.busy=false; c.assistant=null; c.assistantSource=''; c.tools.clear();
+  c.process=null; c.reasoning=null;
   c.steps=0; c.tokensIn=0; c.tokensOut=0;
   entry.chatApproval.replaceChildren();
   entry.chatThread.replaceChildren();
@@ -2343,9 +2528,12 @@ function handleWindowAgui(entry,ev){
   if(type==='RUN_STARTED'){
     if(ev.threadId)c.thread=ev.threadId;
     if(!c.model)c.model=agentDefaultModel(entry.agent.id)||null;
-    c.busy=true; c.steps=0; c.assistant=null; c.tools.clear();
+    c.busy=true; c.steps=0; c.assistant=null; c.assistantSource=''; c.tools.clear();
     c.finished=false; c.awaitingApproval=false;
-    windowFinishReasoning(entry); windowResetReasoning(entry);
+    windowFinishReasoning(entry);
+    windowFinishProcess(entry);
+    windowResetReasoning(entry);
+    c.process=null;
     if(window.stage4WindowOnStart)window.stage4WindowOnStart(entry);
     entry.chatApproval.replaceChildren();
     updateWindowChatBusy(entry);
@@ -2366,7 +2554,9 @@ function handleWindowAgui(entry,ev){
     if(window.stage4WindowOnText)window.stage4WindowOnText(entry);
     clearWindowChatEmpty(entry);
     if(!c.assistant||!c.assistant.isConnected)c.assistant=appendWindowMessage(entry,'assistant','');
-    c.assistant.textContent+=String(ev.delta||'');
+    c.assistantSource=(c.assistantSource||'')+String(ev.delta||'');
+    c.assistant.dataset.raw=c.assistantSource;
+    scheduleWindowAssistantMarkdown(entry);
     windowChatScroll(entry);
     return;
   }
@@ -2385,7 +2575,7 @@ function handleWindowAgui(entry,ev){
     return;
   }
   if(type==='TOOL_CALL_RESULT'){
-    const card=windowToolCard(entry,ev.toolCallId||'tool','tool');
+    const card=windowToolCard(entry,ev.toolCallId||'tool','tool',false);
     if(ev.meta&&ev.meta.title)card.summary.textContent=ev.meta.title;
     card.details.className='tool '+(ev.isError?'err':'ok');
     card.body.textContent=(card.argsText?card.argsText+'\n\n':'')+String(ev.content||'');
@@ -2406,7 +2596,7 @@ function handleWindowAgui(entry,ev){
     }else if(ev.name==='harness.cancelled'){
       c.finished=true;
       if(window.stage4WindowOnCancelled)window.stage4WindowOnCancelled(entry,ev.value||{});
-      windowFinishReasoning(entry); windowResetReasoning(entry);
+      windowFinishReasoning(entry); windowFinishProcess(entry); windowResetReasoning(entry);
       c.busy=false; updateWindowChatBusy(entry); updateWindowChatStatus(entry,I18N.t('остановлено'));
     }else if(ev.name==='harness.reasoning'){
       if(window.stage4WindowOnReasoning)window.stage4WindowOnReasoning(entry);
@@ -2434,12 +2624,13 @@ function handleWindowAgui(entry,ev){
   }
   if(type==='RUN_FINISHED'){
     c.finished=true;
-    windowFinishReasoning(entry); windowResetReasoning(entry);
+    windowFinishReasoning(entry); windowFinishProcess(entry); windowResetReasoning(entry);
     if(entry.chatApproval){const stale=entry.chatApproval.querySelector('.question-card');if(stale)stale.remove();}
     const result=ev.result||{};
     if(typeof result.answer==='string'&&result.answer!==''){
       if(!c.assistant||!c.assistant.isConnected)c.assistant=appendWindowMessage(entry,'assistant','');
-      c.assistant.textContent=result.answer;
+      if(c.mdTimer){clearTimeout(c.mdTimer);c.mdTimer=null;}
+      windowRenderAssistantMarkdown(entry,result.answer);
     }
     if(result.steps!=null)c.steps=Number(result.steps)||0;
     c.tokensIn=Number(result.tokensIn)||0;
@@ -2454,7 +2645,7 @@ function handleWindowAgui(entry,ev){
   if(type==='RUN_ERROR'){
     c.finished=true;
     if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
-    windowFinishReasoning(entry); windowResetReasoning(entry);
+    windowFinishReasoning(entry); windowFinishProcess(entry); windowResetReasoning(entry);
     if(entry.chatApproval){const stale=entry.chatApproval.querySelector('.question-card');if(stale)stale.remove();}
     c.busy=false;
     updateWindowChatBusy(entry);
@@ -2481,7 +2672,7 @@ async function sendWindowMessage(entry){
   appendWindowMessage(entry,'user',message);
   const controller=new AbortController();
   c.controller=controller;
-  c.busy=true; c.steps=0; c.tokensIn=0; c.tokensOut=0; c.assistant=null; c.tools.clear();
+  c.busy=true; c.steps=0; c.tokensIn=0; c.tokensOut=0; c.assistant=null; c.assistantSource=''; c.tools.clear();
   c.finished=false; c.awaitingApproval=false;
   updateWindowChatBusy(entry);
   const payload={message,agent:entry.agent.id};
@@ -4165,7 +4356,7 @@ async function syncThreadAfterApproval(session){
     const last=assistants[assistants.length-1];
     const content=last&&last.data&&last.data.content;
     if(!content)return;
-    const seen=[...document.querySelectorAll('.msg.assistant .bubble')].some(b=>b.textContent===content);
+    const seen=[...document.querySelectorAll('.msg.assistant .bubble')].some(b=>b.dataset.raw===content||b.textContent===content);
     if(!seen)addMessage('assistant',String(content));
   }catch(_){}
 }
@@ -4341,7 +4532,8 @@ async function loadSessions(){
 }
 function resetThread(){
   if(chatState.reasoning)finishReasoning();
-  chatState.thread=null; chatState.model=null; chatState.modelSource=null; chatState.assistant=null; chatState.assistantBlocks=null; chatState.assistantText=null;
+  if(chatState.mdTimer){clearTimeout(chatState.mdTimer);chatState.mdTimer=null;}
+  chatState.thread=null; chatState.model=null; chatState.modelSource=null; chatState.assistant=null; chatState.assistantBlocks=null; chatState.assistantText=null; chatState.assistantRaw='';
   chatState.reasoning=null; chatState.turnDone=null; chatState.runStarted=0;
   chatState.tools.clear(); chatState.steps=0; chatState.tokensIn=0; chatState.tokensOut=0; chatState.raw='';
   $('thread').replaceChildren(buildEmptyState());
@@ -4365,7 +4557,7 @@ async function openSession(session){
       if(type==='user.message'){
         const wrap=el('div','msg user'); wrap.append(el('div','bubble',d.content||'')); log.append(wrap);
       }else if(type==='assistant.message'){
-        const wrap=el('div','msg assistant'); wrap.append(el('div','bubble',d.content||'')); log.append(wrap);
+        const wrap=el('div','msg assistant'); const bubble=el('div','bubble'); renderMarkdownBubble(bubble,d.content||''); wrap.append(bubble); log.append(wrap);
       }else if(type==='tool.call'){
         const details=el('details','tool'); details.open=false;
         details.append(el('summary','',String(d.tool||'tool')));
@@ -4396,7 +4588,10 @@ function clearApproval(){$('approval').replaceChildren()}
 function banner(kind,text,extra){const b=el('div','banner '+kind,text);if(extra)b.append(extra);$('approval').replaceChildren(b);return b}
 function addMessage(role,text){
   const log=$('thread'); const placeholder=log.querySelector('.empty-state'); if(placeholder)placeholder.remove();
-  const wrap=el('div','msg '+role); const bubble=el('div','bubble',text); wrap.append(bubble);
+  const wrap=el('div','msg '+role); const bubble=el('div','bubble');
+  if(role==='assistant')renderMarkdownBubble(bubble,text==null?'':String(text));
+  else{const value=text==null?'':String(text);bubble.textContent=value;bubble.dataset.raw=value;}
+  wrap.append(bubble);
   log.append(wrap); log.scrollTop=log.scrollHeight; return bubble;
 }
 // Assistant bubble = blocks (reasoning disclosures, tool cards) + answer text.
@@ -4407,7 +4602,7 @@ function ensureAssistant(){
   const wrap=el('div','msg assistant');
   const bubble=el('div','bubble');
   const blocks=el('div','assistant-blocks');
-  const text=el('div','bubble-text');
+  const text=el('div','bubble-text markdown');
   bubble.hidden=true; bubble.append(blocks,text); wrap.append(bubble); log.append(wrap);
   chatState.assistant=bubble; chatState.assistantBlocks=blocks; chatState.assistantText=text;
   log.scrollTop=log.scrollHeight;
@@ -4578,7 +4773,8 @@ function handle(ev){
   if(ev.type==='STEP_STARTED'){
     finishReasoning(); resetReasoning();
     chatState.steps++; chatState.raw='';
-    if(chatState.assistantText)chatState.assistantText.textContent='';
+    chatState.assistantRaw='';
+    if(chatState.assistantText)renderMarkdownInto(chatState.assistantText,'');
     refreshAssistant();
     $('chatStatus').textContent='thread: '+chatState.thread+I18N.t(' · шаг ')+chatState.steps;updateComposerStats();loadTraces();
     if(window.stage4OnStep)window.stage4OnStep();
@@ -4588,7 +4784,13 @@ function handle(ev){
     if(window.stage4OnText)window.stage4OnText();
     chatState.raw=(chatState.raw||'')+(ev.delta||'');
     const streamed=prettyStream(chatState.raw);
-    if(streamed){ensureAssistant();chatState.assistantText.textContent=streamed;refreshAssistant();}
+    if(streamed){
+      ensureAssistant();
+      chatState.assistantRaw=streamed;
+      chatState.assistant.dataset.raw=streamed;
+      if(!chatState.mdTimer)chatState.mdTimer=setTimeout(()=>{chatState.mdTimer=null;if(chatState.assistantText)renderMarkdownInto(chatState.assistantText,chatState.assistantRaw||'');refreshAssistant();},60);
+      refreshAssistant();
+    }
     $('thread').scrollTop=$('thread').scrollHeight; return;
   }
   if(ev.type==='CUSTOM'&&ev.name==='harness.reasoning'){
@@ -4648,7 +4850,7 @@ function handle(ev){
     if(r.tokensOut!=null)chatState.tokensOut=Number(r.tokensOut)||0;
     if(r.steps!=null)chatState.steps=Number(r.steps)||0;
     updateComposerStats();
-    if(typeof r.answer==='string'&&r.answer!==''){ensureAssistant();chatState.assistantText.textContent=r.answer;refreshAssistant();}
+    if(typeof r.answer==='string'&&r.answer!==''){ensureAssistant();if(chatState.mdTimer){clearTimeout(chatState.mdTimer);chatState.mdTimer=null;}chatState.assistantRaw=r.answer;chatState.assistant.dataset.raw=r.answer;renderMarkdownInto(chatState.assistantText,r.answer);refreshAssistant();}
     if(r.cancelled===true){finishTurn('stopped'); if(window.stage4OnRunEnd)window.stage4OnRunEnd(true);}
     else {finishTurn(); if(window.stage4OnRunEnd)window.stage4OnRunEnd(false);}
     setRunning(false); loadSessions(); loadTraces(); if(window.stage4SessionChanged)window.stage4SessionChanged(); return;
@@ -4674,7 +4876,8 @@ $('chat').addEventListener('submit', async ev => {
   const title=$('taskTitle'); if(title)title.textContent=I18N.t('Диалог с агентом');
   clearApproval(); addMessage('user',message); $('message').value=''; $('message').style.height='';
   if(chatState.reasoning)finishReasoning();
-  chatState.assistant=null; chatState.assistantBlocks=null; chatState.assistantText=null;
+  chatState.assistant=null; chatState.assistantBlocks=null; chatState.assistantText=null; chatState.assistantRaw='';
+  if(chatState.mdTimer){clearTimeout(chatState.mdTimer);chatState.mdTimer=null;}
   chatState.reasoning=null; chatState.turnDone=null; chatState.runStarted=Date.now();
   chatState.tools.clear(); chatState.steps=0; chatState.tokensIn=0; chatState.tokensOut=0; chatState.raw='';
   chatState.controller=new AbortController(); setRunning(true);

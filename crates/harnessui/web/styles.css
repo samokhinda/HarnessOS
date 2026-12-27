@@ -151,6 +151,45 @@ body[data-view="system"] .chat-view{display:none}
 .assistant-blocks{display:flex;flex-direction:column;gap:2px;min-width:0}
 .assistant-blocks:not(:empty)+.bubble-text{margin-top:8px}
 .bubble-text:empty{display:none}
+/* Assistant Markdown (renderMarkdownBubble paints the bubble text element). */
+.bubble.markdown,.bubble-text.markdown{white-space:normal}
+.bubble.markdown p,.bubble-text.markdown p{margin:0 0 8px}
+.bubble.markdown p:last-child,.bubble-text.markdown p:last-child{margin-bottom:0}
+.bubble.markdown h1,.bubble.markdown h2,.bubble.markdown h3,.bubble.markdown h4,
+.bubble-text.markdown h1,.bubble-text.markdown h2,.bubble-text.markdown h3,.bubble-text.markdown h4{margin:10px 0 6px;line-height:1.25;font-weight:700}
+.bubble.markdown h1,.bubble-text.markdown h1{font-size:1.25em}
+.bubble.markdown h2,.bubble-text.markdown h2{font-size:1.15em}
+.bubble.markdown h3,.bubble-text.markdown h3{font-size:1.05em}
+.bubble.markdown h4,.bubble-text.markdown h4{font-size:1em}
+.bubble.markdown ul,.bubble.markdown ol,.bubble-text.markdown ul,.bubble-text.markdown ol{margin:0 0 8px;padding-left:1.45em}
+.bubble.markdown li,.bubble-text.markdown li{margin:2px 0}
+.bubble.markdown code,.bubble-text.markdown code{font:.92em/1.4 var(--mono);background:#080d14;border:1px solid var(--border);border-radius:4px;padding:1px 4px}
+.bubble.markdown pre,.bubble-text.markdown pre{margin:0 0 8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:#080d14;overflow:auto;max-width:100%}
+.bubble.markdown pre code,.bubble-text.markdown pre code{border:0;background:transparent;padding:0;font-size:11px;white-space:pre}
+.bubble.markdown blockquote,.bubble-text.markdown blockquote{margin:0 0 8px;padding:2px 10px;border-left:2px solid var(--border-strong);color:var(--muted)}
+.bubble.markdown a,.bubble-text.markdown a{color:var(--accent);text-decoration:underline}
+.bubble.markdown table,.bubble-text.markdown table{border-collapse:collapse;width:100%;margin:0 0 8px;font-size:11px;display:block;overflow:auto}
+.bubble.markdown th,.bubble.markdown td,.bubble-text.markdown th,.bubble-text.markdown td{border:1px solid var(--border);padding:4px 6px;text-align:left;vertical-align:top}
+.bubble.markdown th,.bubble-text.markdown th{background:var(--raised);font-weight:600}
+.bubble.markdown img,.bubble-text.markdown img{max-width:100%;height:auto;border-radius:6px}
+.bubble.markdown hr,.bubble-text.markdown hr{border:0;border-top:1px solid var(--border);margin:10px 0}
+/* One collapsed process row per assistant turn: reasoning + tool calls. */
+.agent-process{display:flex;flex-direction:column;min-width:0}
+.agent-process-head{display:flex;align-items:center;gap:7px;width:100%;min-width:0;padding:2px 0;color:var(--muted);font-size:11px;line-height:16px;text-align:left}
+.agent-process-head:hover{color:var(--text)}
+.agent-process-icon{flex:0 0 14px;width:14px;height:14px;object-fit:contain;border-radius:50%}
+.agent-process-title{flex:none;color:var(--dim);font-weight:600;white-space:nowrap}
+.agent-process-head:hover .agent-process-title{color:var(--text)}
+.agent-process-summary{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);font-size:11px}
+.agent-process[data-state=running] .agent-process-summary{mask-image:linear-gradient(to right,#000 calc(100% - 42px),transparent)}
+.agent-process-chevron{flex:none;color:var(--dim);font-size:12px;line-height:1;transform:rotate(90deg);transition:transform .15s ease-out}
+.agent-process[data-expanded="1"] .agent-process-chevron{transform:rotate(-90deg)}
+.agent-process[data-state=ok] .agent-process-icon{opacity:.7}
+.agent-process-body{display:none;flex-direction:column;gap:4px;margin:2px 0 5px 21px}
+.agent-process[data-expanded="1"] .agent-process-body{display:flex}
+.agent-process-reasoning{margin:0;padding:5px 8px;border-left:2px solid var(--border);color:var(--muted);font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow:auto;max-height:220px}
+.agent-window-thread .agent-process-body{margin-left:0}
+
 /* Reasoning disclosure: compact row + expandable secondary body. */
 .reasoning{display:flex;flex-direction:column;min-width:0}
 .reasoning-head{display:flex;align-items:center;gap:7px;width:100%;min-width:0;padding:2px 0;color:var(--muted);font-size:11px;line-height:16px;text-align:left}

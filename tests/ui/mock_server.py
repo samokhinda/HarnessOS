@@ -635,6 +635,21 @@ class Handler(BaseHTTPRequestHandler):
                     {"type": "TEXT_MESSAGE_CONTENT", "delta": "Готово: план ниже"},
                     {"type": "RUN_FINISHED", "result": {"answer": "Готово: план ниже", "steps": 1, "tokensIn": 120, "tokensOut": 30}},
                 ]
+            elif "markdown" in str(request.get("message", "")).lower():
+                answer = ("MD-OK: **жирный** и `код`\n\n"
+                          "- пункт 1\n- пункт 2\n\n"
+                          "| A | B |\n|---|---|\n| 1 | 2 |\n\n"
+                          "[ссылка](https://example.com)")
+                events = [
+                    {"type": "RUN_STARTED", "threadId": "ui-markdown"},
+                    {"type": "STEP_STARTED", "step": 1},
+                    {"type": "CUSTOM", "name": "harness.reasoning", "value": {"delta": "Проверю markdown."}},
+                    {"type": "TOOL_CALL_START", "toolCallId": "md-1", "toolCallName": "fs.read"},
+                    {"type": "TOOL_CALL_ARGS", "toolCallId": "md-1", "delta": "{\"path\":\"/work/ok.txt\"}"},
+                    {"type": "TOOL_CALL_RESULT", "toolCallId": "md-1", "content": "ok", "isError": False},
+                    {"type": "TEXT_MESSAGE_CONTENT", "delta": answer},
+                    {"type": "RUN_FINISHED", "result": {"answer": answer, "steps": 2, "tokensIn": 120, "tokensOut": 60}},
+                ]
             else:
                 events = [
                     {"type": "RUN_STARTED", "threadId": str(request.get("session") or "ui-test")},
