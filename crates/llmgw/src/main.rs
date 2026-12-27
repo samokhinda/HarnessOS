@@ -966,17 +966,17 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String), String> {
     Ok((host, port, rest.to_string()))
 }
 
-/// Completion budget for thinking profiles. Hidden reasoning shares the
-/// `max_tokens` budget with the visible answer: the agent asks for a 512-token
-/// step, DeepSeek spends thousands of tokens reasoning and returns an empty
-/// `content`, which surfaced as "empty chat completion". A debt-strategy query
-/// used ~6.5k reasoning tokens, so the floor is 16k (the model's max output);
-/// `HARNESSOS_THINKING_MAX_TOKENS` overrides (clamped to a sane range).
+/// Completion budget for thinking/default cloud profiles. Hidden reasoning
+/// shares the `max_tokens` budget with the visible answer: the agent asks for a
+/// 512-token step, DeepSeek spends thousands of tokens reasoning and returns an
+/// empty `content`, which surfaced as "empty chat completion". Default to 32k
+/// so reasoning + the visible answer fit; `HARNESSOS_THINKING_MAX_TOKENS`
+/// overrides (clamped to 256..65536).
 fn thinking_max_tokens() -> u64 {
     std::env::var("HARNESSOS_THINKING_MAX_TOKENS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .unwrap_or(16_384)
+        .unwrap_or(32_768)
         .clamp(256, 65_536)
 }
 
@@ -1401,7 +1401,10 @@ fn stream_cloud(
             request_body["thinking"] = json!({"type": "enabled"});
             ensure_thinking_budget(&mut request_body);
         }
-        _ => {}
+        // "default"/unset leaves the provider's own default. DeepSeek can
+        // reason in that mode too, so the 512-token step must still be raised
+        // or it returns an empty completion.
+        _ => ensure_thinking_budget(&mut request_body),
     }
     apply_profile_options(&mut request_body, profile.options.as_ref());
     let payload = request_body.to_string();
@@ -2168,7 +2171,7 @@ fn cloud_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, S
                 value["thinking"] = json!({"type": "enabled"});
                 ensure_thinking_budget(&mut value);
             }
-            _ => {}
+            _ => ensure_thinking_budget(&mut value),
         }
         apply_profile_options(&mut value, profile.options.as_ref());
         (value, false)
@@ -2481,7 +2484,7 @@ mod response_tests {
         std::env::remove_var("HARNESSOS_THINKING_MAX_TOKENS");
         let mut body = serde_json::json!({"max_tokens": 512});
         super::ensure_thinking_budget(&mut body);
-        assert_eq!(body["max_tokens"], 16_384);
+        assert_eq!(body["max_tokens"], 32_768);
         let mut explicit = serde_json::json!({"max_tokens": 512});
         std::env::set_var("HARNESSOS_THINKING_MAX_TOKENS", "2048");
         super::ensure_thinking_budget(&mut explicit);
