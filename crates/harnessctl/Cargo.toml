@@ -17,6 +17,7 @@ harnessos-agent-core = { path = "../agent-core" }
 ed25519-compact = "2"
 sha2 = "0.11"
 harnessos-oci = { path = "../oci" }
+harnessos-packages = { path = "../packages" }
 harnessos-secret = { path = "../secret" }
 harnessos-llm-config = { path = "../llm-config" }
 harnessos-config = { path = "../config" }

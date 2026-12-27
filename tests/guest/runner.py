@@ -100,10 +100,20 @@ class Guest:
             environment.setdefault("HARNESSOS_MODEL_IMG", model_src)
             # Per-guest NVRAM: gates run back to back and a shared pflash
             # file races (stale HarnessBoot counters, foreign boot entries).
-            self_nvram = os.path.join(
-                tempfile.gettempdir(),
-                f"harness-aavmf-{os.getpid()}-{int(time.time() * 1000)}.fd",
-            )
+            # Rollback gates may explicitly request persistence across boots.
+            persist = environment.get("HARNESSOS_NVRAM_PERSIST", "0") == "1"
+            if persist:
+                self_nvram = environment.get(
+                    "AAVMF_VARS",
+                    os.path.join(REPO_ROOT, "image", "out-arm64", "AAVMF_VARS.persist"),
+                )
+                self.persist_nvram = True
+            else:
+                self_nvram = os.path.join(
+                    tempfile.gettempdir(),
+                    f"harness-aavmf-{os.getpid()}-{int(time.time() * 1000)}.fd",
+                )
+                self.persist_nvram = False
             environment["AAVMF_VARS"] = self_nvram
             self.nvram = self_nvram
         else:
@@ -198,7 +208,7 @@ class Guest:
 
     def close(self):
         nvram = getattr(self, "nvram", None)
-        if nvram:
+        if nvram and not getattr(self, "persist_nvram", False):
             try:
                 os.remove(nvram)
             except FileNotFoundError:

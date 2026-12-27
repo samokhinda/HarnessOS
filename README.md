@@ -209,3 +209,32 @@ MIT — see [LICENSE](LICENSE).
 - The runtime layer `/usr/lib/harness/runtimes/<name>/<version>` is resolved by `harnessd` and exposed on the sandbox `PATH`; Rust/C toolchain binaries are supplied as Stage 3 runtime packages.
 - Per-agent network enforcement derives the egress allowlist from `Capability::Net` ∩ `policies.allow_net`.
 - Recurring `schedule.*` prompts are persisted per agent and advanced by `harnessd`.
+
+## Stage 2 — Install and First Boot
+- The installer writes GPT ESP + A/B + state + model + work (`--work-mb`), and installs HarnessBoot for installed-system A/B selection.
+- `--dry-run` prints the plan without touching the target; target size, mounted-device and partition-table checks guard against accidental overwrites.
+- x86_64 and ARM64 ISO/USB media support unattended (`AUTO=1`) and TUI installs; offline model files and online downloads are verified by sha256.
+- Installed systems keep `/work` and state across OTA apply, two failed boots and rollback; pre-migration state is backed up before legacy agent-state migration.
+- Optional LUKS2 state: `--state-luks-image` installs a prebuilt encrypted state image, unlocked with the key supplied via fw_cfg.
+- Release signing and SBOM verification (M5) are completed after Stage 3.
+
+## Stage 3 — Signed Packages
+- One trust store (`/etc/harness/trust`) maps `key_id` to an Ed25519 public key, enforces package kind (`agent`/`tool`/`runtime`) and supports revoke/rotate plus dev/prod separation.
+- `pkg verify/sign/pubkey`, `trust list/status/add/rotate/revoke/unrevoke` and typed verification errors (`missing_signature`, `unknown_key`, `wrong_kind`, `revoked_key`, `digest_mismatch`, `bad_signature`).
+- `.tool` archives require a detached `<file>.sig` verified before extraction; verified install/update/rollback keeps the previous tool in a hidden backup.
+- Runtime packages (`runtime.json` + signed archive) install to `/var/lib/harness/runtimes` only after verification and are exposed on the sandbox `PATH`; remove is denied while an installed agent requires the runtime.
+- Agent OCI install/update resolves `dependencies` (version constraints, cycle detection) and auto-installs agent dependencies from the local catalog; tool/runtime requirements are resolved against installed packages.
+- Package operations emit `package.verify`, `package.install`, `package.update`, `package.rollback`, `package.remove` and `package.denied` audit events; `pkg list/search/show` exposes key_id/digest/trust.
+
+## Release
+- Production releases use `HARNESSOS_PRODUCTION=1` and a separate `HARNESSOS_TRUST_DIR` (never the development keys in `image/agents`); `scripts/check-production-trust.sh` rejects dev keys and seed material.
+- SBOM and release tarballs are reproducible (`SOURCE_DATE_EPOCH`); `make release` and `make arm64-release` produce `.tar.gz`, `.sha256`, and an Ed25519 `.sig` when `SIGNING_KEY` is set.
+- Verify with `verify-release-signature.sh`, `verify.sh`, and the architecture release gates (`tests/release/x86_release.sh`, `tests/release/arm64_release.sh`). See [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md).
+
+## Stage 4 UI
+- Login by token (`?token=` or the login screen; HttpOnly cookie, logout) and onboarding with health/model readiness.
+- Chat parity: live turn status/timer, reasoning/call previews, server-side cancel, session stats/context, Goal bar, model effort/team options, full-access confirmation with `acknowledge:true`, slash commands and `@file` attachments.
+- System views: Packages & trust (inventory, verify/install/remove/rollback), Services (app services, logs, start/stop/restart), Schedules (create/toggle/remove/run-now), Diagnostics/audit verify, Settings (SSH public keys, egress, trust roots, language).
+- RU/EN catalogs are checked by `scripts/check-i18n.py`; Playwright gate: `make ui-stage4-test`; guest API contract gate: `tests/arm64/run_gate.sh tests/release/ui_api.py` (or `make arm64-ui-api-test` / `make docker-ui-api-test`).
+- Agent settings expose a per-agent network allowlist (`host:port` entries or `*` for all hosts/ports), applied through a root-owned override and a fresh capability token; `a-assistant` and `a-app-manager` default to `*` when no override is set; bash stays offline.
+- Signed package/built-in agents keep their verified manifest as the trust base; operator edits (goal, limits, paths, access, window, model/tools) are stored as root-owned, audited overrides in the state partition (`agent-overrides`, `agent-network`) and applied on restart.

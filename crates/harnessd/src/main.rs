@@ -415,7 +415,7 @@ fn run(config_path: PathBuf, config: config::Config) -> ExitCode {
     }
 
     let runtime = Arc::new(Mutex::new(runtime::RuntimeManager::new(PathBuf::from(
-        "/usr/lib/harness/runtimes",
+        "/var/lib/harness/runtimes",
     ))));
 
     let app_services = Arc::new(Mutex::new(app_services::AppServiceManager::new(
@@ -452,10 +452,10 @@ fn run(config_path: PathBuf, config: config::Config) -> ExitCode {
             let ids: Vec<harnessos_agent_core::AgentId> = manager
                 .catalog_json()
                 .as_array()
-                .map(|items| {
+                .map(|items: &Vec<serde_json::Value>| {
                     items
                         .iter()
-                        .filter_map(|item| {
+                        .filter_map(|item: &serde_json::Value| {
                             item.get("id")
                                 .and_then(serde_json::Value::as_str)
                                 .and_then(|id| harnessos_agent_core::AgentId::parse(id).ok())

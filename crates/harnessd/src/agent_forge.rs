@@ -401,6 +401,7 @@ pub fn apply_local_settings(
             "thinking",
             "model",
             "tools",
+            "pinned",
             "paths",
             "network",
             "runtimes",
@@ -469,20 +470,19 @@ pub fn apply_local_settings(
             capabilities.push(model_cap);
         }
         // Local settings are operator-authored. Switching to a cloud profile
-        // must update the manifest egress declaration as well, otherwise the
-        // agent remains permanently filtered to local profiles.
+        // must update the manifest egress declaration so the agent is not
+        // permanently filtered to local profiles. Switching the default back
+        // to a local profile must NOT downgrade an existing egress grant:
+        // signed agents keep their allowlist, and the operator must still be
+        // able to choose an installed cloud profile for a session (the model
+        // selector would otherwise hide new models while the settings dialog
+        // still lists them).
         if let Some(profile) = out.spec.model.profile.as_deref() {
             let profile_egress = catalog.get(profile).copied().unwrap_or(false);
-            out.spec.security.egress = if profile_egress {
-                "allowlist".to_string()
-            } else {
-                "none".to_string()
-            };
-            out.spec.security.secret_scope = if profile_egress {
-                "llm".to_string()
-            } else {
-                "none".to_string()
-            };
+            if profile_egress {
+                out.spec.security.egress = "allowlist".to_string();
+                out.spec.security.secret_scope = "llm".to_string();
+            }
         }
     }
     if object.contains_key("tools") {
@@ -930,12 +930,13 @@ fn parse_optional_array<T>(
     }
 }
 
-fn parse_network_grant(value: &Value) -> Result<Capability, String> {
+pub(crate) fn parse_network_grant(value: &Value) -> Result<Capability, String> {
     let (host, port, proto) = match value {
+        Value::String(text) if text == "*" || text == "*:*" => ("*".to_string(), 0, NetProto::Tcp),
         Value::String(text) => {
             let (host, port) = text
                 .rsplit_once(':')
-                .ok_or_else(|| "network entry must be host:port".to_string())?;
+                .ok_or_else(|| "network entry must be host:port or *".to_string())?;
             let port: u16 = port
                 .parse()
                 .map_err(|_| format!("invalid network port in '{text}'"))?;
@@ -948,12 +949,15 @@ fn parse_network_grant(value: &Value) -> Result<Capability, String> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| "network[] requires a string host".to_string())?
                 .to_string();
-            let port = object
+            let raw_port = object
                 .get("port")
                 .and_then(Value::as_u64)
                 .and_then(|port| u16::try_from(port).ok())
-                .filter(|port| *port > 0)
-                .ok_or_else(|| "network[] requires a port in 1..=65535".to_string())?;
+                .ok_or_else(|| "network[] requires a port in 0..=65535".to_string())?;
+            if raw_port == 0 && host != "*" {
+                return Err("network[] port may be 0 only with host '*'".to_string());
+            }
+            let port = raw_port;
             let proto = match object.get("proto") {
                 None => NetProto::Tcp,
                 Some(Value::String(text)) => {
@@ -1200,8 +1204,22 @@ mod tests {
             &catalog(),
         )
         .expect("apply local settings");
+        // A local-only source stays local-only; a manifest that already
+        // allows egress keeps it when the default profile is switched back
+        // to local (so cloud profiles remain selectable per session).
         assert_eq!(local.spec.security.egress, "none");
         assert_eq!(local.spec.security.secret_scope, "none");
+        let back_to_local = apply_local_settings(
+            &updated,
+            &json!({
+                "model": {"profile": "local", "max_tokens": 4096}
+            }),
+            &catalog(),
+        )
+        .expect("apply local settings on cloud-enabled manifest");
+        assert_eq!(back_to_local.spec.model.profile.as_deref(), Some("local"));
+        assert_eq!(back_to_local.spec.security.egress, "allowlist");
+        assert_eq!(back_to_local.spec.security.secret_scope, "llm");
     }
 
     #[test]
@@ -1216,6 +1234,7 @@ mod tests {
                 "thinking": true,
                 "model": {"profile": "local", "max_tokens": 4096},
                 "tools": ["fs.read", "http.fetch"],
+                "pinned": ["fs.read"],
                 "paths": [{"path": "/work", "read": true, "write": true, "execute": false}],
                 "limits": {"cpu_ms": 1000, "mem_mb": 128},
                 "access": "full",

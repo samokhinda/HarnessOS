@@ -48,8 +48,13 @@ MOTD
 install -m 0644 "$REPO_ROOT/harness.toml" "$ROOTFS/etc/harness.toml"
 # ARM64 runs on HVF/KVM: give the model a real context window. The shared
 # 4096 default leaves no room for the ~4k-token system prompt plus a task.
+# Qwen3-0.6B with an 8192-token KV cache needs more than 2 GiB once
+# llama-server allocates the per-slot compute buffers; four slots were
+# observed to OOM in the llm cgroup and restart under load. Keep the larger
+# budget and two slots for the ARM64 guest (4 GiB of guest RAM).
 sed -i -e 's/^ctx = .*/ctx = 8192/' \
-       -e 's/^mem_budget_mb = .*/mem_budget_mb = 2048/' \
+       -e 's/^parallel = .*/parallel = 2/' \
+       -e 's/^mem_budget_mb = .*/mem_budget_mb = 4096/' \
        "$ROOTFS/etc/harness.toml"
 printf 'harnessos\n' > "$ROOTFS/etc/hostname"
 printf 'root:x:0:0:root:/root:/bin/sh\nharness-agent:x:60042:60042:Harness agent:/var/lib/harness/agents:/bin/sh\nharnessui:x:60043:60043:Harness UI:/var/lib/harnessui:/bin/sh\n' > "$ROOTFS/etc/passwd"
@@ -275,7 +280,33 @@ ln -sf /usr/lib/harness/harnessctl "$ROOTFS/usr/bin/version"
 cp "$REPO_ROOT/image/llmgw/default.json" "$ROOTFS/etc/llmgw.json"
 cp "$REPO_ROOT/image/webgw/default.json" "$ROOTFS/etc/webgw.json"
 mkdir -p "$ROOTFS/etc/harness/trust" "$ROOTFS/etc/harness/tls"
-install -m 0644 "$REPO_ROOT/image/agents/agent.pub" "$ROOTFS/etc/harness/trust/agent.pub"
+TRUST_DIR="${HARNESSOS_TRUST_DIR:-$REPO_ROOT/image/agents}"
+if [ "${HARNESSOS_PRODUCTION:-0}" = "1" ]; then
+    [ -n "${HARNESSOS_TRUST_DIR:-}" ] || die "production build requires HARNESSOS_TRUST_DIR"
+    "$REPO_ROOT/scripts/check-production-trust.sh" "$TRUST_DIR"
+fi
+for kind in agent tool runtime; do
+    install -m 0644 "$TRUST_DIR/$kind.pub" "$ROOTFS/etc/harness/trust/$kind.pub"
+done
+for extra in update.pub update-next.pub; do
+    [ -f "$TRUST_DIR/$extra" ] && install -m 0644 "$TRUST_DIR/$extra" "$ROOTFS/etc/harness/trust/$extra"
+done
+AGENT_SIGNING_SEED="${HARNESSOS_AGENT_SIGNING_SEED:-}"
+if [ "${HARNESSOS_PRODUCTION:-0}" = "1" ] && [ -z "$AGENT_SIGNING_SEED" ]; then
+    die "production build requires HARNESSOS_AGENT_SIGNING_SEED"
+fi
+if [ -n "$AGENT_SIGNING_SEED" ]; then
+    HARNESSCTL="$RUST/harnessctl"
+    [ -x "$HARNESSCTL" ] || die "missing harnessctl for built-in manifest signing"
+    expected="$(tr -d '[:space:]' < "$ROOTFS/etc/harness/trust/agent.pub")"
+    actual="$("$HARNESSCTL" pkg pubkey --seed "$AGENT_SIGNING_SEED" | tr -d '[:space:]')"
+    [ "$expected" = "$actual" ] || die "HARNESSOS_AGENT_SIGNING_SEED does not match agent.pub"
+    mkdir -p "$ROOTFS/usr/share/harness/manifests"
+    "$HARNESSCTL" agent builtin-manifests "$ROOTFS/usr/share/harness/manifests" --seed "$AGENT_SIGNING_SEED" >/dev/null
+    log "installed production-signed built-in manifests"
+elif ! cmp -s "$TRUST_DIR/agent.pub" "$REPO_ROOT/image/agents/agent.pub"; then
+    die "non-dev agent.pub requires HARNESSOS_AGENT_SIGNING_SEED"
+fi
 mkdir -p "$ROOTFS/usr/share/harness/skills" "$ROOTFS/usr/share/harness/templates"
 cp -R "$REPO_ROOT/skills/." "$ROOTFS/usr/share/harness/skills/"
 install -m 0644 "$REPO_ROOT/image/templates/agent.v2.json" "$ROOTFS/usr/share/harness/templates/agent.v2.json"

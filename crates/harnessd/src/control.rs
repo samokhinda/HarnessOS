@@ -10,9 +10,10 @@ use crate::services::Supervisor;
 use harnessos_agent_core::AgentId;
 use harnessos_config::Config;
 use harnessos_llm::{LlmState, SharedLlmState};
+use harnessos_packages::TrustStore;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -33,6 +34,22 @@ pub struct ControlState {
 
 pub struct ControlReply {
     pub payload: String,
+}
+
+fn audit_package(state: &ControlState, event: &str, detail: Value) {
+    if let Ok(assistant) = state.assistant.lock() {
+        let _ = assistant.audit_event("system", event, detail);
+    }
+}
+
+fn valid_service_name(name: &str) -> bool {
+    name.len() >= 2
+        && name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.ends_with('-')
 }
 
 fn reconcile_services(state: &ControlState, agent: &AgentId, desired: bool) {
@@ -194,7 +211,7 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
         }
         "schedule.list" | "schedule.status" => reply(ok(
             id,
-            crate::schedule::list_json(Path::new("/var/lib/harness")),
+            crate::schedule::list_json(&crate::schedule::default_state_dir()),
         )),
         "schedule.run-now" => {
             let Some(prompt) = request
@@ -208,8 +225,228 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                     "schedule.run-now requires params.prompt".to_string(),
                 ));
             };
+            if prompt.trim().is_empty() || prompt.contains('\0') || prompt.chars().count() > 16_000
+            {
+                return reply(error(
+                    id,
+                    -32602,
+                    "schedule.run-now requires a non-empty prompt (max 16000 chars)".to_string(),
+                ));
+            }
             crate::schedule::run_prompt(&state.assistant, prompt);
+            audit_package(
+                state,
+                "schedule.run_now",
+                json!({"prompt_chars": prompt.chars().count()}),
+            );
             reply(ok(id, json!({ "accepted": true })))
+        }
+        "schedule.create" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let default_agent = state
+                .assistant
+                .lock()
+                .map(|manager| manager.default_agent().as_str().to_string())
+                .unwrap_or_else(|_| "a-assistant".to_string());
+            match crate::schedule::create(
+                &crate::schedule::default_state_dir(),
+                &params,
+                &default_agent,
+            ) {
+                Ok(task) => {
+                    audit_package(
+                        state,
+                        "schedule.create",
+                        json!({
+                            "id": task.get("id"),
+                            "name": task.get("name"),
+                            "agent": task.get("agent"),
+                            "every_s": task.get("every_s"),
+                        }),
+                    );
+                    reply(ok(id, task))
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "schedule.toggle" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            match crate::schedule::toggle(&crate::schedule::default_state_dir(), &params) {
+                Ok(task) => {
+                    audit_package(
+                        state,
+                        "schedule.toggle",
+                        json!({
+                            "id": task.get("id"),
+                            "active": task.get("schedule").and_then(|s| s.get("active")),
+                        }),
+                    );
+                    reply(ok(id, task))
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "schedule.remove" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            match crate::schedule::remove(&crate::schedule::default_state_dir(), &params) {
+                Ok(value) => {
+                    audit_package(state, "schedule.remove", json!({"id": params.get("id")}));
+                    reply(ok(id, value))
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "service.start" | "service.stop" | "service.restart" | "services.start"
+        | "services.stop" | "services.restart" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(agent_text) = params.get("agent").and_then(Value::as_str) else {
+                return reply(error(id, -32602, format!("{method} requires params.agent")));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_text) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return reply(error(id, -32602, format!("{method} requires params.name")));
+            };
+            if !valid_service_name(name) {
+                return reply(error(id, -32602, format!("invalid service name '{name}'")));
+            }
+            let action = method.rsplit('.').next().unwrap_or("");
+            let result = match state.app_services.lock() {
+                Ok(mut manager) => match action {
+                    "start" => manager.start_service(&agent_id, name),
+                    "stop" => manager.stop_service(&agent_id, name),
+                    "restart" => manager.restart_service(&agent_id, name),
+                    _ => Err(format!("unknown service action '{action}'")),
+                },
+                Err(_) => Err("app service manager lock poisoned".to_string()),
+            };
+            match result {
+                Ok(mut value) => {
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("action".to_string(), json!(action));
+                    }
+                    audit_package(
+                        state,
+                        "ui.service_action",
+                        json!({
+                            "action": action,
+                            "agent": agent_id.as_str(),
+                            "name": name,
+                            "phase": value.get("phase").cloned().unwrap_or(Value::Null),
+                            "result": "ok",
+                        }),
+                    );
+                    reply(ok(id, value))
+                }
+                Err(err) => {
+                    audit_package(
+                        state,
+                        "ui.service_action",
+                        json!({
+                            "action": action,
+                            "agent": agent_id.as_str(),
+                            "name": name,
+                            "result": "denied",
+                            "error": err,
+                        }),
+                    );
+                    reply(error(id, -32000, err))
+                }
+            }
+        }
+        "services.list" => {
+            let services = state
+                .supervisor
+                .lock()
+                .map(|supervisor| {
+                    supervisor
+                        .status()
+                        .get("services")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]))
+                })
+                .unwrap_or_else(|_| json!([]));
+            let system_agents: Vec<Value> = services
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|service| {
+                    service
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(|name| name.starts_with("system-"))
+                        .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            let mut app_services = state
+                .app_services
+                .lock()
+                .map(|manager| {
+                    manager
+                        .status()
+                        .get("services")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]))
+                })
+                .unwrap_or_else(|_| json!([]));
+            let app_specs = state
+                .assistant
+                .lock()
+                .map(|manager| manager.app_service_specs_json())
+                .unwrap_or_else(|_| json!([]));
+            if let Some(services) = app_services.as_array_mut() {
+                for service in services {
+                    let agent = service
+                        .get("agent")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let name = service
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    service["log_agent"] = json!(agent);
+                    service["log_name"] = json!(name);
+                    let spec = app_specs
+                        .as_array()
+                        .and_then(|specs| {
+                            specs.iter().find(|spec| {
+                                spec.get("agent").and_then(Value::as_str) == Some(agent.as_str())
+                                    && spec.get("name").and_then(Value::as_str)
+                                        == Some(name.as_str())
+                            })
+                        })
+                        .cloned();
+                    if let Some(spec) = spec {
+                        for field in [
+                            "ports",
+                            "expose",
+                            "url",
+                            "health_url",
+                            "health_interval_s",
+                            "log_agent",
+                            "log_name",
+                        ] {
+                            if let Some(value) = spec.get(field) {
+                                service[field] = value.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            reply(ok(
+                id,
+                json!({
+                    "services": services,
+                    "system_agents": system_agents,
+                    "app_services": app_services,
+                    "app_specs": app_specs,
+                    "lifecycle": "read-only",
+                }),
+            ))
         }
         "runtime.status" => match state.runtime.lock() {
             Ok(runtime) => reply(ok(id, runtime.status())),
@@ -219,6 +456,348 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 "runtime manager lock poisoned".to_string(),
             )),
         },
+        "runtime.install" => {
+            let Some(path) = request
+                .get("params")
+                .and_then(|params| params.get("path"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "runtime.install requires params.path".to_string(),
+                ));
+            };
+            let result = match state.runtime.lock() {
+                Ok(mut runtime) => runtime.install_package(std::path::Path::new(path)),
+                Err(_) => Err("runtime manager lock poisoned".to_string()),
+            };
+            match result {
+                Ok(value) => {
+                    audit_package(
+                        state,
+                        "package.verify",
+                        json!({
+                            "kind": "runtime",
+                            "name": value["name"],
+                            "version": value["version"],
+                            "digest": value["digest"],
+                            "key_id": value["key_id"],
+                            "result": "ok",
+                        }),
+                    );
+                    audit_package(
+                        state,
+                        "package.install",
+                        json!({
+                            "kind": "runtime",
+                            "name": value["name"],
+                            "version": value["version"],
+                            "digest": value["digest"],
+                            "key_id": value["key_id"],
+                            "result": "installed",
+                        }),
+                    );
+                    reply(ok(id, value))
+                }
+                Err(err) => {
+                    audit_package(
+                        state,
+                        "package.verify",
+                        json!({"kind": "runtime", "path": path, "result": "denied", "error": err}),
+                    );
+                    audit_package(
+                        state,
+                        "package.denied",
+                        json!({"kind": "runtime", "path": path, "result": "denied", "error": err}),
+                    );
+                    reply(error(id, -32000, err))
+                }
+            }
+        }
+        "runtime.remove" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "runtime.remove requires params.name".to_string(),
+                ));
+            };
+            let version = params.get("version").and_then(Value::as_str);
+            let force = params
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !force {
+                let users = match state.assistant.lock() {
+                    Ok(manager) => manager.runtime_users(name, version.unwrap_or("")),
+                    Err(_) => Vec::new(),
+                };
+                // A version-less removal affects every selected version; check
+                // all installed versions too.
+                let users = if users.is_empty() && version.is_none() {
+                    match state.runtime.lock() {
+                        Ok(runtime) => {
+                            let versions =
+                                runtime.installed().get(name).cloned().unwrap_or_default();
+                            versions
+                                .iter()
+                                .flat_map(|version| match state.assistant.lock() {
+                                    Ok(manager) => manager.runtime_users(name, version),
+                                    Err(_) => Vec::new(),
+                                })
+                                .collect()
+                        }
+                        Err(_) => Vec::new(),
+                    }
+                } else {
+                    users
+                };
+                if !users.is_empty() {
+                    return reply(error(
+                        id,
+                        -32000,
+                        format!(
+                            "runtime '{name}' is required by {}; use force to remove",
+                            users.join(", ")
+                        ),
+                    ));
+                }
+            }
+            let result = match state.runtime.lock() {
+                Ok(mut runtime) => runtime.remove(name, version),
+                Err(_) => Err("runtime manager lock poisoned".to_string()),
+            };
+            match result {
+                Ok(value) => {
+                    audit_package(
+                        state,
+                        "package.remove",
+                        json!({"kind": "runtime", "name": name, "version": value["version"], "result": "removed"}),
+                    );
+                    reply(ok(id, value))
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "runtime.rollback" => {
+            let Some(name) = request
+                .get("params")
+                .and_then(|params| params.get("name"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "runtime.rollback requires params.name".to_string(),
+                ));
+            };
+            let result = match state.runtime.lock() {
+                Ok(mut runtime) => runtime.rollback(name),
+                Err(_) => Err("runtime manager lock poisoned".to_string()),
+            };
+            match result {
+                Ok(value) => {
+                    audit_package(
+                        state,
+                        "package.rollback",
+                        json!({"kind": "runtime", "name": name, "version": value["version"], "result": "rolled_back"}),
+                    );
+                    reply(ok(id, value))
+                }
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "pkg.tool" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(action) = params.get("action").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "pkg.tool requires params.action".to_string(),
+                ));
+            };
+            let argument = if matches!(action, "install" | "update") {
+                params.get("path").and_then(Value::as_str)
+            } else {
+                params.get("name").and_then(Value::as_str)
+            };
+            let Some(argument) = argument else {
+                return reply(error(
+                    id,
+                    -32602,
+                    format!(
+                        "pkg.tool {action} requires {}",
+                        if matches!(action, "install" | "update") {
+                            "params.path"
+                        } else {
+                            "params.name"
+                        }
+                    ),
+                ));
+            };
+            if !matches!(action, "install" | "update" | "remove" | "rollback") {
+                return reply(error(
+                    id,
+                    -32602,
+                    format!("unknown pkg.tool action '{action}'"),
+                ));
+            }
+            let binary = std::env::var("HARNESSOS_TOOLD_BIN")
+                .unwrap_or_else(|_| "/usr/lib/harness/toold".to_string());
+            let output = Command::new(&binary).arg(action).arg(argument).output();
+            match output {
+                Ok(output) if output.status.success() => {
+                    let text = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    audit_package(
+                        state,
+                        "package.verify",
+                        json!({"kind": "tool", "name": argument, "result": "ok"}),
+                    );
+                    audit_package(
+                        state,
+                        &format!(
+                            "package.{}",
+                            if action == "install" {
+                                "install"
+                            } else {
+                                action
+                            }
+                        ),
+                        json!({
+                            "kind": "tool",
+                            "name": argument,
+                            "result": "ok",
+                            "output": text.trim(),
+                        }),
+                    );
+                    reply(ok(
+                        id,
+                        json!({"action": action, "result": "ok", "output": text.trim()}),
+                    ))
+                }
+                Ok(output) => {
+                    let text = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    audit_package(
+                        state,
+                        "package.verify",
+                        json!({"kind": "tool", "action": action, "name": argument, "result": "denied", "error": text.trim()}),
+                    );
+                    audit_package(
+                        state,
+                        "package.denied",
+                        json!({"kind": "tool", "action": action, "name": argument, "result": "denied", "error": text.trim()}),
+                    );
+                    reply(error(id, -32000, text.trim().to_string()))
+                }
+                Err(err) => reply(error(id, -32000, format!("cannot run {binary}: {err}"))),
+            }
+        }
+        "trust.status" => {
+            let trust = TrustStore::default_store();
+            reply(ok(id, trust.status()))
+        }
+        "trust.list" => {
+            let trust = TrustStore::default_store();
+            reply(ok(id, json!({"keys": trust.list()})))
+        }
+        "trust.revoke" | "trust.unrevoke" => {
+            let Some(key_id) = request
+                .get("params")
+                .and_then(|params| params.get("key_id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    format!("{method} requires params.key_id"),
+                ));
+            };
+            let trust = TrustStore::default_store();
+            let result = if method == "trust.revoke" {
+                trust.revoke(key_id)
+            } else {
+                trust.unrevoke(key_id)
+            };
+            match result {
+                Ok(()) => {
+                    audit_package(
+                        state,
+                        if method == "trust.revoke" {
+                            "trust.revoke"
+                        } else {
+                            "trust.unrevoke"
+                        },
+                        json!({"key_id": key_id, "result": "ok"}),
+                    );
+                    reply(ok(
+                        id,
+                        json!({"key_id": key_id, "revoked": method == "trust.revoke"}),
+                    ))
+                }
+                Err(err) => reply(error(id, -32000, err.to_string())),
+            }
+        }
+        "trust.add" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let (Some(key_id), Some(public_key)) = (
+                params.get("key_id").and_then(Value::as_str),
+                params.get("public_key").and_then(Value::as_str),
+            ) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "trust.add requires params.key_id and params.public_key".to_string(),
+                ));
+            };
+            let trust = TrustStore::default_store();
+            match trust.add_key(key_id, public_key) {
+                Ok(()) => {
+                    audit_package(
+                        state,
+                        "trust.add",
+                        json!({"key_id": key_id, "result": "ok"}),
+                    );
+                    reply(ok(id, json!({"key_id": key_id, "added": true})))
+                }
+                Err(err) => reply(error(id, -32000, err.to_string())),
+            }
+        }
+        "trust.rotate" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let (Some(old_key), Some(new_key), Some(public_key)) = (
+                params.get("old_key_id").and_then(Value::as_str),
+                params.get("new_key_id").and_then(Value::as_str),
+                params.get("public_key").and_then(Value::as_str),
+            ) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "trust.rotate requires old_key_id, new_key_id and public_key".to_string(),
+                ));
+            };
+            let revoke_old = params
+                .get("revoke_old")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let trust = TrustStore::default_store();
+            match trust.rotate(old_key, new_key, public_key, revoke_old) {
+                Ok(value) => {
+                    audit_package(state, "trust.rotate", value.clone());
+                    reply(ok(id, value))
+                }
+                Err(err) => reply(error(id, -32000, err.to_string())),
+            }
+        }
         "agent.default" => match state.assistant.lock() {
             Ok(manager) => reply(ok(id, json!({"id": manager.default_agent().as_str()}))),
             Err(_) => reply(error(id, -32000, "agent manager lock poisoned".to_string())),
@@ -408,6 +987,83 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                         reply(ok(id, value))
                     }
                     Err(err) => reply(error(id, -32004, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "agent.network.get" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.network.get requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            match state.assistant.lock() {
+                Ok(manager) => match manager.network_get(&agent_id) {
+                    Ok(mut value) => {
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert(
+                                "global_allow_net".to_string(),
+                                json!(state.config.allow_net),
+                            );
+                        }
+                        reply(ok(id, value))
+                    }
+                    Err(err) => reply(error(id, -32004, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "agent.network.set" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(agent_id) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.network.set requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Some(entries) = params.get("network").and_then(Value::as_array) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.network.set requires params.network array".to_string(),
+                ));
+            };
+            let mut network: Vec<String> = Vec::new();
+            for entry in entries {
+                let Some(text) = entry.as_str() else {
+                    return reply(error(
+                        id,
+                        -32602,
+                        "agent.network.set network entries must be strings".to_string(),
+                    ));
+                };
+                network.push(text.to_string());
+            }
+            match state.assistant.lock() {
+                Ok(mut manager) => match manager.network_set(&agent_id, &network) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32000, err)),
                 },
                 Err(_) => reply(error(
                     id,
@@ -867,7 +1523,21 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 Ok(value) => value,
                 Err(err) => return reply(error(id, -32004, err)),
             };
-            match crate::agent_manager::rpc_call_tool(&socket, session, tool, &context) {
+            // MCP App widgets call tools through the same approval-capable
+            // ui_action path as A2UI source actions. A gated tool creates a
+            // pending approval with a state_digest; the host UI confirms it
+            // through /api/approvals and receives the ActionResult.
+            match crate::agent_manager::rpc_ui_action(
+                &socket,
+                session,
+                "mcp.tool.call",
+                "tool",
+                tool,
+                &context,
+                &json!({}),
+                None,
+                false,
+            ) {
                 Ok(value) => reply(ok(id, json!({"tool": tool, "result": value}))),
                 Err(err) => reply(error(id, -32000, err)),
             }
@@ -1231,7 +1901,21 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                     }
                     reply(ok(id, value))
                 }
-                Err(err) => reply(error(id, -32000, err)),
+                Err(err) => {
+                    audit_package(
+                        state,
+                        "package.denied",
+                        json!({
+                            "kind": "agent",
+                            "name": name,
+                            "path": path,
+                            "action": method,
+                            "result": "denied",
+                            "error": err,
+                        }),
+                    );
+                    reply(error(id, -32000, err))
+                }
             }
         }
         "app.list" | "app.check-updates" | "app.search" | "app.show" => {

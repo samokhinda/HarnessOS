@@ -19,7 +19,7 @@ threads = 4
 socket = "/run/harness/llm.sock"
 local_url = "http://127.0.0.1:8081"  # llama-server upstream (host Metal: http://10.0.2.2:8081)
 external = false             # true = do not launch the in-guest llama-server
-mem_budget_mb = 3072
+mem_budget_mb = 4096
 batch_size = 2048
 ubatch_size = 512
 parallel = 4               # слоты; ctx общий (--kv-unified)

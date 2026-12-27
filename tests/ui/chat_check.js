@@ -35,15 +35,55 @@ const path = require('path');
     return last && last.textContent.includes('Готово: план ниже');
   }, null, { timeout: 5000 });
   const second = await history.locator('.msg.assistant .bubble').last().innerText();
-  await page.waitForSelector('.agent-window[data-agent-id="a-assistant"] .agent-window-thread .reasoning', { timeout: 3000 });
-  const reasoning = await history.locator('.reasoning').last().innerText();
-  if (!reasoning.includes('Размышление') && !reasoning.includes('Thinking') && !reasoning.includes('Reasoning')) {
-    throw new Error('window reasoning header missing: ' + reasoning.slice(0, 120));
+  await page.waitForSelector('.agent-window[data-agent-id="a-assistant"] .agent-window-thread .agent-process', { timeout: 3000 });
+  const process = history.locator('.agent-process').last();
+  const processHead = await process.locator('.agent-process-head').innerText();
+  if (!processHead.includes('Работа агента') && !processHead.includes('Agent activity')) {
+    throw new Error('window process header missing: ' + processHead.slice(0, 120));
   }
-  await history.locator('.reasoning-head').last().click();
-  const reasoningBody = await history.locator('.reasoning-body').last().innerText();
+  if (await process.getAttribute('data-expanded') !== '0') {
+    throw new Error('agent process must default to collapsed');
+  }
+  await process.locator('.agent-process-head').click();
+  const reasoningBody = await process.locator('.agent-process-reasoning').last().innerText();
   if (!reasoningBody.includes('Сначала разберу задачу')) {
     throw new Error('window reasoning body missing: ' + reasoningBody.slice(0, 120));
+  }
+  await process.locator('.agent-process-head').click();
+  // Assistant answers render Markdown and tool calls stay inside the same
+  // collapsed process row instead of adding lines to the transcript.
+  await input.fill('markdown demo');
+  await input.press('Enter');
+  await page.waitForFunction(() => {
+    const w = document.querySelector('.agent-window[data-agent-id="a-assistant"]');
+    const bubbles = w ? [...w.querySelectorAll('.agent-window-thread .msg.assistant .bubble')] : [];
+    const last = bubbles[bubbles.length - 1];
+    return last && last.textContent.includes('MD-OK');
+  }, null, { timeout: 5000 });
+  const mdProcess = history.locator('.agent-process').last();
+  if (await mdProcess.getAttribute('data-expanded') !== '0') {
+    throw new Error('markdown turn process must start collapsed');
+  }
+  if (await history.locator(':scope > .tool').count() !== 0) {
+    throw new Error('tool calls must not be appended directly to the transcript');
+  }
+  if (await mdProcess.locator('.tool').count() < 1) {
+    throw new Error('markdown turn tool call must live inside the process row');
+  }
+  await mdProcess.locator('.agent-process-head').click();
+  if (!await mdProcess.locator('.tool').first().isVisible()) {
+    throw new Error('expanded process must show its tool call');
+  }
+  const emptyAssistants = await history.locator('.msg.assistant').evaluateAll(rows => rows.filter(row => {
+    const bubble = row.querySelector('.bubble');
+    return !bubble || !(bubble.textContent || '').trim();
+  }).length);
+  if (emptyAssistants !== 0) throw new Error('empty assistant rows/H avatars found: ' + emptyAssistants);
+  const mdBubble = history.locator('.msg.assistant .bubble').last();
+  for (const selector of ['strong', 'code', 'ul li', 'table td', 'a[href="https://example.com/"]']) {
+    if (await mdBubble.locator(selector).count() < 1) {
+      throw new Error('markdown element missing: ' + selector);
+    }
   }
 
   await page.click('[data-view-target="system"]');

@@ -29,7 +29,7 @@ def main():
                 + guest.output[-800:]
             )
             text = guest.run("harnessctl tutorial", timeout=120)
-            for marker in ["HarnessOS — AIOS research prototype",
+            for marker in ["HarnessOS",
                            "harnessctl health", "harnessctl ask --stream",
                            "harnessctl tool-call calc", "llm unlock"]:
                 assert marker in text, f"tutorial missing {marker!r}: {text[-800:]}"

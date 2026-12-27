@@ -115,11 +115,28 @@ fn rollback() -> Result<String, String> {
 
 fn active_device() -> Result<String, String> {
     let cmdline = std::fs::read_to_string("/proc/cmdline").map_err(|err| err.to_string())?;
-    cmdline
+    let root = cmdline
         .split_whitespace()
         .find_map(|item| item.strip_prefix("root="))
-        .map(ToString::to_string)
-        .ok_or_else(|| "root= missing from cmdline".to_string())
+        .ok_or_else(|| "root= missing from cmdline".to_string())?;
+    if let Some(uuid) = root.strip_prefix("PARTUUID=") {
+        // Installed systems use root=PARTUUID=... (installer GRUB). Resolve
+        // it through sysfs so the active slot is still detected correctly.
+        let wanted = format!("PARTUUID={uuid}");
+        let entries = std::fs::read_dir("/sys/class/block").map_err(|err| err.to_string())?;
+        for entry in entries.flatten() {
+            let uevent = entry.path().join("uevent");
+            let Ok(text) = std::fs::read_to_string(uevent) else {
+                continue;
+            };
+            if text.lines().any(|line| line == wanted) {
+                let name = entry.file_name();
+                return Ok(format!("/dev/{}", name.to_string_lossy()));
+            }
+        }
+        return Err(format!("cannot resolve root {root} to a block device"));
+    }
+    Ok(root.to_string())
 }
 
 fn verify(path: &str) -> Result<Ota, String> {

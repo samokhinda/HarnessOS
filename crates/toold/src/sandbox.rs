@@ -564,9 +564,9 @@ fn env_flag(name: &str) -> bool {
 }
 
 /// Scan the system runtime layer for executable bin directories.
-fn shell_runtime_path() -> Option<String> {
-    let mut parts: Vec<String> = runtime_bin_dirs()
-        .into_iter()
+fn shell_runtime_path(runtime_dirs: &[PathBuf]) -> Option<String> {
+    let mut parts: Vec<String> = runtime_dirs
+        .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     if parts.is_empty() {
@@ -579,19 +579,30 @@ fn shell_runtime_path() -> Option<String> {
 }
 
 fn runtime_bin_dirs() -> Vec<PathBuf> {
-    let root = PathBuf::from("/usr/lib/harness/runtimes");
     let mut dirs = Vec::new();
-    let Ok(names) = std::fs::read_dir(&root) else {
-        return dirs;
-    };
-    for name in names.flatten() {
-        let Ok(versions) = std::fs::read_dir(name.path()) else {
+    for root in ["/usr/lib/harness/runtimes", "/var/lib/harness/runtimes"] {
+        let Ok(names) = std::fs::read_dir(root) else {
             continue;
         };
-        for version in versions.flatten() {
-            let bin = version.path().join("bin");
-            if bin.is_dir() {
-                dirs.push(bin);
+        for name in names.flatten() {
+            if !name.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let Ok(versions) = std::fs::read_dir(name.path()) else {
+                continue;
+            };
+            for version in versions.flatten() {
+                if !version
+                    .file_type()
+                    .map(|kind| kind.is_dir())
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let bin = version.path().join("bin");
+                if bin.is_dir() {
+                    dirs.push(bin);
+                }
             }
         }
     }
@@ -602,6 +613,11 @@ fn runtime_bin_dirs() -> Vec<PathBuf> {
 pub fn exec_child() -> ! {
     let shell_mode = env_flag("TOOLD_CHILD_SHELL");
     let pty_mode = env_flag("TOOLD_CHILD_PTY");
+    let runtime_dirs = if shell_mode {
+        runtime_bin_dirs()
+    } else {
+        Vec::new()
+    };
     // If toold dies/restarts, do not leave shells, jobs or tool processes
     // orphaned in the guest.
     // SAFETY: prctl with a signal number; the parent is the toold supervisor.
@@ -651,9 +667,9 @@ pub fn exec_child() -> ! {
             }
         };
         if shell_mode {
-            for runtime in runtime_bin_dirs() {
-                if !exec_paths.contains(&runtime) {
-                    exec_paths.push(runtime);
+            for runtime in &runtime_dirs {
+                if !exec_paths.contains(runtime) {
+                    exec_paths.push(runtime.clone());
                 }
             }
         }
@@ -719,7 +735,7 @@ pub fn exec_child() -> ! {
 
     let mut command = if shell_mode {
         let mut command = Command::new("/bin/bash");
-        if let Some(path) = shell_runtime_path() {
+        if let Some(path) = shell_runtime_path(&runtime_dirs) {
             command.env("PATH", path);
         }
         if pty_mode {

@@ -142,6 +142,60 @@ impl AppServiceManager {
         }
     }
 
+    fn service_key(agent: &AgentId, name: &str) -> (String, String) {
+        (agent.as_str().to_string(), name.to_string())
+    }
+
+    fn snapshot(&self, key: &(String, String)) -> Option<Value> {
+        self.services
+            .get(key)
+            .map(|service| service_snapshot(&key.0, &key.1, service))
+    }
+
+    /// Start one declared service and try to spawn it immediately. The manager
+    /// still owns the retry/health state machine; callers only request intent.
+    pub fn start_service(&mut self, agent: &AgentId, name: &str) -> Result<Value, String> {
+        let key = Self::service_key(agent, name);
+        let Some(service) = self.services.get_mut(&key) else {
+            return Err(format!("unknown service '{name}' for agent {agent}"));
+        };
+        service.desired = true;
+        if matches!(
+            service.phase,
+            ServicePhase::Stopped | ServicePhase::Failed | ServicePhase::Backoff
+        ) {
+            service.phase = ServicePhase::Pending;
+            service.restarts = 0;
+            service.retry_at = None;
+            service.last_exit = None;
+            service.unhealthy_strikes = 0;
+        }
+        self.tick_one(&key);
+        self.snapshot(&key)
+            .ok_or_else(|| format!("unknown service '{name}' for agent {agent}"))
+    }
+
+    /// Stop one service and release its ports immediately.
+    pub fn stop_service(&mut self, agent: &AgentId, name: &str) -> Result<Value, String> {
+        let key = Self::service_key(agent, name);
+        let Some(mut service) = self.services.remove(&key) else {
+            return Err(format!("unknown service '{name}' for agent {agent}"));
+        };
+        service.desired = false;
+        self.kill(&mut service);
+        service.phase = ServicePhase::Stopped;
+        service.retry_at = None;
+        let snapshot = service_snapshot(&key.0, &key.1, &service);
+        self.services.insert(key, service);
+        Ok(snapshot)
+    }
+
+    /// Restart one service (stop releases child/ports, then start re-claims).
+    pub fn restart_service(&mut self, agent: &AgentId, name: &str) -> Result<Value, String> {
+        self.stop_service(agent, name)?;
+        self.start_service(agent, name)
+    }
+
     pub fn remove(&mut self, agent: &AgentId) {
         let keys: Vec<(String, String)> = self
             .services
@@ -379,6 +433,26 @@ impl AppServiceManager {
     }
 }
 
+fn service_snapshot(agent: &str, name: &str, service: &AppService) -> Value {
+    let first_port = service.spec.ports.first().copied();
+    json!({
+        "agent": agent,
+        "name": name,
+        "phase": service.phase.as_str(),
+        "pid": service.child.as_ref().map(|child| child.id()),
+        "restarts": service.restarts,
+        "last_exit": service.last_exit,
+        "last_health": service.last_health,
+        "desired": service.desired,
+        "ports": service.spec.ports,
+        "expose": service.spec.expose,
+        "url": first_port.map(|port| format!("http://127.0.0.1:{port}")),
+        "health_url": service.spec.health.as_ref().map(|health| health.url.clone()),
+        "log_agent": agent,
+        "log_name": name,
+    })
+}
+
 pub fn app_uid(agent: &AgentId) -> u32 {
     let mut hash: u32 = 0x811c9dc5;
     for byte in agent.as_str().bytes() {
@@ -456,6 +530,24 @@ mod tests {
         assert!((APP_UID_BASE..APP_UID_BASE + APP_UID_COUNT).contains(&uid));
         assert_eq!(uid, app_uid(&a));
         assert_ne!(uid, app_uid(&AgentId::parse("a-other-app").unwrap()));
+    }
+
+    #[test]
+    fn lifecycle_requires_a_known_service() {
+        let mut manager = AppServiceManager::new(std::env::temp_dir().join("svc-lifecycle-test"));
+        let agent = AgentId::parse("a-demo-app").unwrap();
+        assert!(manager
+            .start_service(&agent, "web")
+            .unwrap_err()
+            .contains("unknown service"));
+        assert!(manager
+            .stop_service(&agent, "web")
+            .unwrap_err()
+            .contains("unknown service"));
+        assert!(manager
+            .restart_service(&agent, "web")
+            .unwrap_err()
+            .contains("unknown service"));
     }
 
     #[test]

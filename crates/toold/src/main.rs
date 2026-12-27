@@ -145,6 +145,14 @@ fn main() -> ExitCode {
             Some(package) => install(&registry, Path::new(package)),
             None => usage_error("install requires a .tool package path"),
         },
+        Some("update") => match args.get(1) {
+            Some(package) => update(&registry, Path::new(package)),
+            None => usage_error("update requires a .tool package path"),
+        },
+        Some("rollback") => match args.get(1) {
+            Some(name) => rollback(&registry, name),
+            None => usage_error("rollback requires a tool name"),
+        },
         Some("remove") => match args.get(1) {
             Some(name) => remove(&registry, name),
             None => usage_error("remove requires a tool name"),
@@ -187,6 +195,8 @@ fn usage() {
     println!("usage: toold [--check] [--version]");
     println!("       toold list");
     println!("       toold install <package.tool>");
+    println!("       toold update <package.tool>");
+    println!("       toold rollback <name>");
     println!("       toold remove <name>");
     println!("       toold                     # run the daemon");
 }
@@ -194,6 +204,38 @@ fn usage() {
 fn usage_error(message: &str) -> ExitCode {
     eprintln!("toold: {message} (try --help)");
     ExitCode::from(2)
+}
+
+fn update(registry: &Registry, package: &Path) -> ExitCode {
+    match registry.update(package) {
+        Ok(tool) => {
+            println!(
+                "toold: updated {} {}",
+                tool.manifest.name, tool.manifest.version
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("toold: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn rollback(registry: &Registry, name: &str) -> ExitCode {
+    match registry.rollback(name) {
+        Ok(tool) => {
+            println!(
+                "toold: rolled back {} to {}",
+                tool.manifest.name, tool.manifest.version
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("toold: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn list(registry: &Registry) -> ExitCode {

@@ -16,10 +16,31 @@ const path = require('path');
   const text = await slot.locator('.approval-card').innerText();
   const button = await slot.locator('.approval-actions button.primary').innerText();
   await page.screenshot({ path: 'tests/ui/screenshots/approval-1440x900.png' });
+  // Hold the approval response briefly so the in-flight working state is
+  // observable: the card heading, turn timer and Stop button must all react.
+  await page.route('**/api/approvals', async route => {
+    await new Promise(resolve => setTimeout(resolve, 700));
+    await route.continue();
+  });
   await slot.locator('.approval-actions button.primary').click();
-  await page.waitForTimeout(500);
+  await page.waitForFunction(() => {
+    const w = document.querySelector('.agent-window[data-agent-id="a-assistant"]');
+    const slot = w && w.querySelector('.agent-window-approval');
+    const st = w && w.querySelector('.turn-status');
+    const stop = w && w.querySelector('.agent-window-stop');
+    return slot && /выполняет|executing/i.test(slot.textContent || '')
+      && st && !st.hidden && !st.querySelector('.turn-timer').hidden
+      && stop && !stop.disabled;
+  }, null, { timeout: 5000 });
+  await page.waitForFunction(() => {
+    const w = document.querySelector('.agent-window[data-agent-id="a-assistant"]');
+    const st = w && w.querySelector('.turn-status');
+    return !st || st.hidden;
+  }, null, { timeout: 8000 });
   const after = await slot.innerText();
-  console.log(JSON.stringify({ button, hasCard: text.includes('Требуется подтверждение'), after, pageErrors: errors }));
+  const statusHidden = await win.locator('.turn-status').evaluate(el => el.hidden);
+  const stopDisabled = await win.locator('.agent-window-stop').isDisabled();
+  console.log(JSON.stringify({ button, hasCard: text.includes('Требуется подтверждение'), after, statusHidden, stopDisabled, pageErrors: errors }));
   await browser.close();
-  if (!text.includes('Требуется подтверждение') || button !== 'Подтвердить действие' || !after.includes('подтверждено') || errors.length) process.exit(1);
+  if (!text.includes('Требуется подтверждение') || button !== 'Подтвердить действие' || !after.includes('подтверждено') || !statusHidden || !stopDisabled || errors.length) process.exit(1);
 })();

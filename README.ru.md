@@ -234,3 +234,33 @@ MIT — см. [LICENSE](LICENSE).
 - The runtime layer `/usr/lib/harness/runtimes/<name>/<version>` is resolved by `harnessd` and exposed on the sandbox `PATH`; Rust/C toolchain binaries are supplied as Stage 3 runtime packages.
 - Per-agent network enforcement derives the egress allowlist from `Capability::Net` ∩ `policies.allow_net`.
 - Recurring `schedule.*` prompts are persisted per agent and advanced by `harnessd`.
+
+## Stage 2 — Install and First Boot
+- Установщик создаёт GPT ESP + A/B + state + model + work (`--work-mb`) и ставит HarnessBoot для A/B-выбора на установленной системе.
+- `--dry-run` печатает план без изменения target; проверки размера, смонтированных устройств и таблицы разделов защищают от случайной перезаписи.
+- ISO/USB-носители x86_64 и ARM64 поддерживают unattended (`AUTO=1`) и TUI-установку; offline-модели и online-загрузка проверяются по sha256.
+- На установленной системе `/work` и state сохраняются через OTA apply, две неудачные загрузки и rollback; перед миграцией старого agent-state делается backup.
+- Опциональный LUKS2 state: `--state-luks-image` устанавливает заранее собранный зашифрованный state, ключ передаётся через fw_cfg.
+- Подпись релизов и проверка SBOM (M5) выполняются после Stage 3.
+
+## Stage 3 — Signed Packages
+- Единый trust store (`/etc/harness/trust`) сопоставляет `key_id` с Ed25519-ключом, проверяет kind (`agent`/`tool`/`runtime`) и поддерживает revoke/rotate, разделение dev/prod.
+- Команды `pkg verify/sign/pubkey`, `trust list/status/add/rotate/revoke/unrevoke` и типизированные ошибки (`missing_signature`, `unknown_key`, `wrong_kind`, `revoked_key`, `digest_mismatch`, `bad_signature`).
+- Архивы `.tool` требуют отсоединённую подпись `<file>.sig`, проверяемую до распаковки; verified install/update/rollback сохраняет предыдущую версию в скрытом backup.
+- Runtime-пакеты (`runtime.json` + подписанный архив) ставятся в `/var/lib/harness/runtimes` только после проверки и попадают в `PATH` песочницы; удаление запрещено, пока runtime нужен установленному агенту.
+- OCI install/update агента разрешает `dependencies` (version constraints, детект циклов) и автоматически ставит agent-зависимости из локального каталога; tool/runtime требования проверяются по установленным пакетам.
+- Пакетные операции пишут в audit `package.verify`, `package.install`, `package.update`, `package.rollback`, `package.remove`, `package.denied`; `pkg list/search/show` показывает key_id/digest/trust.
+
+## Release
+- Production-релизы используют `HARNESSOS_PRODUCTION=1` и отдельный `HARNESSOS_TRUST_DIR` (не dev-ключи из `image/agents`); `scripts/check-production-trust.sh` отклоняет dev-ключи и seed-материалы.
+- SBOM и release-архивы воспроизводимы (`SOURCE_DATE_EPOCH`); `make release` и `make arm64-release` создают `.tar.gz`, `.sha256` и Ed25519 `.sig` при заданном `SIGNING_KEY`.
+- Проверка: `verify-release-signature.sh`, `verify.sh` и release-гейты (`tests/release/x86_release.sh`, `tests/release/arm64_release.sh`). См. [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md).
+
+## Stage 4 UI
+- Вход по токену (`?token=` или экран входа; HttpOnly cookie, выход) и onboarding с проверкой health/готовности модели.
+- Паритет чата: живой статус/таймер хода, reasoning и preview вызовов, серверная отмена, статистика/контекст сессии, Goal bar, effort/team опции модели, подтверждение полного доступа с `acknowledge:true`, slash-команды и `@файлы`.
+- Системные экраны: Пакеты и доверие (список, verify/install/remove/rollback), Сервисы (приложения, логи, start/stop/restart), Расписания (создание/включение/удаление/run-now), Диагностика/проверка audit, Настройки (SSH публичные ключи, egress, trust roots, язык).
+- В настройках агента есть сетевой allowlist (`host:port` или `*` для всех хостов/портов), применяемый через root-owned override и новый capability token; для `a-assistant` и `a-app-manager` по умолчанию действует `*`, если override не задан; bash остаётся без сети.
+- Подписанные пакетные/встроенные агенты сохраняют проверенный манифест как основу доверия; изменения оператора (цель, лимиты, пути, доступ, окно, модель/инструменты) хранятся как root-owned override в state (`agent-overrides`, `agent-network`) с audit и применяются после перезапуска.
+- Каталоги RU/EN проверяются `scripts/check-i18n.py`; Playwright-гейт: `make ui-stage4-test`; guest-гейт API-контрактов: `tests/arm64/run_gate.sh tests/release/ui_api.py` (или `make arm64-ui-api-test` / `make docker-ui-api-test`).
+

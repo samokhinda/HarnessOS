@@ -42,6 +42,21 @@ const assert = (cond, message) => {
   await mcpFrame.waitForFunction(() => window.__rpc && window.__rpc[2], null, { timeout: 5000 });
   const bridge = await mcpFrame.evaluate(() => window.__rpc[2]);
   assert(JSON.stringify(bridge).includes('mcp hello'), 'MCP tools/call bridge failed: ' + JSON.stringify(bridge));
+  // A gated MCP tool creates an operator approval; confirming it delivers the
+  // tool result back into the iframe instead of leaving it stuck on
+  // "approval_required" while the console queue is empty.
+  await mcpFrame.evaluate(() => {
+    parent.postMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call',
+      params: { name: 'http.fetch', arguments: { url: 'https://wttr.in/Novorossiysk?format=j1' } } }, '*');
+  });
+  const mcpApproval = page.locator('#agentApps .agent-app-result .approval-card');
+  await mcpApproval.waitFor({ timeout: 5000 });
+  assert((await mcpApproval.innerText()).includes('http.fetch'), 'MCP approval card must name the tool');
+  await mcpApproval.locator('.approval-actions button.primary').click();
+  await mcpFrame.waitForFunction(() => window.__rpc && window.__rpc[3], null, { timeout: 5000 });
+  const approved = await mcpFrame.evaluate(() => window.__rpc[3]);
+  assert(JSON.stringify(approved).includes('approved from card'), 'approved MCP tool result was not delivered: ' + JSON.stringify(approved));
+  assert(await page.locator('#agentApps .agent-app-result .approval-card').count() === 0, 'MCP approval card must clear after approval');
   // Wizard: A2UI mode + template + validate against the host contract.
   // The create button now lives on the System → Agents tab.
   await page.click('.view-tab[data-view-target=system]');

@@ -56,6 +56,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const BROKER_SOCKET: &str = "/run/harness/ui-broker.sock";
 const CONTROL_SOCKET: &str = "/run/harness/control.sock";
@@ -69,7 +71,6 @@ const LLMGW_CONFIG: &str = "/etc/llmgw.json";
 const MODELS_DIR: &str = "/models";
 const HARNESSCTL: &str = "/usr/lib/harness/harnessctl";
 const AUDIT_LOG: &str = "/var/lib/harness/audit.jsonl";
-const AGENTS_DIR: &str = "/var/lib/harness/agents";
 /// Transcripts are append-only JSONL; the UI only ever needs the tail.
 const MAX_TRANSCRIPT_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_EVENTS: usize = 200;
@@ -95,6 +96,19 @@ const MAX_AUDIT_EVENTS: usize = 500;
 /// OCI packages: one fixed directory, one trust key (harnessd picks the oci
 /// key when present and falls back to the agent key).
 const PACKAGE_DIR: &str = "/var/lib/harness/packages";
+const TOOL_SYSTEM_DIR: &str = "/usr/lib/harness/tools";
+const TOOL_USER_DIR: &str = "/var/lib/harness/tools";
+const RUNTIME_USER_DIR: &str = "/var/lib/harness/runtimes";
+const EFFORT_LEVELS: [&str; 3] = ["low", "medium", "high"];
+/// Public SSH key sources. Only public-key lines are returned; private key
+/// material is never read into the response.
+const SSH_AUTHORIZED_KEY_FILES: [&str; 3] = [
+    "/root/.ssh/authorized_keys",
+    "/home/harness-agent/.ssh/authorized_keys",
+    "/var/lib/harness/ssh/authorized_keys",
+];
+const MAX_SSH_KEYS: usize = 64;
+const MAX_SSH_KEY_LINE: usize = 2048;
 /// Direct tool calls: arguments are JSON for one call, never a payload.
 const MAX_TOOL_ARGS_BYTES: usize = 4096;
 const UI_UID: u32 = 60_043;
@@ -319,7 +333,10 @@ fn stream_agent(mut client: UnixStream, request: &Value) -> std::io::Result<()> 
         };
         client.write_all(format!("{value}\n").as_bytes())?;
         client.flush()?;
-        if value.get("event").and_then(Value::as_str) == Some("final") {
+        if matches!(
+            value.get("event").and_then(Value::as_str),
+            Some("final" | "cancelled")
+        ) {
             break;
         }
     }
@@ -465,6 +482,34 @@ fn handle_line(line: &str) -> String {
             Ok(value) => ok(id, value),
             Err(err) => error(id, -32000, err),
         },
+        "agent.network.get" => match control_params(
+            "agent.network.get",
+            request.get("params").cloned().unwrap_or_else(|| json!({})),
+            std::time::Duration::from_secs(15),
+        ) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "agent.network.set" => match control_params(
+            "agent.network.set",
+            request.get("params").cloned().unwrap_or_else(|| json!({})),
+            std::time::Duration::from_secs(30),
+        ) {
+            Ok(value) => {
+                if let Ok(audit) = harnessos_audit::AuditLog::open(Path::new(AUDIT_LOG)) {
+                    let _ = audit.append(
+                        "ui",
+                        "ui.agent_network",
+                        json!({
+                            "id": value.get("id").cloned().unwrap_or(Value::Null),
+                            "network": value.get("network").cloned().unwrap_or(Value::Null),
+                        }),
+                    );
+                }
+                ok(id, value)
+            }
+            Err(err) => error(id, -32000, err),
+        },
         "agent.update" => agent_mutate(id, "agent.update", request.get("params")),
         "agent.tools" => {
             match control_params("agent.tools", json!({}), std::time::Duration::from_secs(15)) {
@@ -588,6 +633,29 @@ fn handle_line(line: &str) -> String {
             }
             Err(err) => error(id, -32000, err),
         },
+        // Stage 4 chat parity: transcript statistics, per-session goal and
+        // options. All three validate the agent/session pair here; writes are
+        // atomic and audited.
+        "session.stats" => match session_stats(request.get("params")) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "session.goal.get" => match session_goal_get(request.get("params")) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "session.goal.set" => match session_goal_set(request.get("params")) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "session.options.get" => match session_options_get(request.get("params")) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "session.options.set" => match session_options_set(request.get("params")) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
         // Read-only transcript access: the chat history lives in
         // `<agents>/<id>/transcripts/<session>.jsonl` (root-owned state).
         "agent.sessions" => match agent_sessions(request.get("params")) {
@@ -598,6 +666,57 @@ fn handle_line(line: &str) -> String {
             Ok(value) => ok(id, value),
             Err(err) => error(id, -32000, err),
         },
+        // Read-only trust/package/service/schedule surfaces for Stage 4.
+        "ssh.status" => match ssh_status() {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "trust.status" | "trust.list" => {
+            match control_params(method, json!({}), std::time::Duration::from_secs(3)) {
+                Ok(value) => ok(id, value),
+                Err(err) => error(id, -32000, err),
+            }
+        }
+        "audit.verify" => match audit_verify() {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "packages.list" => match packages_list() {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "packages.verify" => match packages_verify(request.get("params")) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "packages.install" | "packages.update" | "packages.remove" | "packages.rollback" => {
+            match package_mutate(method, request.get("params")) {
+                Ok(value) => ok(id, value),
+                Err(err) => error(id, -32000, err),
+            }
+        }
+        "schedule.list" | "schedule.status" | "schedule.run-now" | "schedule.create"
+        | "schedule.toggle" | "schedule.remove" => {
+            match schedule_call(method, request.get("params")) {
+                Ok(value) => ok(id, value),
+                Err(err) => error(id, -32000, err),
+            }
+        }
+        "services.list" => match services_list() {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "services.log" => match service_log_tail(request.get("params")) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "service.start" | "service.stop" | "service.restart" | "services.start"
+        | "services.stop" | "services.restart" => {
+            match service_lifecycle(method, request.get("params")) {
+                Ok(value) => ok(id, value),
+                Err(err) => error(id, -32000, err),
+            }
+        }
         // Read-only administration surfaces: service logs, the audit chain and
         // the parsed harness.toml. Nothing here writes to the OS.
         "logs.list" => match logs() {
@@ -644,15 +763,20 @@ fn handle_line(line: &str) -> String {
         },
         // Composer access mode for the current conversation. The mode is
         // checked in agentd after the policy pipeline; Full only skips the
-        // human approval gate, never a Deny.
-        "agent.access" => match agent_rpc(
-            "set_access",
-            request.get("params").cloned().unwrap_or_else(|| json!({})),
-            std::time::Duration::from_secs(5),
-        ) {
+        // human approval gate, never a Deny. Full requires an explicit
+        // acknowledge flag from the operator and every change is audited.
+        "agent.access" => match agent_access(request.get("params")) {
             Ok(value) => ok(id, value),
             Err(err) => error(id, -32000, err),
         },
+        // Server-side run cancellation. The broker resolves the per-agent
+        // socket and asks agentd to flip the active run flag.
+        "agui.cancel" | "agent.cancel" | "session.cancel" => {
+            match agui_cancel(request.get("params")) {
+                Ok(value) => ok(id, value),
+                Err(err) => error(id, -32000, err),
+            }
+        }
         // One direct tool call for the operator. Approval-gated tools are
         // refused by agentd: the UI never approves, it only shows the hint.
         "tool.call" => match tool_call(request.get("params")) {
@@ -1627,7 +1751,7 @@ fn agent_dir(params: Option<&Value>) -> Result<(String, PathBuf), String> {
     if !valid_id(id) {
         return Err(format!("invalid agent id '{id}'"));
     }
-    Ok((id.to_string(), Path::new(AGENTS_DIR).join(id)))
+    Ok((id.to_string(), agents_root().join(id)))
 }
 
 fn valid_session(session: &str) -> bool {
@@ -1790,6 +1914,1585 @@ fn read_transcript_tail(path: &Path, limit: usize) -> Result<(Vec<Value>, u64, b
     let dropped = events.len().saturating_sub(limit);
     let tail: Vec<Value> = events.split_off(dropped);
     Ok((tail, total, truncated || dropped > 0))
+}
+
+fn state_lock() -> &'static Mutex<()> {
+    static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn agents_root() -> PathBuf {
+    harnessos_llm_config::state_root().join("agents")
+}
+
+fn audit_ui(event: &str, detail: Value) {
+    if let Ok(audit) = harnessos_audit::AuditLog::open(Path::new(AUDIT_LOG)) {
+        let _ = audit.append("ui", event, detail);
+    }
+}
+
+fn goal_path(agent: &str, session: &str) -> PathBuf {
+    agents_root()
+        .join(agent)
+        .join("ui-goals")
+        .join(format!("{session}.json"))
+}
+
+fn options_path(agent: &str, session: &str) -> PathBuf {
+    agents_root()
+        .join(agent)
+        .join("ui-options")
+        .join(format!("{session}.json"))
+}
+
+fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    let temp = PathBuf::from(format!("{}.tmp", path.display()));
+    fs::write(&temp, bytes).map_err(|err| format!("write {}: {err}", temp.display()))?;
+    fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
+        .map_err(|err| format!("chmod {}: {err}", temp.display()))?;
+    fs::rename(&temp, path).map_err(|err| format!("rename {}: {err}", path.display()))
+}
+
+fn read_json_state(path: &Path) -> Result<Option<Value>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => {
+            let value: Value = serde_json::from_str(&text)
+                .map_err(|err| format!("corrupt state {}: {err}", path.display()))?;
+            if !value.is_object() {
+                return Err(format!("corrupt state {}: not an object", path.display()));
+            }
+            Ok(Some(value))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("read {}: {err}", path.display())),
+    }
+}
+
+fn agent_session_params(params: Option<&Value>, method: &str) -> Result<(String, String), String> {
+    let params = params.ok_or_else(|| format!("{method} requires params"))?;
+    let agent = params
+        .get("agent")
+        .or_else(|| params.get("id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{method} requires params.agent"))?;
+    if !valid_id(agent) {
+        return Err(format!("invalid agent id '{agent}'"));
+    }
+    let session = params
+        .get("session")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{method} requires params.session"))?;
+    if !valid_session(session) {
+        return Err(format!("invalid session id '{session}'"));
+    }
+    Ok((agent.to_string(), session.to_string()))
+}
+
+/// Read all intact transcript records. Torn or invalid lines are skipped.
+fn read_transcript_events(path: &Path) -> Result<Vec<Value>, String> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(format!("read {}: {err}", path.display())),
+    };
+    let mut events = Vec::new();
+    for line in BufReader::new(file).lines() {
+        let Ok(line) = line else { break };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+            events.push(value);
+        }
+    }
+    Ok(events)
+}
+
+#[derive(Default)]
+struct RawTranscriptStats {
+    turns: u64,
+    steps: u64,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    uncached_input: u64,
+    decode_ms: u64,
+    last_used: u64,
+    profile: Option<String>,
+    model: Option<String>,
+}
+
+fn summarize_transcript(events: &[Value]) -> RawTranscriptStats {
+    let mut stats = RawTranscriptStats::default();
+    for event in events {
+        let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let data = event.get("data").unwrap_or(&Value::Null);
+        match kind {
+            "user.message" => stats.turns += 1,
+            "session.start" => {
+                if let Some(profile) = data
+                    .get("profile")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                {
+                    stats.profile = Some(profile.to_string());
+                }
+                if let Some(model) = data
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                {
+                    stats.model = Some(model.to_string());
+                }
+            }
+            "model.response" => {
+                stats.steps += 1;
+                let input = data.get("tokens_in").and_then(Value::as_u64).unwrap_or(0);
+                let output = data.get("tokens_out").and_then(Value::as_u64).unwrap_or(0);
+                let read = data
+                    .get("cache_read_tokens")
+                    .or_else(|| data.get("cache_read"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(input);
+                let write = data
+                    .get("cache_write_tokens")
+                    .or_else(|| data.get("cache_write"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .min(input.saturating_sub(read));
+                stats.input += input;
+                stats.output += output;
+                stats.cache_read += read;
+                stats.cache_write += write;
+                stats.uncached_input += input.saturating_sub(read + write);
+                if let Some(duration) = data.get("duration_ms").and_then(Value::as_u64) {
+                    let ttft = data
+                        .get("ttft_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .min(duration);
+                    stats.decode_ms += duration - ttft;
+                }
+                stats.last_used = input;
+            }
+            _ => {}
+        }
+    }
+    stats
+}
+
+fn stats_value(
+    session: &str,
+    profile: &str,
+    model: &str,
+    window_tokens: u64,
+    stats: &RawTranscriptStats,
+) -> Value {
+    let tokens_per_second = if stats.decode_ms > 0 {
+        ((stats.output as f64 * 1000.0 / stats.decode_ms as f64) * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+    let percent = if window_tokens > 0 {
+        ((stats.last_used as f64 / window_tokens as f64) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    json!({
+        "api_version": 1,
+        "session": session,
+        "profile": profile,
+        "model": model,
+        "turns": stats.turns,
+        "steps": stats.steps,
+        "tokens": {
+            "input": stats.input,
+            "output": stats.output,
+            "uncached_input": stats.uncached_input,
+            "cache_read": stats.cache_read,
+            "cache_write": stats.cache_write,
+            "total": stats.input.saturating_add(stats.output),
+        },
+        "speed": {
+            "output_tokens": stats.output,
+            "decode_ms": stats.decode_ms,
+            "tokens_per_second": tokens_per_second,
+        },
+        "context": {
+            "used_tokens": stats.last_used,
+            "window_tokens": window_tokens,
+            "percent": percent,
+        },
+    })
+}
+
+fn profile_context_window_meta(profile: &Value) -> Option<u64> {
+    profile
+        .get("context_window")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+        .or_else(|| {
+            profile
+                .get("options")
+                .and_then(|options| options.get("context_window"))
+                .and_then(Value::as_u64)
+                .filter(|value| *value > 0)
+        })
+        .or_else(|| {
+            profile
+                .get("ctx")
+                .and_then(Value::as_u64)
+                .filter(|value| *value > 0)
+        })
+}
+
+fn profile_context_window(profile_name: &str, profile: Option<&Value>, local_ctx: u64) -> u64 {
+    let protocol = profile
+        .and_then(harnessos_llm_config::protocol_of)
+        .unwrap_or("");
+    if protocol == "local" || profile_name == "local" || profile_name.is_empty() {
+        if local_ctx > 0 {
+            local_ctx
+        } else {
+            profile.and_then(profile_context_window_meta).unwrap_or(0)
+        }
+    } else {
+        profile.and_then(profile_context_window_meta).unwrap_or(0)
+    }
+}
+
+fn profile_supports_effort(profile: Option<&Value>) -> bool {
+    let Some(profile) = profile else {
+        return false;
+    };
+    matches!(
+        harnessos_llm_config::protocol_of(profile),
+        Some("openai" | "anthropic" | "gemini")
+    )
+}
+
+fn effort_options() -> Value {
+    json!({"effort_levels": ["default", "low", "medium", "high"]})
+}
+
+fn local_config() -> Option<harnessos_config::Config> {
+    fs::read_to_string(CONFIG_FILE)
+        .ok()
+        .and_then(|text| harnessos_config::parse(&text).ok())
+}
+
+fn profile_model_name(
+    profile_name: &str,
+    profile: Option<&Value>,
+    effective: Option<&harnessos_llm_config::Effective>,
+    local: Option<&harnessos_config::Config>,
+) -> String {
+    let protocol = profile
+        .and_then(harnessos_llm_config::protocol_of)
+        .unwrap_or(if profile_name == "local" { "local" } else { "" });
+    if protocol == "local" {
+        return local
+            .map(|config| config.model.name.clone())
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                profile
+                    .and_then(|p| p["model"].as_str())
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_default();
+    }
+    profile
+        .and_then(|p| p["model"].as_str())
+        .map(ToString::to_string)
+        .or_else(|| {
+            effective.and_then(|effective| {
+                effective
+                    .active_installed(&harnessos_llm_config::local_model_path())
+                    .and_then(|name| effective.profile(&name).cloned())
+                    .and_then(|p| p["model"].as_str().map(ToString::to_string))
+            })
+        })
+        .unwrap_or_default()
+}
+
+fn fallback_agent_profile(
+    state_root: &Path,
+    agent: &str,
+    effective: Option<&harnessos_llm_config::Effective>,
+) -> String {
+    harnessos_llm_config::read_agent_default_profile(state_root, agent)
+        .or_else(|| {
+            effective.and_then(|effective| {
+                effective.active_installed(&harnessos_llm_config::local_model_path())
+            })
+        })
+        .unwrap_or_default()
+}
+
+fn session_stats(params: Option<&Value>) -> Result<Value, String> {
+    let (agent, session) = agent_session_params(params, "session.stats")?;
+    let dir = agents_root().join(&agent);
+    let path = dir.join("transcripts").join(format!("{session}.jsonl"));
+    let events = read_transcript_events(&path)?;
+    let stats = summarize_transcript(&events);
+    let effective = harnessos_llm_config::load(LLMGW_CONFIG).ok();
+    let local = local_config();
+    let state_root = harnessos_llm_config::state_root();
+    let fallback_profile = harnessos_llm_config::read_session_model(&state_root, &agent, &session)
+        .map(|model| model.profile)
+        .or_else(|| harnessos_llm_config::read_agent_default_profile(&state_root, &agent))
+        .or_else(|| {
+            effective.as_ref().and_then(|effective| {
+                effective.active_installed(&harnessos_llm_config::local_model_path())
+            })
+        })
+        .unwrap_or_default();
+    let profile = stats
+        .profile
+        .clone()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(fallback_profile);
+    let profile_value = effective
+        .as_ref()
+        .and_then(|effective| effective.profile(&profile));
+    let local_ctx = local.as_ref().map(|config| config.model.ctx).unwrap_or(0);
+    let window = profile_context_window(&profile, profile_value, local_ctx);
+    let model = stats
+        .model
+        .clone()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            profile_model_name(&profile, profile_value, effective.as_ref(), local.as_ref())
+        });
+    Ok(stats_value(&session, &profile, &model, window, &stats))
+}
+
+fn goal_defaults(goal: &mut Value, now: u64) {
+    let Some(object) = goal.as_object_mut() else {
+        return;
+    };
+    object
+        .entry("id".to_string())
+        .or_insert_with(|| json!(format!("goal-{now}-{}", std::process::id())));
+    object
+        .entry("status".to_string())
+        .or_insert_with(|| json!("active"));
+    object
+        .entry("phase".to_string())
+        .or_insert_with(|| json!("execute"));
+    object
+        .entry("kind".to_string())
+        .or_insert_with(|| json!("user"));
+    object
+        .entry("progress_done".to_string())
+        .or_insert_with(|| json!(0));
+    object
+        .entry("progress_total".to_string())
+        .or_insert_with(|| json!(0));
+    object
+        .entry("updated_ms".to_string())
+        .or_insert_with(|| json!(now));
+}
+
+fn validate_goal_text(label: &str, value: &str, max_chars: usize) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("goal {label} must not be empty"));
+    }
+    if value.contains('\0') {
+        return Err(format!("goal {label} must not contain NUL"));
+    }
+    if value.chars().count() > max_chars {
+        return Err(format!("goal {label} is too long (max {max_chars} chars)"));
+    }
+    Ok(())
+}
+
+fn apply_goal_action(
+    existing: Option<Value>,
+    params: &Value,
+    now: u64,
+) -> Result<Option<Value>, String> {
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("update");
+    match action {
+        "update" => {
+            let mut goal = match existing {
+                Some(goal) => goal,
+                None => json!({
+                    "id": format!("goal-{now}-{}", std::process::id()),
+                    "objective": "",
+                    "status": "active",
+                    "phase": "execute",
+                    "kind": "user",
+                    "progress_done": 0,
+                    "progress_total": 0,
+                    "updated_ms": now,
+                }),
+            };
+            if let Some(objective) = params.get("objective") {
+                let objective = objective
+                    .as_str()
+                    .ok_or_else(|| "goal objective must be a string".to_string())?;
+                validate_goal_text("objective", objective, 2000)?;
+                goal["objective"] = json!(objective);
+            }
+            if goal
+                .get("objective")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
+                return Err("goal update requires a non-empty objective".to_string());
+            }
+            if let Some(phase) = params.get("phase") {
+                let phase = phase
+                    .as_str()
+                    .ok_or_else(|| "goal phase must be a string".to_string())?;
+                validate_goal_text("phase", phase, 64)?;
+                goal["phase"] = json!(phase);
+            }
+            if let Some(kind) = params.get("kind") {
+                let kind = kind
+                    .as_str()
+                    .ok_or_else(|| "goal kind must be a string".to_string())?;
+                validate_goal_text("kind", kind, 64)?;
+                goal["kind"] = json!(kind);
+            }
+            if let Some(done) = params.get("progress_done") {
+                goal["progress_done"] = json!(done.as_u64().ok_or_else(|| {
+                    "goal progress_done must be a non-negative integer".to_string()
+                })?);
+            }
+            if let Some(total) = params.get("progress_total") {
+                goal["progress_total"] = json!(total.as_u64().ok_or_else(|| {
+                    "goal progress_total must be a non-negative integer".to_string()
+                })?);
+            }
+            let done = goal["progress_done"].as_u64().unwrap_or(0);
+            let total = goal["progress_total"].as_u64().unwrap_or(0);
+            if total > 0 && done > total {
+                return Err("goal progress_done cannot exceed progress_total".to_string());
+            }
+            if params.get("status").is_some() {
+                let status = params.get("status").and_then(Value::as_str).unwrap_or("");
+                if !matches!(status, "active" | "paused" | "blocked") {
+                    return Err("goal status must be active, paused or blocked".to_string());
+                }
+                goal["status"] = json!(status);
+            }
+            goal_defaults(&mut goal, now);
+            if goal["status"].as_str().unwrap_or("").is_empty() {
+                goal["status"] = json!("active");
+            }
+            goal["updated_ms"] = json!(now);
+            Ok(Some(goal))
+        }
+        "pause" | "resume" => {
+            let mut goal = existing.ok_or_else(|| format!("no goal to {action}"))?;
+            goal_defaults(&mut goal, now);
+            goal["status"] = json!(if action == "pause" {
+                "paused"
+            } else {
+                "active"
+            });
+            goal["updated_ms"] = json!(now);
+            Ok(Some(goal))
+        }
+        "clear" => Ok(None),
+        other => Err(format!(
+            "unknown goal action '{other}' (update|pause|resume|clear)"
+        )),
+    }
+}
+
+fn session_goal_get(params: Option<&Value>) -> Result<Value, String> {
+    let (agent, session) = agent_session_params(params, "session.goal.get")?;
+    let goal = read_json_state(&goal_path(&agent, &session))?;
+    Ok(json!({"api_version": 1, "goal": goal}))
+}
+
+fn session_goal_set(params: Option<&Value>) -> Result<Value, String> {
+    let params = params.ok_or_else(|| "session.goal.set requires params".to_string())?;
+    let (agent, session) = agent_session_params(Some(params), "session.goal.set")?;
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("update")
+        .to_string();
+    let path = goal_path(&agent, &session);
+    let _guard = state_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let existing = read_json_state(&path)?;
+    let goal = apply_goal_action(existing, params, now_ms())?;
+    match &goal {
+        Some(goal) => {
+            write_private_atomic(&path, format!("{}\n", goal).as_bytes())?;
+            audit_ui(
+                "ui.session_goal",
+                json!({
+                    "agent": agent,
+                    "session": session,
+                    "action": action,
+                    "status": goal.get("status").cloned().unwrap_or(Value::Null),
+                }),
+            );
+        }
+        None => {
+            if path.exists() {
+                fs::remove_file(&path)
+                    .map_err(|err| format!("remove {}: {err}", path.display()))?;
+            }
+            audit_ui(
+                "ui.session_goal",
+                json!({"agent": agent, "session": session, "action": action}),
+            );
+        }
+    }
+    Ok(json!({"api_version": 1, "goal": goal}))
+}
+
+fn validate_effort_value(value: &Value, supported: bool, profile: &str) -> Result<Value, String> {
+    match value {
+        Value::Null => Ok(Value::Null),
+        Value::String(text) => {
+            let text = text.trim();
+            if text.is_empty() || text == "default" {
+                Ok(Value::Null)
+            } else if !supported {
+                Err(format!("effort is not supported by profile '{profile}'"))
+            } else if !EFFORT_LEVELS.contains(&text) {
+                Err(format!("invalid effort '{text}' (default|low|medium|high)"))
+            } else {
+                Ok(Value::String(text.to_string()))
+            }
+        }
+        _ => Err("effort must be a string or null".to_string()),
+    }
+}
+
+fn default_options() -> Value {
+    json!({
+        // Reasoning-capable profiles default to medium; unsupported profiles
+        // are normalized to null by session_options_get.
+        "effort": "medium",
+        "team_enabled": false,
+        "model": "",
+        "profile": "",
+    })
+}
+
+fn normalize_options(value: Value) -> Value {
+    let mut out = default_options();
+    if let Some(object) = value.as_object() {
+        if let Some(effort) = object.get("effort") {
+            out["effort"] = if effort.is_null() {
+                Value::Null
+            } else if let Some(effort) = effort.as_str() {
+                match effort {
+                    "" | "default" => Value::Null,
+                    other => json!(other),
+                }
+            } else {
+                Value::Null
+            };
+        }
+        out["team_enabled"] = json!(object
+            .get("team_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false));
+        for field in ["model", "profile"] {
+            out[field] = json!(object.get(field).and_then(Value::as_str).unwrap_or(""));
+        }
+    }
+    out
+}
+
+fn read_options(path: &Path) -> Result<Value, String> {
+    Ok(read_json_state(path)?
+        .map(normalize_options)
+        .unwrap_or_else(default_options))
+}
+
+fn resolve_profile_for_model(
+    model: &str,
+    effective: Option<&harnessos_llm_config::Effective>,
+    current: &str,
+    local: Option<&harnessos_config::Config>,
+) -> Result<String, String> {
+    if let Some(effective) = effective {
+        if effective.profile(model).is_some() {
+            return Ok(model.to_string());
+        }
+        if let Some(profile) = effective.profile(current) {
+            if profile["model"].as_str() == Some(model) {
+                return Ok(current.to_string());
+            }
+        }
+        for (name, profile) in &effective.profiles {
+            if profile["model"].as_str() == Some(model) {
+                return Ok(name.clone());
+            }
+        }
+    }
+    if let Some(local) = local {
+        if local.model.name == model {
+            return Ok("local".to_string());
+        }
+    }
+    Err(format!("unknown model or profile '{model}'"))
+}
+
+fn session_options_get(params: Option<&Value>) -> Result<Value, String> {
+    let (agent, session) = agent_session_params(params, "session.options.get")?;
+    let stored = read_options(&options_path(&agent, &session))?;
+    let effective = harnessos_llm_config::load(LLMGW_CONFIG).ok();
+    let local = local_config();
+    let state_root = harnessos_llm_config::state_root();
+    let session_profile = harnessos_llm_config::read_session_model(&state_root, &agent, &session)
+        .map(|model| model.profile)
+        .filter(|profile| !profile.is_empty());
+    let stored_profile = stored["profile"].as_str().unwrap_or("").to_string();
+    let profile = session_profile
+        .or_else(|| (!stored_profile.is_empty()).then_some(stored_profile))
+        .unwrap_or_else(|| fallback_agent_profile(&state_root, &agent, effective.as_ref()));
+    let profile_value = effective
+        .as_ref()
+        .and_then(|effective| effective.profile(&profile));
+    let model = if profile.is_empty() {
+        stored["model"].as_str().unwrap_or("").to_string()
+    } else {
+        profile_model_name(&profile, profile_value, effective.as_ref(), local.as_ref())
+    };
+    let supported = profile_supports_effort(profile_value);
+    let effort = if supported {
+        stored["effort"].clone()
+    } else {
+        Value::Null
+    };
+    Ok(json!({
+        "api_version": 1,
+        "effort": effort,
+        "team_enabled": stored["team_enabled"].as_bool().unwrap_or(false),
+        "model": model,
+        "profile": profile,
+    }))
+}
+
+fn session_options_set(params: Option<&Value>) -> Result<Value, String> {
+    let params = params.ok_or_else(|| "session.options.set requires params".to_string())?;
+    let (agent, session) = agent_session_params(Some(params), "session.options.set")?;
+    let effective = harnessos_llm_config::load(LLMGW_CONFIG).ok();
+    let local = local_config();
+    let state_root = harnessos_llm_config::state_root();
+    let path = options_path(&agent, &session);
+    let _guard = state_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut stored = read_options(&path)?;
+    let session_profile = harnessos_llm_config::read_session_model(&state_root, &agent, &session)
+        .map(|model| model.profile)
+        .filter(|profile| !profile.is_empty());
+    let current_profile = session_profile
+        .or_else(|| {
+            let stored_profile = stored["profile"].as_str().unwrap_or("");
+            (!stored_profile.is_empty()).then(|| stored_profile.to_string())
+        })
+        .unwrap_or_else(|| fallback_agent_profile(&state_root, &agent, effective.as_ref()));
+
+    let requested_profile = if let Some(profile) = params
+        .get("profile")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|profile| !profile.is_empty())
+    {
+        if !valid_profile_name(profile) {
+            return Err(format!("invalid profile name '{profile}'"));
+        }
+        Some(profile.to_string())
+    } else if let Some(model) = params
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+    {
+        Some(resolve_profile_for_model(
+            model,
+            effective.as_ref(),
+            &current_profile,
+            local.as_ref(),
+        )?)
+    } else {
+        None
+    };
+    let profile = requested_profile
+        .clone()
+        .unwrap_or_else(|| current_profile.clone());
+    let profile_value = effective
+        .as_ref()
+        .and_then(|effective| effective.profile(&profile));
+    // Validate everything before persisting the session model so a rejected
+    // effort/team value cannot leave a half-applied profile change.
+    let supported = profile_supports_effort(profile_value);
+    let effort = if let Some(value) = params.get("effort") {
+        validate_effort_value(value, supported, &profile)?
+    } else if supported {
+        stored["effort"].clone()
+    } else {
+        Value::Null
+    };
+    let team_enabled = if let Some(value) = params.get("team_enabled") {
+        value
+            .as_bool()
+            .ok_or_else(|| "team_enabled must be a boolean".to_string())?
+    } else {
+        stored["team_enabled"].as_bool().unwrap_or(false)
+    };
+    let model = if profile.is_empty() {
+        stored["model"].as_str().unwrap_or("").to_string()
+    } else {
+        profile_model_name(&profile, profile_value, effective.as_ref(), local.as_ref())
+    };
+    if let Some(profile) = requested_profile.as_deref() {
+        control_params(
+            "session.model.set",
+            json!({"agent": agent, "session": session, "profile": profile}),
+            std::time::Duration::from_secs(15),
+        )?;
+    }
+    let state = json!({
+        "effort": effort,
+        "team_enabled": team_enabled,
+        "model": model,
+        "profile": profile,
+    });
+    write_private_atomic(&path, format!("{}\n", state).as_bytes())?;
+    stored = state;
+    audit_ui(
+        "ui.session_options",
+        json!({
+            "agent": agent,
+            "session": session,
+            "effort": stored["effort"],
+            "team_enabled": stored["team_enabled"],
+            "model": stored["model"],
+            "profile": stored["profile"],
+        }),
+    );
+    Ok(json!({
+        "api_version": 1,
+        "effort": stored["effort"],
+        "team_enabled": stored["team_enabled"],
+        "model": stored["model"],
+        "profile": stored["profile"],
+    }))
+}
+
+fn agent_access(params: Option<&Value>) -> Result<Value, String> {
+    let params = params.ok_or_else(|| "agent.access requires params".to_string())?;
+    let access = params
+        .get("access")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "agent.access requires params.access".to_string())?;
+    if !matches!(access, "read-only" | "workspace" | "full") {
+        return Err(format!("unknown access mode '{access}'"));
+    }
+    if access == "full" && params.get("acknowledge").and_then(Value::as_bool) != Some(true) {
+        return Err("ack_required: full access requires acknowledge:true".to_string());
+    }
+    let session = params
+        .get("session")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "agent.access requires params.session".to_string())?;
+    if !valid_session(session) {
+        return Err(format!("invalid session id '{session}'"));
+    }
+    let agent = params
+        .get("agent")
+        .or_else(|| params.get("id"))
+        .and_then(Value::as_str);
+    if let Some(agent) = agent {
+        if !valid_id(agent) {
+            return Err(format!("invalid agent id '{agent}'"));
+        }
+    }
+    let socket = agent_socket_for(agent)?;
+    let mut rpc_params = json!({"session": session, "access": access});
+    if let Some(agent) = agent {
+        rpc_params["id"] = json!(agent);
+    }
+    let mut result = agent_rpc_socket(
+        &socket,
+        "set_access",
+        rpc_params,
+        std::time::Duration::from_secs(5),
+    )?;
+    if let Some(object) = result.as_object_mut() {
+        object.insert("api_version".to_string(), json!(1));
+    }
+    audit_ui(
+        "ui.access",
+        json!({
+            "agent": agent,
+            "session": session,
+            "access": access,
+            "acknowledged": access == "full",
+        }),
+    );
+    Ok(result)
+}
+
+fn agui_cancel(params: Option<&Value>) -> Result<Value, String> {
+    let params = params.ok_or_else(|| "agui.cancel requires params".to_string())?;
+    let session = params
+        .get("session")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "agui.cancel requires params.session".to_string())?;
+    if !valid_session(session) {
+        return Err(format!("invalid session id '{session}'"));
+    }
+    let agent = params
+        .get("agent")
+        .or_else(|| params.get("id"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .or_else(default_agent_id)
+        .unwrap_or_else(|| "a-assistant".to_string());
+    if !valid_id(&agent) {
+        return Err(format!("invalid agent id '{agent}'"));
+    }
+    let socket = agent_chat_socket(Some(&agent))?;
+    let result = agent_rpc_socket(
+        &socket,
+        "session.cancel",
+        json!({"session": session}),
+        std::time::Duration::from_secs(5),
+    );
+    let result = match result {
+        Ok(value) => value,
+        Err(err) => {
+            // An unavailable agent simply has nothing to cancel.
+            if err.contains("agent unavailable") {
+                json!({"cancelled": false, "session": session})
+            } else {
+                return Err(err);
+            }
+        }
+    };
+    let cancelled = result
+        .get("cancelled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    audit_ui(
+        "ui.cancel",
+        json!({"agent": agent, "session": session, "cancelled": cancelled}),
+    );
+    Ok(json!({"api_version": 1, "cancelled": cancelled, "session": session}))
+}
+
+/// Collect public-key lines from the fixed authorized_keys paths. Anything
+/// that looks like private key material is rejected, duplicates are removed
+/// and the result is bounded.
+fn sanitize_authorized_keys(text: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.len() > MAX_SSH_KEY_LINE {
+            continue;
+        }
+        if line.to_ascii_uppercase().contains("PRIVATE KEY") {
+            continue;
+        }
+        let looks_public = line.split_whitespace().any(|token| {
+            token.starts_with("ssh-") || token.starts_with("ecdsa-") || token.starts_with("sk-")
+        });
+        if !looks_public {
+            continue;
+        }
+        if !keys.iter().any(|existing| existing == line) {
+            keys.push(line.to_string());
+            if keys.len() >= MAX_SSH_KEYS {
+                break;
+            }
+        }
+    }
+    keys
+}
+
+fn ssh_status() -> Result<Value, String> {
+    let mut keys: Vec<String> = Vec::new();
+    for path in SSH_AUTHORIZED_KEY_FILES {
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        if text.len() > 256 * 1024 {
+            continue;
+        }
+        for key in sanitize_authorized_keys(&text) {
+            if !keys.iter().any(|existing| existing == &key) && keys.len() < MAX_SSH_KEYS {
+                keys.push(key);
+            }
+        }
+    }
+    let sshd_state = control_params("status", json!({}), std::time::Duration::from_secs(2))
+        .ok()
+        .and_then(|status| {
+            status
+                .get("services")
+                .and_then(Value::as_array)
+                .and_then(|services| {
+                    services
+                        .iter()
+                        .find(|service| service.get("name").and_then(Value::as_str) == Some("sshd"))
+                })
+                .and_then(|service| service.get("state").and_then(Value::as_str))
+                .map(ToString::to_string)
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    Ok(json!({
+        "sshd_state": sshd_state,
+        "authorized_keys": keys,
+        "instruction": "Публичный ключ передаётся при установке (--ssh-key-file); приватные ключи не показываются.",
+    }))
+}
+
+fn audit_verify() -> Result<Value, String> {
+    let path = Path::new(AUDIT_LOG);
+    if !path.exists() {
+        return Ok(json!({"ok": true, "events": 0, "error": Value::Null}));
+    }
+    let report = harnessos_audit::verify(path)?;
+    Ok(json!({
+        "ok": report.ok,
+        "events": report.events,
+        "error": report.error,
+    }))
+}
+
+fn packages_list() -> Result<Value, String> {
+    let agent_catalog = control_params("app.list", json!({}), std::time::Duration::from_secs(5))?;
+    let runtime_status = control_params(
+        "runtime.status",
+        json!({}),
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap_or_else(|_| json!({"runtimes": {}}));
+    Ok(package_inventory(
+        &agent_catalog,
+        &runtime_status,
+        Path::new(TOOL_SYSTEM_DIR),
+        Path::new(TOOL_USER_DIR),
+        Path::new(RUNTIME_USER_DIR),
+    ))
+}
+
+fn safe_package_part(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && value != "."
+        && value != ".."
+        && !value.starts_with('.')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+'))
+}
+
+fn read_package_meta(path: &Path) -> Option<Value> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value.is_object().then_some(value)
+}
+
+fn tool_version(dir: &Path) -> String {
+    let Ok(text) = fs::read_to_string(dir.join("tool.toml")) else {
+        return String::new();
+    };
+    for line in text.lines().take(200) {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("version") {
+            if let Some((_, value)) = rest.split_once('=') {
+                return value
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn inventory_entry(
+    kind: &str,
+    name: &str,
+    version: &str,
+    installed: bool,
+    meta: Option<&Value>,
+    source: &str,
+) -> Value {
+    json!({
+        "kind": kind,
+        "name": name,
+        "version": if version.is_empty() {
+            meta.and_then(|m| m.get("version").and_then(Value::as_str)).unwrap_or("")
+        } else {
+            version
+        },
+        "installed": installed,
+        "digest": meta.and_then(|m| m.get("digest").cloned()).unwrap_or(Value::Null),
+        "key_id": meta.and_then(|m| m.get("key_id").cloned()).unwrap_or(Value::Null),
+        "valid": true,
+        "error": Value::Null,
+        "source": source,
+    })
+}
+
+fn package_inventory(
+    agent_catalog: &Value,
+    runtime_status: &Value,
+    tool_system: &Path,
+    tool_user: &Path,
+    runtime_root: &Path,
+) -> Value {
+    let mut packages: Vec<Value> = Vec::new();
+    if let Some(rows) = agent_catalog.get("installed").and_then(Value::as_array) {
+        for row in rows {
+            let name = row
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| row.get("id").and_then(Value::as_str))
+                .unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            packages.push(json!({
+                "kind": "agent",
+                "name": name,
+                "version": row.get("version").cloned().unwrap_or(Value::Null),
+                "installed": true,
+                "digest": row.get("digest").cloned().unwrap_or(Value::Null),
+                "key_id": row.get("key_id").cloned().unwrap_or(Value::Null),
+                "valid": true,
+                "error": Value::Null,
+                "trust": row.get("trust").cloned().unwrap_or(Value::Null),
+                "source": "installed",
+            }));
+        }
+    }
+    if let Some(rows) = agent_catalog.get("packages").and_then(Value::as_array) {
+        for row in rows {
+            let name = row.get("name").and_then(Value::as_str).unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            packages.push(json!({
+                "kind": "agent",
+                "name": name,
+                "version": row.get("version").cloned().unwrap_or(Value::Null),
+                "installed": row.get("installed").and_then(Value::as_bool).unwrap_or(false),
+                "digest": row.get("digest").cloned().unwrap_or(Value::Null),
+                "key_id": row.get("key_id").cloned().unwrap_or(Value::Null),
+                "valid": row.get("valid").and_then(Value::as_bool).unwrap_or(false),
+                "error": row.get("error").cloned().unwrap_or(Value::Null),
+                "trust": row.get("trust").cloned().unwrap_or(Value::Null),
+                "source": "package",
+            }));
+        }
+    }
+    for (root, source) in [(tool_system, "system"), (tool_user, "user")] {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !safe_package_part(&name) {
+                continue;
+            }
+            let dir = entry.path();
+            if !dir.is_dir() || !dir.join("tool.toml").is_file() {
+                continue;
+            }
+            let meta = read_package_meta(&dir.join(".package.json"));
+            let version = tool_version(&dir);
+            packages.push(inventory_entry(
+                "tool",
+                meta.as_ref()
+                    .and_then(|m| m.get("name").and_then(Value::as_str))
+                    .unwrap_or(&name),
+                &version,
+                true,
+                meta.as_ref(),
+                source,
+            ));
+        }
+    }
+    if let Some(runtimes) = runtime_status.get("runtimes").and_then(Value::as_object) {
+        for (name, versions) in runtimes {
+            if !safe_package_part(name) {
+                continue;
+            }
+            for version in versions
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if !safe_package_part(version) {
+                    continue;
+                }
+                let meta =
+                    read_package_meta(&runtime_root.join(name).join(version).join(".package.json"));
+                packages.push(inventory_entry(
+                    "runtime",
+                    name,
+                    version,
+                    true,
+                    meta.as_ref(),
+                    "user",
+                ));
+            }
+        }
+    }
+    let invalid = packages
+        .iter()
+        .filter(|entry| entry.get("valid").and_then(Value::as_bool) == Some(false))
+        .count();
+    let installed = packages
+        .iter()
+        .filter(|entry| entry.get("installed").and_then(Value::as_bool) == Some(true))
+        .count();
+    packages.sort_by(|left, right| {
+        let key = |row: &Value| {
+            format!(
+                "{}:{}",
+                row.get("kind").and_then(Value::as_str).unwrap_or(""),
+                row.get("name").and_then(Value::as_str).unwrap_or("")
+            )
+        };
+        key(left).cmp(&key(right))
+    });
+    json!({
+        "packages": packages,
+        "counts": {"installed": installed, "invalid": invalid, "total": packages.len()},
+        "trust": agent_catalog.get("trust").cloned().unwrap_or(Value::Null),
+        "trust_keys": agent_catalog.get("trust_keys").cloned().unwrap_or_else(|| json!([])),
+    })
+}
+
+fn package_verify_failed(err: String) -> String {
+    if err.contains("package verify [") {
+        err
+    } else {
+        format!("package verify [invalid]: {err}")
+    }
+}
+
+fn package_path_param(params: &Value) -> Result<Option<String>, String> {
+    let Some(path) = params.get("path").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let path = path.trim();
+    if path.is_empty() || path.len() > 512 || path.contains('\0') || !path.starts_with('/') {
+        return Err("invalid package path".to_string());
+    }
+    if path.split('/').any(|part| part == "..") {
+        return Err("invalid package path".to_string());
+    }
+    Ok(Some(path.to_string()))
+}
+
+fn package_name_param(params: &Value) -> Result<Option<String>, String> {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let name = name.trim();
+    if name.is_empty()
+        || name.len() > 80
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+    {
+        return Err(format!("invalid package name '{name}'"));
+    }
+    Ok(Some(name.to_string()))
+}
+
+fn packages_verify(params: Option<&Value>) -> Result<Value, String> {
+    let params = params.ok_or_else(|| "packages.verify requires params".to_string())?;
+    let kind = params
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "packages.verify requires params.kind".to_string())?;
+    if !matches!(kind, "agent" | "tool" | "runtime") {
+        return Err(format!(
+            "invalid package kind '{kind}' (agent|tool|runtime)"
+        ));
+    }
+    let path = package_path_param(params)?;
+    let name = package_name_param(params)?;
+    if path.is_none() && name.is_none() {
+        return Err("packages.verify requires params.path or params.name".to_string());
+    }
+    if kind == "agent" {
+        let mut request = json!({});
+        if let Some(path) = path.as_deref() {
+            request["path"] = json!(path);
+        } else if let Some(name) = name.as_deref() {
+            request["name"] = json!(name);
+        }
+        let mut result = control_params("app.verify", request, std::time::Duration::from_secs(30))
+            .map_err(package_verify_failed)?;
+        if let Some(object) = result.as_object_mut() {
+            object
+                .entry("kind".to_string())
+                .or_insert_with(|| json!("agent"));
+        }
+        return Ok(result);
+    }
+    let path =
+        path.ok_or_else(|| format!("packages.verify for kind '{kind}' requires params.path"))?;
+    let output = Command::new(HARNESSCTL)
+        .args(["pkg", "verify", kind, &path])
+        .output()
+        .map_err(|err| format!("package verify [invalid]: cannot run harnessctl: {err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let text = if stderr.is_empty() { stdout } else { stderr };
+        return Err(package_verify_failed(text));
+    }
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("package verify [invalid]: bad harnessctl output: {err}"))?;
+    Ok(value)
+}
+
+fn package_mutate(method: &str, params: Option<&Value>) -> Result<Value, String> {
+    let action = method.trim_start_matches("packages.");
+    let params = params.ok_or_else(|| format!("{method} requires params"))?;
+    let kind = params
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{method} requires params.kind"))?;
+    if !matches!(kind, "agent" | "tool" | "runtime") {
+        return Err(format!(
+            "invalid package kind '{kind}' (agent|tool|runtime)"
+        ));
+    }
+    let path = package_path_param(params)?;
+    let name = package_name_param(params)?;
+    let audit_name = name.clone();
+    let audit_path = path.clone();
+    let version = params
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|version| !version.is_empty());
+    if let Some(version) = version {
+        if !safe_package_part(version) {
+            return Err(format!("invalid package version '{version}'"));
+        }
+    }
+    let result = match (kind, action) {
+        ("agent", "install") | ("agent", "update") => {
+            let mut request = json!({});
+            if let Some(path) = path.as_deref() {
+                request["path"] = json!(path);
+            } else if let Some(name) = name.as_deref() {
+                request["name"] = json!(name);
+            } else {
+                return Err(format!("{method} requires params.name or params.path"));
+            }
+            control_params(
+                if action == "install" {
+                    "app.install"
+                } else {
+                    "app.update"
+                },
+                request,
+                std::time::Duration::from_secs(120),
+            )?
+        }
+        ("agent", "remove") | ("agent", "rollback") => {
+            let id = name
+                .or_else(|| {
+                    params
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+                .ok_or_else(|| format!("{method} requires params.name or params.id"))?;
+            if !valid_id(&id) {
+                return Err(format!("invalid agent id '{id}'"));
+            }
+            control_params(
+                if action == "remove" {
+                    "app.remove"
+                } else {
+                    "app.rollback"
+                },
+                json!({"id": id}),
+                std::time::Duration::from_secs(120),
+            )?
+        }
+        ("tool", "install") | ("tool", "update") => {
+            let path =
+                path.ok_or_else(|| format!("{method} for kind 'tool' requires params.path"))?;
+            control_params(
+                "pkg.tool",
+                json!({"action": action, "path": path}),
+                std::time::Duration::from_secs(120),
+            )?
+        }
+        ("tool", "remove") | ("tool", "rollback") => {
+            let name =
+                name.ok_or_else(|| format!("{method} for kind 'tool' requires params.name"))?;
+            control_params(
+                "pkg.tool",
+                json!({"action": action, "name": name}),
+                std::time::Duration::from_secs(120),
+            )?
+        }
+        ("runtime", "install") | ("runtime", "update") => {
+            let path =
+                path.ok_or_else(|| format!("{method} for kind 'runtime' requires params.path"))?;
+            control_params(
+                "runtime.install",
+                json!({"path": path}),
+                std::time::Duration::from_secs(120),
+            )?
+        }
+        ("runtime", "remove") => {
+            let name =
+                name.ok_or_else(|| format!("{method} for kind 'runtime' requires params.name"))?;
+            let mut request = json!({"name": name});
+            if let Some(version) = version {
+                request["version"] = json!(version);
+            }
+            control_params(
+                "runtime.remove",
+                request,
+                std::time::Duration::from_secs(120),
+            )?
+        }
+        ("runtime", "rollback") => {
+            let name =
+                name.ok_or_else(|| format!("{method} for kind 'runtime' requires params.name"))?;
+            control_params(
+                "runtime.rollback",
+                json!({"name": name}),
+                std::time::Duration::from_secs(120),
+            )?
+        }
+        _ => return Err(format!("unsupported {method} for kind '{kind}'")),
+    };
+    audit_ui(
+        &format!("ui.package_{action}"),
+        json!({
+            "kind": kind,
+            "name": audit_name,
+            "path": audit_path,
+            "result": "ok",
+        }),
+    );
+    Ok(result)
+}
+
+fn schedule_call(method: &str, params: Option<&Value>) -> Result<Value, String> {
+    let params = params.cloned().unwrap_or_else(|| json!({}));
+    if method == "schedule.run-now" {
+        let prompt = params
+            .get("prompt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "schedule.run-now requires params.prompt".to_string())?;
+        if prompt.trim().is_empty() || prompt.contains('\0') || prompt.chars().count() > 16_000 {
+            return Err("invalid schedule prompt".to_string());
+        }
+    }
+    if method == "schedule.create" {
+        let prompt = params
+            .get("prompt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "schedule.create requires params.prompt".to_string())?;
+        if prompt.trim().is_empty() || prompt.contains('\0') || prompt.chars().count() > 16_000 {
+            return Err("invalid schedule prompt".to_string());
+        }
+        if params.get("every_s").and_then(Value::as_u64).is_none() {
+            return Err("schedule.create requires params.every_s".to_string());
+        }
+    }
+    if matches!(method, "schedule.toggle" | "schedule.remove") {
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{method} requires params.id"))?;
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err(format!("invalid schedule id '{id}'"));
+        }
+    }
+    let result = control_params(
+        method,
+        params.clone(),
+        std::time::Duration::from_secs(if method == "schedule.run-now" { 10 } else { 5 }),
+    )?;
+    if method != "schedule.list" && method != "schedule.status" {
+        audit_ui(
+            &format!("ui.{}", method.replace('.', "_")),
+            json!({
+                "id": result.get("id").cloned().or_else(|| params.get("id").cloned()).unwrap_or(Value::Null),
+                "name": result.get("name").cloned().unwrap_or(Value::Null),
+            }),
+        );
+    }
+    Ok(result)
+}
+
+fn services_list() -> Result<Value, String> {
+    control_params(
+        "services.list",
+        json!({}),
+        std::time::Duration::from_secs(5),
+    )
+}
+
+/// Tail one application-service log from the fixed state path
+/// `<state>/services/<agent>/<name>.log`. Without an agent it falls back to
+/// the core `/var/log/harness` endpoint.
+fn service_log_tail(params: Option<&Value>) -> Result<Value, String> {
+    let params = params.ok_or_else(|| "services.log requires params".to_string())?;
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "services.log requires params.name".to_string())?;
+    if !valid_log_name(name) {
+        return Err(format!("invalid log name '{name}'"));
+    }
+    let lines = params
+        .get("lines")
+        .and_then(Value::as_u64)
+        .map(|value| value as usize)
+        .unwrap_or(DEFAULT_LOG_LINES)
+        .clamp(1, MAX_LOG_LINES);
+    let agent = params
+        .get("agent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|agent| !agent.is_empty());
+    let Some(agent) = agent else {
+        return log_tail(Some(params));
+    };
+    if !valid_id(agent) {
+        return Err(format!("invalid agent id '{agent}'"));
+    }
+    let path = harnessos_llm_config::state_root()
+        .join("services")
+        .join(agent)
+        .join(format!("{name}.log"));
+    let (text, truncated) = match read_text_tail(&path, MAX_LOG_BYTES) {
+        Ok(value) => value,
+        Err(err) if err.contains("No such file") || err.contains("not found") => {
+            (String::new(), false)
+        }
+        Err(err) => return Err(err),
+    };
+    let tail: Vec<&str> = text.lines().rev().take(lines).collect();
+    let body: Vec<&str> = tail.into_iter().rev().collect();
+    Ok(json!({
+        "agent": agent,
+        "name": name,
+        "lines": body.join("\n"),
+        "truncated": truncated || body.len() < text.lines().count(),
+    }))
+}
+
+fn valid_service_name(name: &str) -> bool {
+    name.len() >= 2
+        && name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.ends_with('-')
+}
+
+fn service_lifecycle(method: &str, params: Option<&Value>) -> Result<Value, String> {
+    let params = params.ok_or_else(|| format!("{method} requires params"))?;
+    let agent = params
+        .get("agent")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{method} requires params.agent"))?;
+    if !valid_id(agent) {
+        return Err(format!("invalid agent id '{agent}'"));
+    }
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{method} requires params.name"))?;
+    if !valid_service_name(name) {
+        return Err(format!("invalid service name '{name}'"));
+    }
+    let action = method.rsplit('.').next().unwrap_or("");
+    let control_method = format!("service.{action}");
+    let result = control_params(
+        &control_method,
+        json!({"agent": agent, "name": name}),
+        std::time::Duration::from_secs(15),
+    );
+    match result {
+        Ok(mut value) => {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("action".to_string(), json!(action));
+            }
+            audit_ui(
+                "ui.service_action",
+                json!({
+                    "action": action,
+                    "agent": agent,
+                    "name": name,
+                    "phase": value.get("phase").cloned().unwrap_or(Value::Null),
+                    "result": "ok",
+                }),
+            );
+            Ok(value)
+        }
+        Err(err) => {
+            audit_ui(
+                "ui.service_action",
+                json!({
+                    "action": action,
+                    "agent": agent,
+                    "name": name,
+                    "result": "denied",
+                    "error": err,
+                }),
+            );
+            Err(err)
+        }
+    }
 }
 
 fn control_params(
@@ -2293,10 +3996,33 @@ fn tool_call(params: Option<&Value>) -> Result<Value, String> {
     Ok(result)
 }
 
+/// Resolve the agentd socket for an explicit agent id. No id keeps the legacy
+/// compat socket (the built-in assistant).
+fn agent_socket_for(agent: Option<&str>) -> Result<PathBuf, String> {
+    match agent {
+        Some(id) if !id.is_empty() => {
+            if !valid_id(id) {
+                return Err(format!("invalid agent id '{id}'"));
+            }
+            Ok(Path::new(AGENTS_SOCKET_DIR).join(format!("{id}.sock")))
+        }
+        _ => Ok(PathBuf::from(AGENT_SOCKET)),
+    }
+}
+
 /// Single request/response exchange with `agentd` (no streaming).
 fn agent_rpc(method: &str, params: Value, timeout: std::time::Duration) -> Result<Value, String> {
-    let stream =
-        UnixStream::connect(AGENT_SOCKET).map_err(|err| format!("agent unavailable: {err}"))?;
+    agent_rpc_socket(Path::new(AGENT_SOCKET), method, params, timeout)
+}
+
+fn agent_rpc_socket(
+    socket: &Path,
+    method: &str,
+    params: Value,
+    timeout: std::time::Duration,
+) -> Result<Value, String> {
+    let stream = UnixStream::connect(socket)
+        .map_err(|err| format!("agent unavailable at {}: {err}", socket.display()))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
     let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
@@ -2341,7 +4067,7 @@ fn recent_spans(params: Option<&Value>) -> Result<Value, String> {
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     let mut files = Vec::new();
-    if let Ok(entries) = fs::read_dir(AGENTS_DIR) {
+    if let Ok(entries) = fs::read_dir(agents_root()) {
         for entry in entries.flatten() {
             let path = entry.path().join("otel.jsonl");
             if path.is_file() {
@@ -2497,6 +4223,13 @@ fn models() -> Result<Value, String> {
         .map_err(|err| format!("load {LLMGW_CONFIG}: {err}"))?;
     let local_model = harnessos_llm_config::local_model_path();
     let active = effective.active_installed(&local_model);
+    let local_config = fs::read_to_string("/etc/harness.toml")
+        .ok()
+        .and_then(|text| harnessos_config::parse(&text).ok());
+    let local_ctx = local_config
+        .as_ref()
+        .map(|config| config.model.ctx)
+        .unwrap_or(0);
     let mut profiles = Vec::new();
     for (name, profile) in &effective.profiles {
         if !harnessos_llm_config::is_installed(profile, &local_model) {
@@ -2528,12 +4261,12 @@ fn models() -> Result<Value, String> {
             "thinking": profile["thinking"].clone(),
             "revision": harnessos_llm_config::profile_revision(profile),
             "scope": harnessos_llm_config::profile_scope(profile),
-            "key_present": key_present
+            "key_present": key_present,
+            "supports_effort": profile_supports_effort(Some(profile)),
+            "context_window": profile_context_window(name, Some(profile), local_ctx),
+            "options": effort_options(),
         }));
     }
-    let local_config = fs::read_to_string("/etc/harness.toml")
-        .ok()
-        .and_then(|text| harnessos_config::parse(&text).ok());
     let active_local_file = local_config
         .as_ref()
         .and_then(|config| Path::new(&config.model.path).file_name())
@@ -2567,7 +4300,10 @@ fn models() -> Result<Value, String> {
                 "display_name": display_name,
                 "type": "local",
                 "active": active,
-                "bytes": meta.len()
+                "bytes": meta.len(),
+                "supports_effort": false,
+                "context_window": local_ctx,
+                "options": {"effort_levels": []},
             }));
         }
     }
@@ -2843,6 +4579,40 @@ mod tests {
         );
         assert!(agent_chat_socket(Some("../etc/passwd")).is_err());
         assert!(agent_chat_socket(Some("a/b")).is_err());
+    }
+
+    #[test]
+    fn stage4_methods_are_on_the_allowlist() {
+        for method in [
+            "session.stats",
+            "session.goal.get",
+            "session.goal.set",
+            "session.options.get",
+            "session.options.set",
+            "agui.cancel",
+            "agent.cancel",
+            "ssh.status",
+            "packages.list",
+            "packages.verify",
+            "packages.install",
+            "schedule.list",
+            "schedule.run-now",
+            "schedule.create",
+            "schedule.toggle",
+            "schedule.remove",
+            "services.list",
+            "audit.verify",
+            "trust.status",
+            "trust.list",
+        ] {
+            let request = format!(r#"{{"id":1,"method":"{method}"}}"#);
+            let response = handle_line(&request);
+            let value: Value = serde_json::from_str(&response).unwrap();
+            assert_ne!(
+                value["error"]["code"], -32601,
+                "{method} must be on the allowlist"
+            );
+        }
     }
 
     #[test]
@@ -3188,5 +4958,305 @@ mod tests {
         assert_eq!(preview, "m1");
         assert_eq!(events, 5);
         let _ = fs::remove_dir_all(&root);
+    }
+    fn raw_stats_fixture() -> Vec<Value> {
+        vec![
+            json!({"type":"session.start","data":{"profile":"local","model":"qwen"}}),
+            json!({"type":"user.message","data":{"content":"one"}}),
+            json!({"type":"model.response","data":{
+                "tokens_in":100,"tokens_out":20,"cache_read_tokens":30,
+                "cache_write_tokens":10,"duration_ms":500,"ttft_ms":100
+            }}),
+            json!({"type":"user.message","data":{"content":"two"}}),
+            json!({"type":"model.response","data":{
+                "tokens_in":200,"tokens_out":30,"cache_read_tokens":50,
+                "cache_write_tokens":0,"duration_ms":1000,"ttft_ms":200
+            }}),
+            json!({"type":"model.response","data":{"tokens_in":0,"tokens_out":0}}),
+        ]
+    }
+
+    #[test]
+    fn stats_aggregates_turns_tokens_speed_and_context() {
+        let events = raw_stats_fixture();
+        let stats = summarize_transcript(&events);
+        assert_eq!(stats.turns, 2);
+        assert_eq!(stats.steps, 3);
+        assert_eq!(stats.input, 300);
+        assert_eq!(stats.output, 50);
+        assert_eq!(stats.cache_read, 80);
+        assert_eq!(stats.cache_write, 10);
+        assert_eq!(stats.uncached_input, 210);
+        // decode = (500-100) + (1000-200) = 1200 ms
+        assert_eq!(stats.decode_ms, 1200);
+        let value = stats_value("s-1", "local", "qwen", 1000, &stats);
+        assert_eq!(value["api_version"], 1);
+        assert_eq!(value["session"], "s-1");
+        assert_eq!(value["profile"], "local");
+        assert_eq!(value["model"], "qwen");
+        assert_eq!(value["tokens"]["total"], 350);
+        assert_eq!(value["tokens"]["uncached_input"], 210);
+        assert_eq!(value["speed"]["output_tokens"], 50);
+        assert_eq!(value["speed"]["decode_ms"], 1200);
+        assert!((value["speed"]["tokens_per_second"].as_f64().unwrap() - 41.67).abs() < 0.01);
+        assert_eq!(value["context"]["used_tokens"], 0);
+        assert_eq!(value["context"]["window_tokens"], 1000);
+        assert_eq!(value["context"]["percent"], 0.0);
+    }
+
+    #[test]
+    fn stats_empty_and_context_are_clamped() {
+        let empty = summarize_transcript(&[]);
+        let value = stats_value("s-empty", "local", "qwen", 0, &empty);
+        assert_eq!(value["turns"], 0);
+        assert_eq!(value["steps"], 0);
+        assert_eq!(value["tokens"]["total"], 0);
+        assert_eq!(value["speed"]["tokens_per_second"], 0.0);
+        assert_eq!(value["context"]["percent"], 0.0);
+        // Tiny window with a larger last prompt clamps at 100%.
+        let events = vec![json!({"type":"model.response","data":{"tokens_in":500,"tokens_out":1}})];
+        let stats = summarize_transcript(&events);
+        let value = stats_value("s-1", "local", "qwen", 100, &stats);
+        assert_eq!(value["context"]["used_tokens"], 500);
+        assert_eq!(value["context"]["percent"], 100.0);
+    }
+
+    #[test]
+    fn transcript_reader_skips_torn_lines() {
+        let dir = std::env::temp_dir().join(format!(
+            "harnessui-broker-stats-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        fs::write(
+            &path,
+            "{\"type\":\"user.message\",\"data\":{}}\n{\"type\":\"broken\"\n{\"type\":\"model.response\",\"data\":{\"tokens_in\":7}}\n",
+        )
+        .unwrap();
+        let events = read_transcript_events(&path).unwrap();
+        assert_eq!(events.len(), 2);
+        let missing = read_transcript_events(&dir.join("missing.jsonl")).unwrap();
+        assert!(missing.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn goal_actions_validate_and_persist() {
+        let now = 1_700_000_000_000u64;
+        let created = apply_goal_action(
+            None,
+            &json!({
+                "action":"update","objective":"ship stage 4","phase":"implement",
+                "kind":"user","progress_done":1,"progress_total":3
+            }),
+            now,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(created["objective"], "ship stage 4");
+        assert_eq!(created["status"], "active");
+        assert_eq!(created["phase"], "implement");
+        assert_eq!(created["kind"], "user");
+        assert_eq!(created["progress_done"], 1);
+        assert_eq!(created["progress_total"], 3);
+        assert_eq!(created["updated_ms"], now);
+        assert!(created["id"].as_str().is_some());
+
+        // Persist via the same atomic helper used by the broker.
+        let dir = std::env::temp_dir().join(format!(
+            "harnessui-broker-goal-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let path = dir.join("s.json");
+        write_private_atomic(&path, created.to_string().as_bytes()).unwrap();
+        let loaded = read_json_state(&path).unwrap().unwrap();
+        assert_eq!(loaded["objective"], "ship stage 4");
+        let paused = apply_goal_action(Some(loaded), &json!({"action":"pause"}), now + 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(paused["status"], "paused");
+        let resumed = apply_goal_action(Some(paused), &json!({"action":"resume"}), now + 2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed["status"], "active");
+        assert!(
+            apply_goal_action(Some(resumed), &json!({"action":"clear"}), now + 3)
+                .unwrap()
+                .is_none()
+        );
+        assert!(apply_goal_action(None, &json!({"action":"pause"}), now)
+            .unwrap_err()
+            .contains("no goal"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn goal_rejects_bad_lengths_and_unknown_actions() {
+        let now = 1u64;
+        let long = "x".repeat(2001);
+        assert!(
+            apply_goal_action(None, &json!({"action":"update","objective": long}), now)
+                .unwrap_err()
+                .contains("too long")
+        );
+        assert!(apply_goal_action(
+            None,
+            &json!({"action":"update","objective":"ok","phase":"p".repeat(65)}),
+            now
+        )
+        .unwrap_err()
+        .contains("too long"));
+        assert!(apply_goal_action(
+            None,
+            &json!({"action":"update","objective":"bad\u{0}goal"}),
+            now
+        )
+        .unwrap_err()
+        .contains("NUL"));
+        assert!(apply_goal_action(None, &json!({"action":"explode"}), now)
+            .unwrap_err()
+            .contains("unknown goal action"));
+        assert!(apply_goal_action(
+            None,
+            &json!({"action":"update","objective":"ok","progress_done":3,"progress_total":2}),
+            now
+        )
+        .unwrap_err()
+        .contains("cannot exceed"));
+    }
+
+    #[test]
+    fn options_effort_capability_and_validation() {
+        let local = json!({"protocol":"local"});
+        let openai = json!({"protocol":"openai","model":"m"});
+        let anthropic = json!({"protocol":"anthropic","model":"m"});
+        assert!(!profile_supports_effort(Some(&local)));
+        assert!(profile_supports_effort(Some(&openai)));
+        assert!(profile_supports_effort(Some(&anthropic)));
+        assert!(!profile_supports_effort(None));
+        assert_eq!(effort_options()["effort_levels"][1], "low");
+        assert_eq!(default_options()["effort"], json!("medium"));
+        assert!(validate_effort_value(&json!("high"), true, "openai").is_ok());
+        assert_eq!(
+            validate_effort_value(&json!("default"), true, "openai").unwrap(),
+            Value::Null
+        );
+        assert!(validate_effort_value(&json!("high"), false, "local")
+            .unwrap_err()
+            .contains("not supported"));
+        assert!(validate_effort_value(&json!("extreme"), true, "openai")
+            .unwrap_err()
+            .contains("invalid effort"));
+        let normalized = normalize_options(json!({
+            "effort":"default","team_enabled":true,"model":"m","profile":"p","extra":"drop"
+        }));
+        assert!(normalized["effort"].is_null());
+        assert_eq!(normalized["team_enabled"], true);
+        assert_eq!(normalized["profile"], "p");
+        assert!(normalized.get("extra").is_none());
+    }
+
+    #[test]
+    fn access_full_requires_acknowledgement_before_agent_call() {
+        let response = handle_line(
+            r#"{"id":1,"method":"agent.access","params":{"session":"s-1","access":"full"}}"#,
+        );
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert!(value["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("ack_required"));
+        let response = handle_line(
+            r#"{"id":1,"method":"agent.access","params":{"session":"../bad","access":"read-only"}}"#,
+        );
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert!(value["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("invalid session id"));
+    }
+
+    #[test]
+    fn package_inventory_reads_fixed_dirs_without_execution() {
+        let dir = std::env::temp_dir().join(format!(
+            "harnessui-broker-pkgs-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let tools = dir.join("tools");
+        fs::create_dir_all(tools.join("calc")).unwrap();
+        fs::write(
+            tools.join("calc").join("tool.toml"),
+            "name = \"calc\"\nversion = \"1.2.3\"\n",
+        )
+        .unwrap();
+        let runtime_root = dir.join("runtimes");
+        fs::create_dir_all(runtime_root.join("node").join("20.0")).unwrap();
+        fs::write(
+            runtime_root.join("node").join("20.0").join(".package.json"),
+            r#"{"name":"node","version":"20.0","digest":"sha256:abc","key_id":"runtime"}"#,
+        )
+        .unwrap();
+        let agent_catalog = json!({
+            "installed": [{"id":"a-assistant","name":"assistant","version":"1.0.0","digest":"sha256:def"}],
+            "packages": [{"name":"demo","version":"2.0.0","digest":"sha256:ghi","key_id":"agent","installed":false,"valid":false,"error":"missing_signature"}],
+            "trust": {"revoked":[]},
+            "trust_keys": ["agent"]
+        });
+        let runtime_status = json!({"runtimes": {"node": ["20.0"]}});
+        let inventory = package_inventory(
+            &agent_catalog,
+            &runtime_status,
+            &dir.join("no-system-tools"),
+            &tools,
+            &runtime_root,
+        );
+        let packages = inventory["packages"].as_array().unwrap();
+        assert!(packages.iter().any(|row| row["kind"] == "agent"
+            && row["name"] == "assistant"
+            && row["installed"] == true));
+        assert!(packages
+            .iter()
+            .any(|row| row["kind"] == "agent" && row["name"] == "demo" && row["valid"] == false));
+        let tool = packages
+            .iter()
+            .find(|row| row["kind"] == "tool" && row["name"] == "calc")
+            .expect("tool entry");
+        assert_eq!(tool["version"], "1.2.3");
+        let runtime = packages
+            .iter()
+            .find(|row| row["kind"] == "runtime" && row["name"] == "node")
+            .expect("runtime entry");
+        assert_eq!(runtime["version"], "20.0");
+        assert_eq!(runtime["key_id"], "runtime");
+        assert_eq!(runtime["digest"], "sha256:abc");
+        assert_eq!(inventory["counts"]["invalid"], 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssh_keys_are_public_only_and_capped() {
+        let text = format!(
+            "ssh-ed25519 AAAAone user@host\n-----BEGIN OPENSSH {}-----\n{}\n# comment\nrestrict,pty ssh-rsa AAAAtwo other@host\nssh-ed25519 AAAAone user@host\n",
+            ["PRIVATE", "KEY"].join(" "),
+            "x".repeat(100)
+        );
+        let keys = sanitize_authorized_keys(&text);
+        assert_eq!(keys.len(), 2);
+        assert!(keys[0].starts_with("ssh-ed25519 AAAAone"));
+        assert!(keys[1].contains("ssh-rsa AAAAtwo"));
+        for key in &keys {
+            assert!(!key.contains("PRIVATE KEY"));
+        }
+        let many = "ssh-ed25519 AAAA user\n".repeat(100);
+        let capped = sanitize_authorized_keys(&many);
+        assert_eq!(capped.len(), 1, "duplicates collapse");
+        let unique: String = (0..100)
+            .map(|index| format!("ssh-ed25519 AAAA{index} user{index}@host\n"))
+            .collect();
+        assert_eq!(sanitize_authorized_keys(&unique).len(), MAX_SSH_KEYS);
     }
 }

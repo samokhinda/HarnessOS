@@ -6,6 +6,10 @@
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
+if [ "${HARNESSOS_PRODUCTION:-0}" = "1" ]; then
+    [ -n "${HARNESSOS_TRUST_DIR:-}" ] || die "production release requires HARNESSOS_TRUST_DIR"
+    "$REPO_ROOT/scripts/check-production-trust.sh" "$HARNESSOS_TRUST_DIR"
+fi
 VERSION="$(versions_get harnessos_version || echo unknown)"
 NAME="harnessos-arm64-$VERSION"
 DIST="${DIST_DIR:-$REPO_ROOT/dist}"
@@ -163,8 +167,8 @@ chmod 0755 "$STAGE/verify.sh"
 )
 
 TARBALL="$DIST/$NAME.tar.gz"
-rm -f "$TARBALL" "$TARBALL.sha256"
-tar -C "$DIST" -czf "$TARBALL" "$NAME"
+rm -f "$TARBALL" "$TARBALL.sha256" "$TARBALL.sig"
+python3 "$REPO_ROOT/scripts/make-release-tar.py" "$DIST" "$NAME" "$TARBALL"
 if command -v sha256sum >/dev/null 2>&1; then
     (cd "$DIST" && sha256sum "$NAME.tar.gz" | awk '{print $1}' > "$NAME.tar.gz.sha256")
 else

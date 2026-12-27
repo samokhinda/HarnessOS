@@ -130,7 +130,7 @@ pub fn verify(package: &Path, public_key: &[u8; 32]) -> Result<AgentManifest, St
         fs::read(package.join("index.json")).map_err(|err| format!("read index.json: {err}"))?;
     let index_digest = digest(&index_bytes);
     let signature = PackageSignature::load(&package.join("signature.json"))?;
-    if signature.key_id != PackageKind::Agent.key_id() {
+    if !harnessos_packages::key_allowed_for_kind(PackageKind::Agent, &signature.key_id) {
         return Err(format!(
             "package signature key_id '{}' is not an agent key",
             signature.key_id

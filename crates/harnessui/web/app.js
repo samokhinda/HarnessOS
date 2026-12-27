@@ -6,6 +6,8 @@ const GEAR_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" f
 const FULLSCREEN_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-fullscreen" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 1a.5.5 0 0 0-.5.5v4a.5.5 0 0 1-1 0v-4A1.5 1.5 0 0 1 1.5 0h4a.5.5 0 0 1 0 1zM10 .5a.5.5 0 0 1 .5-.5h4A1.5 1.5 0 0 1 16 1.5v4a.5.5 0 0 1-1 0v-4a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 1-.5-.5M.5 10a.5.5 0 0 1 .5.5v4a.5.5 0 0 0 .5.5h4a.5.5 0 0 1 0 1h-4A1.5 1.5 0 0 1 0 14.5v-4a.5.5 0 0 1 .5-.5m15 0a.5.5 0 0 1 .5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a.5.5 0 0 1 0-1h4a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 1 .5-.5"/></svg>';
 const FULLSCREEN_EXIT_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-fullscreen-exit" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 0a.5.5 0 0 1 .5.5v4A1.5 1.5 0 0 1 4.5 6h-4a.5.5 0 0 1 0-1h4a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 1 .5-.5m5 0a.5.5 0 0 1 .5.5v4a.5.5 0 0 0 .5.5h4a.5.5 0 0 1 0 1h-4A1.5 1.5 0 0 1 10 4.5v-4a.5.5 0 0 1 .5-.5M0 10.5a.5.5 0 0 1 .5-.5h4A1.5 1.5 0 0 1 6 11.5v4a.5.5 0 0 1-1 0v-4a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 1-.5-.5m10 1a1.5 1.5 0 0 1 1.5-1.5h4a.5.5 0 0 1 0 1h-4a.5.5 0 0 0-.5.5v4a.5.5 0 0 1-1 0z"/></svg>';
 const CLOSE_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg>';
+
+const STOP_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-stop-fill" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>';
 const MCP_FOLDER_ID='mcp-catalog';
 const MCP_FOLDER_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-folder" viewBox="0 0 16 16"><path d="M.54 3.87.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.826a2 2 0 0 1-1.991-1.819l-.637-7a2 2 0 0 1 .342-1.31zM2.19 4a1 1 0 0 0-.996 1.09l.637 7a1 1 0 0 0 .995.91h10.348a1 1 0 0 0 .995-.91l.637-7A1 1 0 0 0 13.81 4zm4.69-1.707A1 1 0 0 0 6.172 2H2.5a1 1 0 0 0-1 .981l.006.139q.323-.119.684-.12h5.396z"/></svg>';
 const CARET_DOWN_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-caret-down-fill" viewBox="0 0 16 16"><path d="M7.247 11.14 2.451 5.658C1.885 5.013 2.345 4 3.204 4h9.592a1 1 0 0 1 .753 1.659l-4.796 5.48a1 1 0 0 1-1.506 0z"/></svg>';
@@ -21,6 +23,137 @@ applyDisplayScale();
 window.addEventListener('resize',applyDisplayScale);
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 function stat(k,v,cls){const r=el('div','stat');r.append(el('span','k',k),el('span','v'+(cls?' '+cls:''),v));return r}
+function mdSafeUrl(raw){
+  const value=String(raw||'').trim();
+  if(!value)return null;
+  try{
+    const url=new URL(value,window.location.href);
+    if(url.protocol==='http:'||url.protocol==='https:'||url.protocol==='mailto:')return url.href;
+  }catch(_){/* invalid URL */}
+  return null;
+}
+function mdInline(text){
+  const frag=document.createDocumentFragment();
+  const source=String(text==null?'':text);
+  const re=/(`+)([\s\S]*?)\1|!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|\*([^*\n]+)\*|_([^_\n]+)_|<(https?:\/\/[^>\s]+)>/g;
+  let last=0; let match;
+  while((match=re.exec(source))!==null){
+    if(match.index>last)frag.append(document.createTextNode(source.slice(last,match.index)));
+    if(match[1]!==undefined){
+      const code=el('code'); code.textContent=match[2].replace(/^ | $/g,''); frag.append(code);
+    }else if(match[3]!==undefined){
+      const url=mdSafeUrl(match[4]);
+      if(url){const img=el('img'); img.alt=match[3]||''; img.src=url; img.loading='lazy'; img.referrerPolicy='no-referrer'; frag.append(img);}
+      else frag.append(document.createTextNode(match[3]||''));
+    }else if(match[5]!==undefined){
+      const url=mdSafeUrl(match[6]); const a=el('a'); a.append(mdInline(match[5]));
+      if(url){a.href=url; a.target='_blank'; a.rel='noopener noreferrer';}
+      frag.append(a);
+    }else if(match[7]!==undefined||match[8]!==undefined){
+      const strong=el('strong'); strong.append(mdInline(match[7]!==undefined?match[7]:match[8])); frag.append(strong);
+    }else if(match[9]!==undefined){
+      const del=el('del'); del.append(mdInline(match[9])); frag.append(del);
+    }else if(match[10]!==undefined||match[11]!==undefined){
+      const em=el('em'); em.append(mdInline(match[10]!==undefined?match[10]:match[11])); frag.append(em);
+    }else if(match[12]!==undefined){
+      const a=el('a'); a.href=match[12]; a.target='_blank'; a.rel='noopener noreferrer'; a.textContent=match[12]; frag.append(a);
+    }
+    last=re.lastIndex;
+  }
+  if(last<source.length)frag.append(document.createTextNode(source.slice(last)));
+  return frag;
+}
+function mdTableSeparator(line){
+  const cells=String(line||'').trim().replace(/^\|/,'').replace(/\|$/,'').split('|');
+  return cells.length>0&&cells.every(cell=>/^:?-{3,}:?$/.test(cell.trim()));
+}
+function mdBlockStart(lines,i){
+  const line=lines[i]; if(line===undefined)return true;
+  if(!line.trim())return true;
+  if(/^\s*```/.test(line))return true;
+  if(/^\s{0,3}#{1,6}\s+/.test(line))return true;
+  if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line))return true;
+  if(/^\s*>\s?/.test(line))return true;
+  if(/^\s*([-+*]|\d+[.)])\s+/.test(line))return true;
+  if(line.includes('|')&&i+1<lines.length&&mdTableSeparator(lines[i+1]))return true;
+  return false;
+}
+function mdBlocks(lines){
+  const frag=document.createDocumentFragment();
+  let i=0;
+  while(i<lines.length){
+    const line=lines[i];
+    if(!line.trim()){i++;continue;}
+    const fence=/^\s*```(.*)$/.exec(line);
+    if(fence){
+      const codeLines=[]; i++;
+      while(i<lines.length&&!/^\s*```/.test(lines[i])){codeLines.push(lines[i]);i++;}
+      if(i<lines.length)i++;
+      const pre=el('pre'); const code=el('code'); code.textContent=codeLines.join('\n'); pre.append(code); frag.append(pre);
+      continue;
+    }
+    const heading=/^\s{0,3}(#{1,6})\s+(.*)$/.exec(line);
+    if(heading){
+      const level=Math.min(4,heading[1].length); const h=el('h'+level);
+      h.append(mdInline(heading[2].replace(/\s+#+\s*$/,''))); frag.append(h); i++; continue;
+    }
+    if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)){frag.append(el('hr'));i++;continue;}
+    const quote=/^\s*>\s?(.*)$/.exec(line);
+    if(quote){
+      const inner=[];
+      while(i<lines.length){const q=/^\s*>\s?(.*)$/.exec(lines[i]); if(!q)break; inner.push(q[1]); i++;}
+      const bq=el('blockquote'); bq.append(mdBlocks(inner)); frag.append(bq); continue;
+    }
+    const list=/^\s*([-+*]|\d+[.)])\s+(.*)$/.exec(line);
+    if(list){
+      const ordered=/^\d/.test(list[1]);
+      const listEl=el(ordered?'ol':'ul');
+      while(i<lines.length){
+        const item=/^\s*([-+*]|\d+[.)])\s+(.*)$/.exec(lines[i]);
+        if(!item||/^\d/.test(item[1])!==ordered)break;
+        const li=el('li'); let body=item[2];
+        const task=/^\[([ xX])\]\s+(.*)$/.exec(body);
+        if(task){
+          const box=el('input'); box.type='checkbox'; box.disabled=true; box.checked=task[1].toLowerCase()==='x';
+          li.append(box,' '); body=task[2];
+        }
+        li.append(mdInline(body)); listEl.append(li); i++;
+      }
+      frag.append(listEl); continue;
+    }
+    if(line.includes('|')&&i+1<lines.length&&mdTableSeparator(lines[i+1])){
+      const splitRow=row=>row.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(cell=>cell.trim());
+      const table=el('table'); const thead=el('thead'); const headRow=el('tr');
+      splitRow(line).forEach(cell=>{const th=el('th'); th.append(mdInline(cell)); headRow.append(th);});
+      thead.append(headRow); table.append(thead); i+=2;
+      const tbody=el('tbody');
+      while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')){
+        const row=el('tr');
+        splitRow(lines[i]).forEach(cell=>{const td=el('td'); td.append(mdInline(cell)); row.append(td);});
+        tbody.append(row); i++;
+      }
+      table.append(tbody); frag.append(table); continue;
+    }
+    const para=[line]; i++;
+    while(i<lines.length&&!mdBlockStart(lines,i)){para.push(lines[i]);i++;}
+    const p=el('p');
+    para.forEach((part,index)=>{if(index)p.append(el('br')); p.append(mdInline(part));});
+    frag.append(p);
+  }
+  return frag;
+}
+function renderMarkdownInto(target,text){
+  if(!target)return;
+  const lines=String(text==null?'':text).replace(/\r\n?/g,'\n').split('\n');
+  target.replaceChildren(mdBlocks(lines));
+}
+function renderMarkdownBubble(bubble,text){
+  if(!bubble)return;
+  bubble.classList.add('markdown');
+  bubble.dataset.raw=String(text==null?'':text);
+  renderMarkdownInto(bubble,text);
+}
+
 function row(name,state){const r=el('div','row');const l=el('span');const d=el('span','dot '+(state||''));l.append(d,el('span','',name));r.append(l,el('span','pill',state||'?'));return r}
 function show(id,node){const n=$(id);n.replaceChildren(node)}
 function errText(e){return 'error: '+e}
@@ -179,6 +312,7 @@ async function load(){
   $('health').textContent='health: error'; const rh=$('railHealth'); if(rh)rh.textContent='health: error';
   $('runtime').replaceChildren(el('span','err',errText(e)));
   const reason=e&&(e.name==='AbortError'||e.name==='TimeoutError')?new Error('timeout'):e;
+  if(String(e&&e.message||e).indexOf('401')>=0){ if(window.stage4ShowLogin)window.stage4ShowLogin(); return; }
   updateBootSplash(null,reason);
  }finally{
   clearTimeout(deadline);
@@ -411,13 +545,18 @@ function openAccessMenu(){
 async function syncAccess(){
   if(!chatState.thread)return;
   try{
-    const r=await fetch('/api/access',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({session:chatState.thread,access:chatState.accessMode})});
+    const r=await fetch('/api/access',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({session:chatState.thread,access:chatState.accessMode,acknowledge:chatState.accessFullAck===true})});
     if(!r.ok)throw new Error(await r.text());
   }catch(e){banner('warn',I18N.t('Режим применён локально; сервер ответит при следующем сообщении: ')+e);}
 }
 async function setAccessMode(mode){
   if(!ACCESS_MODES.some(item=>item.id===mode))return;
-  chatState.accessMode=mode;
+  if(mode==='full'){
+    closeAccessMenu();
+    if(window.stage4OpenFullAccess)window.stage4OpenFullAccess();
+    return;
+  }
+  chatState.accessMode=mode; chatState.accessFullAck=false;
   try{localStorage.setItem('harnessui.access',mode)}catch(_){}
   updateComposerMode(); closeAccessMenu();
   if(typeof syncWindowComposerControlsAll==='function')syncWindowComposerControlsAll();
@@ -883,11 +1022,61 @@ function mcpReply(source,id,result,error){
   const msg=error?{jsonrpc:'2.0',id,error:{code:-32000,message:String(error)}}:{jsonrpc:'2.0',id,result};
   try{source.postMessage(msg,'*')}catch(_){/* host frame gone */}
 }
+function showMcpToolApproval(host,source,msgId,tool,args,session,approval){
+  const card=el('div','approval-card');
+  const head=el('div','approval-head');
+  head.append(el('span','','⚠'),el('span','',I18N.t('Требуется подтверждение')));
+  card.append(head,el('div','approval-target',I18N.t('Инструмент: ')+String(tool)+' · '+(approval.question||I18N.t('Запрос из приложения требует подтверждения оператора.'))));
+  if(approval.arguments)card.append(el('pre','approval-args',JSON.stringify(approval.arguments,null,2)));
+  const actions=el('div','approval-actions');
+  const approve=el('button','primary',I18N.t('Подтвердить действие')); approve.type='button';
+  const deny=el('button','danger',I18N.t('Отклонить')); deny.type='button';
+  const status=el('div','approval-note','');
+  status.setAttribute('role','status'); status.setAttribute('aria-live','polite');
+  const finish=()=>{approve.disabled=false;deny.disabled=false;};
+  const decide=async(allow)=>{
+    approve.disabled=true; deny.disabled=true;
+    status.textContent=allow?I18N.t('Подтверждение отправлено, агент выполняет действие…'):I18N.t('Отказ отправлен, агент продолжает…');
+    try{
+      const r=await fetch('/api/approvals',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({session,agent:host.agentId,allow,state_digest:approval.state_digest,scope:'once'})});
+      const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){data={error:text}}
+      if(!r.ok){status.textContent=I18N.t('Не удалось ')+(allow?I18N.t('подтвердить'):I18N.t('отклонить'))+': '+(data.error||text);finish();return;}
+      if(data.status==='approval_required'){
+        if(host.result)showMcpToolApproval(host,source,msgId,tool,args,session,data);
+        return;
+      }
+      if(host.result)host.result.replaceChildren();
+      if(data.status==='action_result'){
+        const res=data.result||{};
+        if(res.status==='ok'){
+          mcpReply(source,msgId,{content:[{type:'text',text:JSON.stringify({status:'ok',tool,observation:String(res.observation||'')})}]});
+        }else{
+          mcpReply(source,msgId,{content:[{type:'text',text:JSON.stringify({status:'error',tool,message:String(res.message||'tool error')})}]});
+        }
+      }else if(data.status==='error'){
+        mcpReply(source,msgId,{content:[{type:'text',text:JSON.stringify({status:'error',tool,message:String(data.message||'approval error')})}]});
+      }else{
+        mcpReply(source,msgId,{content:[{type:'text',text:JSON.stringify({status:allow?'ok':'denied',tool,observation:''})}]});
+      }
+    }catch(err){
+      status.textContent=I18N.t('Не удалось ')+(allow?I18N.t('подтвердить'):I18N.t('отклонить'))+': '+err;
+      finish();
+    }
+  };
+  approve.addEventListener('click',()=>decide(true));
+  deny.addEventListener('click',()=>decide(false));
+  actions.append(approve,deny);
+  card.append(actions,status,el('div','approval-note mono','session: '+session));
+  if(host.result)host.result.replaceChildren(card);
+}
 window.addEventListener('message',ev=>{
-  let entry=null;
+  let entry=null, resultHost=null;
   for(const value of appWidgets.values()){
-    if(value.iframe&&value.iframe.contentWindow===ev.source){entry=value;break;}
-    if(Array.isArray(value.views)&&value.views.some(view=>view&&view.iframe&&view.iframe.contentWindow===ev.source)){entry=value;break;}
+    if(value.iframe&&value.iframe.contentWindow===ev.source){entry=value;resultHost=value.result;break;}
+    if(Array.isArray(value.views)){
+      const found=value.views.find(view=>view&&view.iframe&&view.iframe.contentWindow===ev.source);
+      if(found){entry=value;resultHost=found.result;break;}
+    }
   }
   if(!entry)return;
   const msg=ev.data;
@@ -913,7 +1102,7 @@ window.addEventListener('message',ev=>{
     const params=msg.params||{};
     const tool=String(params.name||'');
     const args=(params.arguments&&typeof params.arguments==='object')?params.arguments:{};
-    const session=chatState.thread||('ui-'+entry.agentId);
+    const session='ui-'+entry.agentId;
     fetch('/api/agents/ui/tool',{
       method:'POST',
       headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},
@@ -922,8 +1111,12 @@ window.addEventListener('message',ev=>{
       const text=await r.text();
       let data={};try{data=JSON.parse(text)}catch(_){data={error:text}}
       if(!r.ok){mcpReply(ev.source,msg.id,null,data.error||text);return;}
-      const result=(data.result&&data.result.result)||data.result||data;
-      mcpReply(ev.source,msg.id,{content:[{type:'text',text:typeof result==='string'?result:JSON.stringify(result)}]});
+      const toolResult=(data.result&&data.result.result)||data.result||data;
+      if(toolResult&&toolResult.status==='approval_required'&&toolResult.state_digest&&toolResult.session){
+        showMcpToolApproval({agentId:entry.agentId,result:resultHost},ev.source,msg.id,tool,args,String(toolResult.session),toolResult);
+        return;
+      }
+      mcpReply(ev.source,msg.id,{content:[{type:'text',text:typeof toolResult==='string'?toolResult:JSON.stringify(toolResult)}]});
     }).catch(e=>mcpReply(ev.source,msg.id,null,e.message||e));
     return;
   }
@@ -1872,7 +2065,9 @@ function clearWindowChatEmpty(entry){
 function appendWindowMessage(entry,role,text){
   clearWindowChatEmpty(entry);
   const wrap=el('div','msg '+role);
-  const bubble=el('div','bubble',text==null?'':String(text));
+  const bubble=el('div','bubble');
+  if(role==='assistant')renderMarkdownBubble(bubble,text==null?'':String(text));
+  else{const value=text==null?'':String(text);bubble.textContent=value;bubble.dataset.raw=value;}
   wrap.append(bubble);
   entry.chatThread.append(wrap);
   windowChatScroll(entry);
@@ -1885,7 +2080,9 @@ function updateWindowChatBusy(entry){
   const c=entry.chat;
   if(!c||!entry.chatSend)return;
   entry.chatSend.disabled=!!c.busy;
-  entry.chatStop.hidden=!c.busy;
+  entry.chatStop.hidden=false;
+  entry.chatStop.disabled=!c.busy;
+  entry.chatStop.classList.toggle('is-cancelling',!!c.busy);
   entry.chatThread.setAttribute('aria-busy',c.busy?'true':'false');
   if(c.busy)updateWindowChatStatus(entry,I18N.t('выполняется…'));
   if(typeof syncWindowComposerControls==='function')syncWindowComposerControls(entry);
@@ -1894,67 +2091,105 @@ function windowChatNotice(entry,kind,text){
   if(!entry.chatApproval)return;
   entry.chatApproval.replaceChildren(el('div','banner '+kind,text));
 }
-function windowToolCard(entry,id,name){
+function windowToolCard(entry,id,name,countTool){
   const c=entry.chat;
   let card=c.tools.get(id);
   if(card)return card;
+  const p=windowProcessRow(entry);
   clearWindowChatEmpty(entry);
   const details=el('details','tool');
   const summary=el('summary','',name||'tool');
   const args=el('div','muted','');
   const body=el('div','muted','');
   details.append(summary,args,body);
-  entry.chatThread.append(details);
+  p.body.append(details);
+  if(countTool!==false)p.count++;
+  p.lastTool=name||'tool';
+  if(p.running){
+    p.root.dataset.state='running';
+    if(p.icon)p.icon.src='/logo-spin.gif';
+    p.summary.textContent=I18N.t('Выполняю ')+p.lastTool;
+  }
   card={details,summary,args,body,argsText:''};
   c.tools.set(id,card);
   c.assistant=null;
   windowChatScroll(entry);
   return card;
 }
+function windowRenderAssistantMarkdown(entry,text){
+  const c=entry&&entry.chat; if(!c||!c.assistant)return;
+  c.assistantSource=String(text==null?'':text);
+  renderMarkdownBubble(c.assistant,c.assistantSource);
+}
+function scheduleWindowAssistantMarkdown(entry){
+  const c=entry&&entry.chat; if(!c||c.mdTimer)return;
+  c.mdTimer=setTimeout(()=>{c.mdTimer=null;if(c.assistant)renderMarkdownBubble(c.assistant,c.assistantSource||'');windowChatScroll(entry);},60);
+}
+function windowProcessRow(entry){
+  const c=entry.chat;
+  if(c.process)return c.process;
+  clearWindowChatEmpty(entry);
+  const root=el('div','agent-process'); root.dataset.state='running'; root.dataset.expanded='0';
+  const head=el('button','agent-process-head'); head.type='button'; head.setAttribute('aria-expanded','false');
+  const icon=el('img','agent-process-icon'); icon.src='/logo-spin.gif'; icon.alt=''; icon.setAttribute('aria-hidden','true');
+  const title=el('span','agent-process-title',I18N.t('Работа агента'));
+  const summary=el('span','agent-process-summary',I18N.t('Анализ запроса'));
+  const chevron=el('span','agent-process-chevron','›'); chevron.setAttribute('aria-hidden','true');
+  head.append(icon,title,summary,chevron);
+  const body=el('div','agent-process-body');
+  root.append(head,body);
+  head.addEventListener('click',()=>{
+    const open=root.dataset.expanded!=='1';
+    root.dataset.expanded=open?'1':'0';
+    head.setAttribute('aria-expanded',open?'true':'false');
+    if(open)body.scrollTop=body.scrollHeight;
+    windowChatScroll(entry);
+  });
+  entry.chatThread.append(root);
+  c.process={root,head,icon,title,summary,body,count:0,lastTool:'',running:true,started:Date.now()};
+  windowChatScroll(entry);
+  return c.process;
+}
+function windowFinishProcess(entry){
+  const c=entry&&entry.chat; const p=c&&c.process; if(!p||!p.running)return;
+  p.running=false; p.root.dataset.state='ok';
+  if(p.icon)p.icon.src='/logo-spin-frame.png';
+  const parts=[];
+  if(p.count)parts.push(I18N.t('инструментов: ')+p.count);
+  parts.push(formatRunDuration(Math.max(1000,Date.now()-p.started)));
+  p.summary.textContent=parts.join(' · ');
+  windowChatScroll(entry);
+}
 function windowReasoningRow(entry){
   const c=entry.chat;
   if(c.reasoning)return c.reasoning;
-  clearWindowChatEmpty(entry);
-  const root=el('div','reasoning'); root.dataset.state='running';
-  const head=el('button','reasoning-head'); head.type='button'; head.setAttribute('aria-expanded','false');
-  const icon=el('img','reasoning-icon'); icon.src='/logo-spin.gif'; icon.alt=''; icon.setAttribute('aria-hidden','true');
-  const title=el('span','reasoning-title',I18N.t('Размышление'));
-  const dot=el('span','reasoning-dot'); dot.setAttribute('aria-hidden','true');
-  const summary=el('span','reasoning-summary');
-  const chevron=el('span','reasoning-chevron','›'); chevron.setAttribute('aria-hidden','true');
-  head.append(icon,title,dot,summary,chevron);
-  const body=el('div','reasoning-body'); body.id='window-reasoning-'+(++reasoningId);
-  head.setAttribute('aria-controls',body.id);
-  const status=el('span','sr-only');
-  root.append(head,body,status);
-  head.addEventListener('click',()=>{
-    const open=root.dataset.expanded!=='1';
-    if(open)root.dataset.expanded='1'; else delete root.dataset.expanded;
-    head.setAttribute('aria-expanded',open?'true':'false');
-    if(open)body.scrollTop=body.scrollHeight;
-  });
-  entry.chatThread.append(root);
-  c.reasoning={root,head,summary,body,status,icon,text:'',running:true,timer:null};
+  const p=windowProcessRow(entry);
+  const body=el('div','agent-process-reasoning');
+  p.body.append(body);
+  p.lastTool=''; p.summary.textContent=I18N.t('Анализ запроса');
+  c.reasoning={body,text:'',running:true,timer:null,process:p};
   windowChatScroll(entry);
   return c.reasoning;
 }
 function windowRenderReasoning(entry){
   const r=entry&&entry.chat&&entry.chat.reasoning; if(!r)return;
   r.timer=null;
-  const summary=reasoningSummary(r.text,r.running);
-  r.summary.textContent=summary;
-  if(summary)r.root.dataset.preview='1'; else delete r.root.dataset.preview;
-  r.body.textContent=r.text;
-  r.status.textContent=r.running?I18N.t('размышляет…'):'';
-  if(r.root.dataset.expanded==='1')r.body.scrollTop=r.body.scrollHeight;
+  if(r.body)r.body.textContent=r.text;
+  const p=r.process||(entry.chat&&entry.chat.process);
+  if(p&&r.running&&!p.lastTool&&p.summary){
+    const summary=reasoningSummary(r.text,r.running);
+    p.summary.textContent=summary||I18N.t('Анализ запроса');
+  }
+  if(p&&p.root.dataset.expanded==='1')p.body.scrollTop=p.body.scrollHeight;
   windowChatScroll(entry);
 }
 function windowFinishReasoning(entry){
   const r=entry&&entry.chat&&entry.chat.reasoning; if(!r)return;
   if(r.timer){clearTimeout(r.timer);r.timer=null;}
-  r.running=false; r.root.dataset.state='ok';
-  if(r.icon)r.icon.src='/logo-spin-frame.png';
-  windowRenderReasoning(entry);
+  r.running=false;
+  if(r.body)r.body.textContent=r.text;
+  const p=r.process||(entry.chat&&entry.chat.process);
+  if(p&&p.root.dataset.expanded==='1')p.body.scrollTop=p.body.scrollHeight;
 }
 function windowResetReasoning(entry){
   const r=entry&&entry.chat&&entry.chat.reasoning;
@@ -1975,13 +2210,63 @@ function windowApprovalRequired(entry,v){
   const grantable=GRANTABLE_TOOLS.includes(String(v.tool||''));
   const forSession=grantable?el('button','',I18N.t('Разрешить для сессии')):null;
   if(forSession)forSession.type='button';
+  const feedback=el('div','approval-note'); feedback.setAttribute('role','status'); feedback.setAttribute('aria-live','polite');
+  let pollTimer=null; let pollBusy=false;
+  const stopPoll=()=>{if(pollTimer){clearInterval(pollTimer);pollTimer=null;}};
   const decide=async(allow,scope)=>{
     if(!session||!v.state_digest){
       windowChatNotice(entry,'err',I18N.t('Нет session/state_digest — обновите approval.'));
       return;
     }
     approve.disabled=true; deny.disabled=true; if(forSession)forSession.disabled=true;
+    // The approval HTTP call resumes the agent through the tool and the next
+    // model step, so show a live working state immediately: enable Stop, start
+    // the turn timer, remove the approve/deny buttons and poll the transcript
+    // for follow-up tool calls. Without this the approval card looked frozen
+    // until the whole continuation returned.
+    stopPoll();
+    windowFinishProcess(entry);
+    entry.chat.process=null;
+    entry.chat.busy=true;
+    updateWindowChatBusy(entry);
+    if(window.stage4WindowOnStart)window.stage4WindowOnStart(entry);
+    if(window.stage4WindowOnToolStart)window.stage4WindowOnToolStart(entry,String(v.tool||'tool'));
+    entry.chatApproval.replaceChildren(el('div','banner info',allow
+      ?I18N.t('Подтверждение принято. Агент выполняет действие…')
+      :I18N.t('Отказ принят. Агент продолжает…')));
+    // Capture a baseline before the agent can produce new transcript entries;
+    // polling then renders only events that happened after the decision.
+    let pollSeq=0;
+    const seen=new Set();
+    const pollEvents=async render=>{
+      if(pollBusy||(render&&!entry.chat.busy))return;
+      pollBusy=true;
+      try{
+        const r=await fetch('/api/sessions/events?id='+encodeURIComponent(entry.agent.id)+'&session='+encodeURIComponent(session)+'&limit=100',{cache:'no-store'});
+        if(!r.ok)return;
+        const data=await r.json();
+        for(const ev of (data.events||[])){
+          const signature=JSON.stringify(ev);
+          if(seen.has(signature))continue;
+          seen.add(signature);
+          if(!render)continue;
+          const type=ev.type||''; const d=ev.data||{};
+          if(type==='tool.call'){
+            renderWindowTranscriptEvent(entry,ev,'poll-'+(++pollSeq));
+            if(window.stage4WindowOnToolStart)window.stage4WindowOnToolStart(entry,String(d.tool||'tool'));
+          }else if(type==='tool.result'){
+            renderWindowTranscriptEvent(entry,ev,'poll-'+(++pollSeq));
+            if(window.stage4WindowOnReasoning)window.stage4WindowOnReasoning(entry);
+          }else if(type==='user.question'){
+            windowQuestionAnswer(entry,Object.assign({session},d));
+          }
+        }
+      }finally{pollBusy=false;}
+    };
+    const pollStarted=(async()=>{try{await pollEvents(false)}catch(_){} })();
     try{
+      await pollStarted;
+      pollTimer=setInterval(()=>{pollEvents(true).catch(()=>{})},900);
       const r=await fetch('/api/approvals',{
         method:'POST',
         headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},
@@ -1992,21 +2277,58 @@ function windowApprovalRequired(entry,v){
       let data={}; try{data=JSON.parse(text)}catch(_){/* keep empty */}
       const status=String(data.status||'');
       if(status==='error'){
+        windowFinishProcess(entry);
+        entry.chat.busy=false;
+        updateWindowChatBusy(entry);
+        if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
+        updateWindowChatStatus(entry,'');
         windowChatNotice(entry,'err',I18N.t('Агент не завершил действие: ')+(data.message||I18N.t('ошибка без текста')));
       }else if(status==='approval_required'){
+        windowFinishProcess(entry);
+        entry.chat.busy=false;
+        updateWindowChatBusy(entry);
         if(data.session)entry.chat.thread=String(data.session);
+        if(window.stage4WindowOnApproval)window.stage4WindowOnApproval(entry);
         windowApprovalRequired(entry,data);
+      }else if(status==='cancelled'){
+        windowFinishProcess(entry);
+        entry.chat.busy=false;
+        updateWindowChatBusy(entry);
+        if(window.stage4WindowOnCancelled)window.stage4WindowOnCancelled(entry,{});
+        updateWindowChatStatus(entry,I18N.t('остановлено'));
+        windowChatNotice(entry,'info',I18N.t('Остановлено.'));
+        load();
+        loadSessions();
       }else{
+        windowFinishProcess(entry);
+        entry.chat.busy=false;
+        updateWindowChatBusy(entry);
+        if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
+        if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
+        if(data&&data.steps!=null){
+          entry.chat.steps=Number(data.steps)||0;
+          entry.chat.tokensIn=Number(data.tokens_in)||0;
+          entry.chat.tokensOut=Number(data.tokens_out)||0;
+          updateWindowChatStatus(entry,I18N.t('шагов: ')+entry.chat.steps+' · '+I18N.t('токены: ')+entry.chat.tokensIn+'→'+entry.chat.tokensOut);
+        }else{
+          updateWindowChatStatus(entry,'');
+        }
         windowChatNotice(entry,'info',allow
           ?(scope==='session'?I18N.t('Инструмент разрешён для этой сессии.'):I18N.t('Действие подтверждено.'))
           :I18N.t('Действие отклонено.'));
-        if(data&&data.answer)appendWindowMessage(entry,'assistant',String(data.answer));
+        if(data&&data.answer&&String(data.answer).trim())appendWindowMessage(entry,'assistant',String(data.answer));
         else await syncWindowThreadAfterApproval(entry,session);
         load();
+        loadSessions();
       }
     }catch(err){
+      windowFinishProcess(entry);
+      entry.chat.busy=false;
+      updateWindowChatBusy(entry);
+      if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
       windowChatNotice(entry,'err',I18N.t('Не удалось ')+(allow?I18N.t('подтвердить'):I18N.t('отклонить'))+': '+err);
     }finally{
+      stopPoll();
       approve.disabled=false; deny.disabled=false; if(forSession)forSession.disabled=false;
     }
   };
@@ -2016,7 +2338,7 @@ function windowApprovalRequired(entry,v){
   actions.append(approve);
   if(forSession)actions.append(forSession);
   actions.append(deny);
-  card.append(actions);
+  card.append(actions,feedback);
   if(forSession)card.append(el('div','approval-note',I18N.t('«Для сессии»: инструмент будет выполняться без подтверждения до конца сессии (24 ч) или до отзыва. Решение пишется в audit.')));
   card.append(el('div','approval-note',I18N.t('Решение будет записано в audit и выполнено в песочнице.')));
   if(session)card.append(el('div','approval-note mono','session: '+session));
@@ -2093,23 +2415,27 @@ async function syncWindowThreadAfterApproval(entry,session){
     const assistants=(data.events||[]).filter(ev=>ev.type==='assistant.message');
     const last=assistants[assistants.length-1];
     const content=last&&last.data&&last.data.content;
-    if(!content)return;
-    const seen=[...entry.chatThread.querySelectorAll('.msg.assistant .bubble')].some(b=>b.textContent===content);
+    if(!content||!String(content).trim())return;
+    const seen=[...entry.chatThread.querySelectorAll('.msg.assistant .bubble')].some(b=>b.dataset.raw===content||b.textContent===content);
     if(!seen)appendWindowMessage(entry,'assistant',String(content));
   }catch(_){/* keep the streamed view */}
 }
 function renderWindowTranscriptEvent(entry,ev,index){
   const type=ev.type||''; const d=ev.data||{};
   if(type==='user.message'){
+    windowFinishProcess(entry); entry.chat.process=null;
     appendWindowMessage(entry,'user',d.content||'');
   }else if(type==='assistant.message'){
-    appendWindowMessage(entry,'assistant',d.content||'');
+    if(d.content!=null&&String(d.content).trim()){
+      windowFinishProcess(entry);
+      appendWindowMessage(entry,'assistant',d.content||'');
+    }
   }else if(type==='tool.call'){
     const card=windowToolCard(entry,'hist-'+index+'-'+(d.tool||'tool'),d.tool||'tool');
     card.argsText=JSON.stringify(d.arguments||{});
     card.args.textContent=card.argsText;
   }else if(type==='tool.result'){
-    const card=windowToolCard(entry,'hist-'+index+'-'+(d.tool||'tool'),d.tool||'tool');
+    const card=windowToolCard(entry,'hist-'+index+'-'+(d.tool||'tool'),d.tool||'tool',false);
     card.details.className='tool '+(d.ok?'ok':'err');
     card.body.textContent=String(d.observation||'');
   }else if(type==='approval.request'||type==='approval.denied'||type==='error'){
@@ -2123,7 +2449,8 @@ async function openWindowSession(entry,session){
     c.controller=null;}
   c.busy=false;
   updateWindowChatBusy(entry);
-  c.thread=session; c.assistant=null; c.tools.clear();
+  c.thread=session; c.assistant=null; c.assistantSource=''; c.tools.clear();
+  c.process=null; c.reasoning=null;
   entry.chatApproval.replaceChildren();
   entry.chatThread.replaceChildren();
   updateWindowChatStatus(entry,I18N.t('загрузка…'));
@@ -2137,9 +2464,11 @@ async function openWindowSession(entry,session){
       if(mr.ok){const md=await mr.json(); c.model=md.profile||null; c.modelSource=md.source||null;}
     }catch(_){/* the selector falls back to the agent default */}
     if(data.truncated)entry.chatThread.append(el('div','muted small',I18N.t('Показаны последние события (история обрезана).')));
+    windowFinishProcess(entry);
     if(!entry.chatThread.childElementCount)windowChatEmpty(entry);
     updateWindowChatStatus(entry,'thread: '+session);
     syncWindowComposerControls(entry);
+    if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
     windowChatScroll(entry);
     renderWindowSessions(entry);
   }catch(err){
@@ -2179,7 +2508,8 @@ async function newAssistantChat(){
   const c=entry.chat;
   if(c.controller){try{c.controller.abort()}catch(_){/* ignore */}
     c.controller=null;}
-  c.thread=null; c.model=null; c.modelSource=null; c.busy=false; c.assistant=null; c.tools.clear();
+  c.thread=null; c.model=null; c.modelSource=null; c.busy=false; c.assistant=null; c.assistantSource=''; c.tools.clear();
+  c.process=null; c.reasoning=null;
   c.steps=0; c.tokensIn=0; c.tokensOut=0;
   entry.chatApproval.replaceChildren();
   entry.chatThread.replaceChildren();
@@ -2198,10 +2528,16 @@ function handleWindowAgui(entry,ev){
   if(type==='RUN_STARTED'){
     if(ev.threadId)c.thread=ev.threadId;
     if(!c.model)c.model=agentDefaultModel(entry.agent.id)||null;
-    c.busy=true; c.steps=0; c.assistant=null; c.tools.clear();
-    windowFinishReasoning(entry); windowResetReasoning(entry);
+    c.busy=true; c.steps=0; c.assistant=null; c.assistantSource=''; c.tools.clear();
+    c.finished=false; c.awaitingApproval=false;
+    windowFinishReasoning(entry);
+    windowFinishProcess(entry);
+    windowResetReasoning(entry);
+    c.process=null;
+    if(window.stage4WindowOnStart)window.stage4WindowOnStart(entry);
     entry.chatApproval.replaceChildren();
     updateWindowChatBusy(entry);
+    if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
     // The transcript exists before start is emitted; show the new session in
     // the sidebar now rather than waiting for the stream to finish.
     if(ev.threadId)loadWindowSessions(entry);
@@ -2211,29 +2547,40 @@ function handleWindowAgui(entry,ev){
     windowFinishReasoning(entry); windowResetReasoning(entry);
     c.steps=Number(ev.step)||c.steps+1;
     updateWindowChatStatus(entry,I18N.t(' · шаг ')+c.steps);
+    if(window.stage4WindowOnStep)window.stage4WindowOnStep(entry);
     return;
   }
   if(type==='TEXT_MESSAGE_CONTENT'){
+    if(window.stage4WindowOnText)window.stage4WindowOnText(entry);
+    const delta=String(ev.delta||'');
+    if(!delta)return;
+    c.assistantSource=(c.assistantSource||'')+delta;
+    // Some providers stream empty/whitespace content chunks for tool-call
+    // steps; never create an empty assistant row/H avatar for them.
+    if(!c.assistantSource.trim())return;
     clearWindowChatEmpty(entry);
-    if(!c.assistant||!c.assistant.isConnected)c.assistant=appendWindowMessage(entry,'assistant','');
-    c.assistant.textContent+=String(ev.delta||'');
+    if(!c.assistant||!c.assistant.isConnected)c.assistant=appendWindowMessage(entry,'assistant',c.assistantSource);
+    c.assistant.dataset.raw=c.assistantSource;
+    scheduleWindowAssistantMarkdown(entry);
     windowChatScroll(entry);
     return;
   }
   if(type==='TOOL_CALL_START'){
     windowFinishReasoning(entry); windowResetReasoning(entry);
     windowToolCard(entry,ev.toolCallId||('call-'+(ev.toolCallName||'tool')),ev.toolCallName||'tool');
+    if(window.stage4WindowOnToolStart)window.stage4WindowOnToolStart(entry,ev.toolCallName||'tool');
     return;
   }
   if(type==='TOOL_CALL_ARGS'){
     const card=windowToolCard(entry,ev.toolCallId||'tool','tool');
     card.argsText+=String(ev.delta||'');
     card.args.textContent=card.argsText;
+    if(window.stage4WindowOnToolArgs)window.stage4WindowOnToolArgs(entry,card.argsText);
     windowChatScroll(entry);
     return;
   }
   if(type==='TOOL_CALL_RESULT'){
-    const card=windowToolCard(entry,ev.toolCallId||'tool','tool');
+    const card=windowToolCard(entry,ev.toolCallId||'tool','tool',false);
     if(ev.meta&&ev.meta.title)card.summary.textContent=ev.meta.title;
     card.details.className='tool '+(ev.isError?'err':'ok');
     card.body.textContent=(card.argsText?card.argsText+'\n\n':'')+String(ev.content||'');
@@ -2242,6 +2589,8 @@ function handleWindowAgui(entry,ev){
   }
   if(type==='CUSTOM'){
     if(ev.name==='harness.approval.required'){
+      c.awaitingApproval=true;
+      if(window.stage4WindowOnApproval)window.stage4WindowOnApproval(entry);
       windowApprovalRequired(entry,ev.value||{});
     }else if(ev.name==='harness.user.question'){
       const v=ev.value||{}; const question=String(v.question||'');
@@ -2249,7 +2598,13 @@ function handleWindowAgui(entry,ev){
         appendWindowMessage(entry,'assistant','❓ '+question);
         windowQuestionAnswer(entry,v);
       }
+    }else if(ev.name==='harness.cancelled'){
+      c.finished=true;
+      if(window.stage4WindowOnCancelled)window.stage4WindowOnCancelled(entry,ev.value||{});
+      windowFinishReasoning(entry); windowFinishProcess(entry); windowResetReasoning(entry);
+      c.busy=false; updateWindowChatBusy(entry); updateWindowChatStatus(entry,I18N.t('остановлено'));
     }else if(ev.name==='harness.reasoning'){
+      if(window.stage4WindowOnReasoning)window.stage4WindowOnReasoning(entry);
       const r=windowReasoningRow(entry);
       r.text+=((ev.value&&ev.value.delta)||'');
       if(!r.timer)r.timer=setTimeout(()=>windowRenderReasoning(entry),80);
@@ -2273,12 +2628,14 @@ function handleWindowAgui(entry,ev){
     return;
   }
   if(type==='RUN_FINISHED'){
-    windowFinishReasoning(entry); windowResetReasoning(entry);
+    c.finished=true;
+    windowFinishReasoning(entry); windowFinishProcess(entry); windowResetReasoning(entry);
     if(entry.chatApproval){const stale=entry.chatApproval.querySelector('.question-card');if(stale)stale.remove();}
     const result=ev.result||{};
-    if(typeof result.answer==='string'&&result.answer!==''){
-      if(!c.assistant||!c.assistant.isConnected)c.assistant=appendWindowMessage(entry,'assistant','');
-      c.assistant.textContent=result.answer;
+    if(typeof result.answer==='string'&&result.answer.trim()!==''){
+      if(c.mdTimer){clearTimeout(c.mdTimer);c.mdTimer=null;}
+      if(!c.assistant||!c.assistant.isConnected)c.assistant=appendWindowMessage(entry,'assistant',result.answer);
+      windowRenderAssistantMarkdown(entry,result.answer);
     }
     if(result.steps!=null)c.steps=Number(result.steps)||0;
     c.tokensIn=Number(result.tokensIn)||0;
@@ -2286,10 +2643,14 @@ function handleWindowAgui(entry,ev){
     c.busy=false;
     updateWindowChatBusy(entry);
     updateWindowChatStatus(entry,I18N.t('шагов: ')+c.steps+' · '+I18N.t('токены: ')+c.tokensIn+'→'+c.tokensOut);
+    if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,!!result.cancelled);
+    if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
     return;
   }
   if(type==='RUN_ERROR'){
-    windowFinishReasoning(entry); windowResetReasoning(entry);
+    c.finished=true;
+    if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
+    windowFinishReasoning(entry); windowFinishProcess(entry); windowResetReasoning(entry);
     if(entry.chatApproval){const stale=entry.chatApproval.querySelector('.question-card');if(stale)stale.remove();}
     c.busy=false;
     updateWindowChatBusy(entry);
@@ -2304,19 +2665,25 @@ function handleWindowAgui(entry,ev){
 async function sendWindowMessage(entry){
   const c=entry.chat;
   const input=entry.chatInput;
-  const message=(input.value||'').trim();
-  if(!message||c.busy)return;
+  const rawMessage=(input.value||'').trim();
+  if(!rawMessage||c.busy)return;
+  let message=rawMessage;
+  if(window.stage4PrepareWindowMessage){const prepared=window.stage4PrepareWindowMessage(entry,rawMessage); if(prepared===null)return; message=prepared;}
+  if(!message)return;
   input.value=''; input.style.height='';
+  if(window.stage4UpdateWindowAttachments)window.stage4UpdateWindowAttachments(entry,'');
   entry.chatApproval.replaceChildren();
   clearWindowChatEmpty(entry);
   appendWindowMessage(entry,'user',message);
   const controller=new AbortController();
   c.controller=controller;
-  c.busy=true; c.steps=0; c.tokensIn=0; c.tokensOut=0; c.assistant=null; c.tools.clear();
+  c.busy=true; c.steps=0; c.tokensIn=0; c.tokensOut=0; c.assistant=null; c.assistantSource=''; c.tools.clear();
+  c.finished=false; c.awaitingApproval=false;
   updateWindowChatBusy(entry);
   const payload={message,agent:entry.agent.id};
   if(c.thread)payload.session=c.thread;
   if(chatState&&chatState.accessMode)payload.access=chatState.accessMode;
+  payload.acknowledge=chatState&&chatState.accessFullAck===true;
   try{
     const res=await fetch('/api/agui',{
       method:'POST',
@@ -2343,6 +2710,16 @@ async function sendWindowMessage(entry){
     }
     c.busy=false;
     updateWindowChatBusy(entry);
+    if(!c.finished&&!c.awaitingApproval&&!controller.signal.aborted){
+      // The stream can close without RUN_FINISHED (e.g. an idle connection is
+      // dropped during a slow local-model step). The agent may still have
+      // persisted a final answer, so recover it from the session transcript
+      // instead of leaving "Анализ запроса" on screen forever.
+      if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
+      if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
+      updateWindowChatStatus(entry,'');
+      await syncWindowThreadAfterApproval(entry,c.thread);
+    }
   }catch(err){
     if(err.name==='AbortError'){
       windowChatNotice(entry,'info',I18N.t('Отображение остановлено. Агент продолжает работу на сервере, результат останется в журнале сессии.'));
@@ -2552,6 +2929,7 @@ function openWindowActionsMenu(entry){
       : {label:I18N.t('Новый диалог'),action:()=>resetWindowChat(entry)},
     ...(isAppManager?[{label:I18N.t('Новый диалог'),action:()=>resetWindowChat(entry)}]:[]),
     {label:I18N.t('Система'),action:()=>setView('system')},
+    {label:I18N.t('Цель сессии'),action:()=>{if(window.stage4OpenWindowGoal)window.stage4OpenWindowGoal(entry);}},
     {label:I18N.t('Настройки моделей'),action:()=>openSettings()},
     {label:I18N.t('Инструменты'),action:()=>{setView('system');document.getElementById('toolName')?.scrollIntoView({block:'center'});}}
   ]);
@@ -2613,6 +2991,7 @@ async function setWindowSessionModel(entry,profile){
     windowChatNotice(entry,'err',I18N.t('Не удалось сменить модель сессии: ')+e);
   }
   syncWindowComposerControls(entry);
+  if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
 }
 function resetWindowChat(entry){
   const c=entry.chat;
@@ -2629,6 +3008,7 @@ function resetWindowChat(entry){
   entry.chatInput.value='';
   entry.chatInput.style.height='';
   syncWindowComposerControls(entry);
+  if(window.stage4WindowReset)window.stage4WindowReset(entry);
 }
 document.addEventListener('click',ev=>{
   if(ev.target.closest('.agent-window-popup')||ev.target.closest('.agent-window-more')||ev.target.closest('.agent-window-mode'))return;
@@ -2780,9 +3160,11 @@ function createDesktopWindow(agent,index){
   const chatSend=el('button','send-btn primary agent-window-send','↑');
   chatSend.type='submit';
   chatSend.setAttribute('aria-label',I18N.t('Отправить'));
-  const chatStop=el('button','send-btn stop agent-window-stop','■');
+  const chatStop=el('button','send-btn stop agent-window-stop');
   chatStop.type='button';
-  chatStop.hidden=true;
+  chatStop.innerHTML=STOP_SVG;
+  chatStop.disabled=true;
+  chatStop.title=I18N.t('Остановить');
   chatStop.setAttribute('aria-label',I18N.t('Остановить'));
   const composerBar=el('div','agent-window-composer-bar');
   const composerLeft=el('div','agent-window-composer-left');
@@ -2853,6 +3235,7 @@ function createDesktopWindow(agent,index){
     chatInput.style.height=Math.min(96,chatInput.scrollHeight)+'px';
   });
   chatStop.addEventListener('click',()=>{
+    if(window.stage4CancelWindow){window.stage4CancelWindow(entry);return;}
     if(entry.chat.controller){try{entry.chat.controller.abort()}catch(_){/* ignore */}}
   });
   moreBtn.addEventListener('click',ev=>{ev.stopPropagation();openWindowActionsMenu(entry);});
@@ -2871,6 +3254,7 @@ function createDesktopWindow(agent,index){
   bindDesktopWindowResize(entry);
   applyDesktopGeometry(entry);
   updateDesktopWindow(entry,agent);
+  if(window.stage4EnhanceWindow)window.stage4EnhanceWindow(entry);
   return entry;
 }
 
@@ -3144,6 +3528,7 @@ function render(d){
   const ae=document.activeElement;
   const editing=!!(ae&&ae.tagName==='SELECT'&&ae.closest('#agentModels'));
   if(settingsOpen()&&!editing)renderSettings(d);
+  if(window.stage4OnStatus)window.stage4OnStatus(d);
  }catch(e){$('health').textContent='health: error'; const rh=$('railHealth'); if(rh)rh.textContent='health: error'; $('runtime').replaceChildren(el('span','err',errText(e)));}
  finally{updateBootSplash(d);}
 }
@@ -3310,6 +3695,7 @@ function settingsOpen(){const o=$('settingsOverlay');return !!o&&!o.hidden}
 function openSettings(){
   const o=$('settingsOverlay'); if(!o)return;
   o.hidden=false;
+  if(window.stage4LoadSettings)window.stage4LoadSettings();
   if(lastStatus)renderSettings(lastStatus);
   const close=$('settingsClose'); if(close)close.focus();
 }
@@ -3727,6 +4113,13 @@ function setSystemTab(name){
   const catalog=$('sysCatalogPane'); if(catalog)catalog.hidden=name!=='catalog';
   const memory=$('sysMemoryPane'); if(memory)memory.hidden=name!=='memory';
   if(name==='memory')loadMemory();
+  const packages=$('sysPackagesPane'); if(packages)packages.hidden=name!=='packages';
+  const schedules=$('sysSchedulesPane'); if(schedules)schedules.hidden=name!=='schedules';
+  const diagnostics=$('sysDiagnosticsPane'); if(diagnostics)diagnostics.hidden=name!=='diagnostics';
+  if(name==='packages'&&window.stage4LoadPackages)window.stage4LoadPackages();
+  if(name==='schedules'&&window.stage4LoadSchedules)window.stage4LoadSchedules();
+  if(name==='diagnostics'&&window.stage4LoadDiagnostics)window.stage4LoadDiagnostics();
+  if(name==='services'&&window.stage4LoadServices)window.stage4LoadServices();
   const debug=$('sysDebugPane'); if(debug)debug.hidden=name!=='debug';
   if(name==='tools'){
     const session=$('toolSession');
@@ -3968,7 +4361,7 @@ async function syncThreadAfterApproval(session){
     const last=assistants[assistants.length-1];
     const content=last&&last.data&&last.data.content;
     if(!content)return;
-    const seen=[...document.querySelectorAll('.msg.assistant .bubble')].some(b=>b.textContent===content);
+    const seen=[...document.querySelectorAll('.msg.assistant .bubble')].some(b=>b.dataset.raw===content||b.textContent===content);
     if(!seen)addMessage('assistant',String(content));
   }catch(_){}
 }
@@ -4050,6 +4443,7 @@ function approvalRequired(v){
   const decide=async(allow,scope)=>{
     if(!session||!v.state_digest){banner('err',I18N.t('Нет session/state_digest — обновите approval.'));return;}
     approve.disabled=true; deny.disabled=true; if(forSession)forSession.disabled=true;
+    banner('info',allow?I18N.t('Подтверждение отправлено, агент выполняет действие…'):I18N.t('Отказ отправлен, агент продолжает…'));
     try{
       const r=await fetch('/api/approvals',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({session,allow,state_digest:v.state_digest,scope:scope||'once'})});
       const text=await r.text();
@@ -4143,13 +4537,15 @@ async function loadSessions(){
 }
 function resetThread(){
   if(chatState.reasoning)finishReasoning();
-  chatState.thread=null; chatState.model=null; chatState.modelSource=null; chatState.assistant=null; chatState.assistantBlocks=null; chatState.assistantText=null;
+  if(chatState.mdTimer){clearTimeout(chatState.mdTimer);chatState.mdTimer=null;}
+  chatState.thread=null; chatState.model=null; chatState.modelSource=null; chatState.assistant=null; chatState.assistantBlocks=null; chatState.assistantText=null; chatState.assistantRaw='';
   chatState.reasoning=null; chatState.turnDone=null; chatState.runStarted=0;
   chatState.tools.clear(); chatState.steps=0; chatState.tokensIn=0; chatState.tokensOut=0; chatState.raw='';
   $('thread').replaceChildren(buildEmptyState());
   clearApproval(); $('chatStatus').textContent='thread: —';
   const title=$('taskTitle'); if(title)title.textContent=I18N.t('Что сделать?');
   syncComposerModels(statusModels());
+  if(window.stage4SessionChanged)window.stage4SessionChanged();
 }
 async function openSession(session){
   try{
@@ -4158,6 +4554,7 @@ async function openSession(session){
     const data=await r.json();
     resetThread();
     chatState.thread=session;
+    if(window.stage4SessionChanged)window.stage4SessionChanged();
     const log=$('thread'); log.replaceChildren();
     const tools=new Map();
     (data.events||[]).forEach(ev=>{
@@ -4165,7 +4562,7 @@ async function openSession(session){
       if(type==='user.message'){
         const wrap=el('div','msg user'); wrap.append(el('div','bubble',d.content||'')); log.append(wrap);
       }else if(type==='assistant.message'){
-        const wrap=el('div','msg assistant'); wrap.append(el('div','bubble',d.content||'')); log.append(wrap);
+        const wrap=el('div','msg assistant'); const bubble=el('div','bubble'); renderMarkdownBubble(bubble,d.content||''); wrap.append(bubble); log.append(wrap);
       }else if(type==='tool.call'){
         const details=el('details','tool'); details.open=false;
         details.append(el('summary','',String(d.tool||'tool')));
@@ -4196,7 +4593,10 @@ function clearApproval(){$('approval').replaceChildren()}
 function banner(kind,text,extra){const b=el('div','banner '+kind,text);if(extra)b.append(extra);$('approval').replaceChildren(b);return b}
 function addMessage(role,text){
   const log=$('thread'); const placeholder=log.querySelector('.empty-state'); if(placeholder)placeholder.remove();
-  const wrap=el('div','msg '+role); const bubble=el('div','bubble',text); wrap.append(bubble);
+  const wrap=el('div','msg '+role); const bubble=el('div','bubble');
+  if(role==='assistant')renderMarkdownBubble(bubble,text==null?'':String(text));
+  else{const value=text==null?'':String(text);bubble.textContent=value;bubble.dataset.raw=value;}
+  wrap.append(bubble);
   log.append(wrap); log.scrollTop=log.scrollHeight; return bubble;
 }
 // Assistant bubble = blocks (reasoning disclosures, tool cards) + answer text.
@@ -4207,7 +4607,7 @@ function ensureAssistant(){
   const wrap=el('div','msg assistant');
   const bubble=el('div','bubble');
   const blocks=el('div','assistant-blocks');
-  const text=el('div','bubble-text');
+  const text=el('div','bubble-text markdown');
   bubble.hidden=true; bubble.append(blocks,text); wrap.append(bubble); log.append(wrap);
   chatState.assistant=bubble; chatState.assistantBlocks=blocks; chatState.assistantText=text;
   log.scrollTop=log.scrollHeight;
@@ -4370,31 +4770,44 @@ function handle(ev){
     finishReasoning(); resetReasoning();
     if(!chatState.runStarted)chatState.runStarted=Date.now();
     setRunning(true); chatState.steps=0; clearApproval();
+    if(window.stage4OnRunStart)window.stage4OnRunStart();
     if(ev.threadId)loadSessions();
+    if(window.stage4SessionChanged)window.stage4SessionChanged();
     return;
   }
   if(ev.type==='STEP_STARTED'){
     finishReasoning(); resetReasoning();
     chatState.steps++; chatState.raw='';
-    if(chatState.assistantText)chatState.assistantText.textContent='';
+    chatState.assistantRaw='';
+    if(chatState.assistantText)renderMarkdownInto(chatState.assistantText,'');
     refreshAssistant();
-    $('chatStatus').textContent='thread: '+chatState.thread+I18N.t(' · шаг ')+chatState.steps;updateComposerStats();loadTraces();return
+    $('chatStatus').textContent='thread: '+chatState.thread+I18N.t(' · шаг ')+chatState.steps;updateComposerStats();loadTraces();
+    if(window.stage4OnStep)window.stage4OnStep();
+    return
   }
   if(ev.type==='TEXT_MESSAGE_CONTENT'){
+    if(window.stage4OnText)window.stage4OnText();
     chatState.raw=(chatState.raw||'')+(ev.delta||'');
     const streamed=prettyStream(chatState.raw);
-    if(streamed){ensureAssistant();chatState.assistantText.textContent=streamed;refreshAssistant();}
+    if(streamed){
+      ensureAssistant();
+      chatState.assistantRaw=streamed;
+      chatState.assistant.dataset.raw=streamed;
+      if(!chatState.mdTimer)chatState.mdTimer=setTimeout(()=>{chatState.mdTimer=null;if(chatState.assistantText)renderMarkdownInto(chatState.assistantText,chatState.assistantRaw||'');refreshAssistant();},60);
+      refreshAssistant();
+    }
     $('thread').scrollTop=$('thread').scrollHeight; return;
   }
   if(ev.type==='CUSTOM'&&ev.name==='harness.reasoning'){
+    if(window.stage4OnReasoning)window.stage4OnReasoning();
     const r=reasoningRow();
     r.text+=((ev.value&&ev.value.delta)||'');
     if(!r.timer)r.timer=setTimeout(renderReasoning,80);
     $('thread').scrollTop=$('thread').scrollHeight;
     return;
   }
-  if(ev.type==='TOOL_CALL_START'){toolCard(ev.toolCallId,ev.toolCallName);return}
-  if(ev.type==='TOOL_CALL_ARGS'){const c=toolCard(ev.toolCallId,'tool');c.args+=(ev.delta||'');c.body.textContent=c.args;return}
+  if(ev.type==='TOOL_CALL_START'){toolCard(ev.toolCallId,ev.toolCallName);if(window.stage4OnToolStart)window.stage4OnToolStart(ev.toolCallName);return}
+  if(ev.type==='TOOL_CALL_ARGS'){const c=toolCard(ev.toolCallId,'tool');c.args+=(ev.delta||'');c.body.textContent=c.args;if(window.stage4OnToolArgs)window.stage4OnToolArgs(c.args);return}
   if(ev.type==='TOOL_CALL_RESULT'){
     const c=chatState.tools.get(ev.toolCallId)||toolCard(ev.toolCallId,'tool');
     if(ev.meta&&ev.meta.title)c.summary.textContent=ev.meta.title;
@@ -4408,6 +4821,10 @@ function handle(ev){
     if(id)applyAgentUi(id,(ev.value&&ev.value.messages)||[]);
     return;
   }
+  if(ev.type==='CUSTOM'&&ev.name==='harness.cancelled'){
+    if(window.stage4OnCancelled)window.stage4OnCancelled(ev.value||{});
+    finishReasoning(); finishTurn('stopped'); return;
+  }
   if(ev.type==='CUSTOM'&&ev.name==='harness.todos'){
     const items=(ev.value&&ev.value.todos)||[];
     const text=items.map(t=>{const s=(t&&t.status)||'pending';const mark=s==='completed'?'[x]':s==='in_progress'?'[~]':'[ ]';return mark+' '+String((t&&t.content)||'')}).join('\n');
@@ -4419,6 +4836,7 @@ function handle(ev){
     return;
   }
   if(ev.type==='CUSTOM'&&ev.name==='harness.approval.required'){
+    if(window.stage4OnApproval)window.stage4OnApproval();
     const v=ev.value||{};
     // agentd suspends before running the tool, so no TOOL_CALL_START arrives:
     // render the pending call from the approval event itself.
@@ -4437,11 +4855,13 @@ function handle(ev){
     if(r.tokensOut!=null)chatState.tokensOut=Number(r.tokensOut)||0;
     if(r.steps!=null)chatState.steps=Number(r.steps)||0;
     updateComposerStats();
-    if(typeof r.answer==='string'&&r.answer!==''){ensureAssistant();chatState.assistantText.textContent=r.answer;refreshAssistant();}
-    finishTurn();
-    setRunning(false); loadSessions(); loadTraces(); return;
+    if(typeof r.answer==='string'&&r.answer!==''){ensureAssistant();if(chatState.mdTimer){clearTimeout(chatState.mdTimer);chatState.mdTimer=null;}chatState.assistantRaw=r.answer;chatState.assistant.dataset.raw=r.answer;renderMarkdownInto(chatState.assistantText,r.answer);refreshAssistant();}
+    if(r.cancelled===true){finishTurn('stopped'); if(window.stage4OnRunEnd)window.stage4OnRunEnd(true);}
+    else {finishTurn(); if(window.stage4OnRunEnd)window.stage4OnRunEnd(false);}
+    setRunning(false); loadSessions(); loadTraces(); if(window.stage4SessionChanged)window.stage4SessionChanged(); return;
   }
   if(ev.type==='RUN_ERROR'){
+    if(window.stage4OnRunEnd)window.stage4OnRunEnd(false);
     finishReasoning();
     finishTurn('failed');
     {const slot=$('approval');const stale=slot&&slot.querySelector('.question-card');if(stale)stale.remove();}
@@ -4454,11 +4874,15 @@ function handle(ev){
 }
 $('chat').addEventListener('submit', async ev => {
   ev.preventDefault();
-  const message=$('message').value.trim(); if(!message)return;
+  const rawMessage=$('message').value.trim(); if(!rawMessage)return;
+  if(window.stage4PrepareMessage){const prepared=window.stage4PrepareMessage(rawMessage); if(prepared===null)return; var message=prepared;}
+  else var message=rawMessage;
+  if(!message)return;
   const title=$('taskTitle'); if(title)title.textContent=I18N.t('Диалог с агентом');
   clearApproval(); addMessage('user',message); $('message').value=''; $('message').style.height='';
   if(chatState.reasoning)finishReasoning();
-  chatState.assistant=null; chatState.assistantBlocks=null; chatState.assistantText=null;
+  chatState.assistant=null; chatState.assistantBlocks=null; chatState.assistantText=null; chatState.assistantRaw='';
+  if(chatState.mdTimer){clearTimeout(chatState.mdTimer);chatState.mdTimer=null;}
   chatState.reasoning=null; chatState.turnDone=null; chatState.runStarted=Date.now();
   chatState.tools.clear(); chatState.steps=0; chatState.tokensIn=0; chatState.tokensOut=0; chatState.raw='';
   chatState.controller=new AbortController(); setRunning(true);
@@ -4485,7 +4909,7 @@ $('chat').addEventListener('submit', async ev => {
     setRunning(false);
   }finally{chatState.controller=null; finishReasoning();}
 });
-$('stop').addEventListener('click',()=>{if(chatState.controller)chatState.controller.abort()});
+$('stop').addEventListener('click',()=>{if(window.stage4CancelRun)window.stage4CancelRun();else if(chatState.controller)chatState.controller.abort()});
 $('newChat').addEventListener('click',()=>{
   newAssistantChat();
 });
@@ -5266,7 +5690,7 @@ function fillAgentEditTools(manifest,data,editable,lockCritical){
     if(toolData.error)list.replaceChildren(el('span','err',I18N.t('инструменты недоступны: ')+toolData.error));
   }).catch(e=>list.replaceChildren(el('span','err',I18N.t('инструменты недоступны: ')+e)));
 }
-function setAgentEditReadonly(editable,toolsEditable){
+function setAgentEditReadonly(editable,toolsEditable,localEditable){
   const form=$('agentEditForm'); if(!form)return;
   agentEditFormEditable=!!editable;
   agentEditToolsEditable=!!toolsEditable;
@@ -5279,7 +5703,16 @@ function setAgentEditReadonly(editable,toolsEditable){
     const button=$(id); if(button)button.disabled=!toolsEditable;
   }
   const save=$('agentEditSave'); if(save)save.hidden=!canSave;
-  const note=$('agentEditReadonly'); if(note)note.hidden=canSave;
+  if(save)save.textContent=editable?I18N.t('сохранить'):I18N.t('сохранить инструменты');
+  const note=$('agentEditReadonly');
+  if(note){
+    note.hidden=localEditable!==false;
+    if(!localEditable){
+      note.textContent=toolsEditable
+        ?I18N.t('Агент подписан release-ключом. Манифест остаётся подписанным; изменения сохраняются как operator override в state и применяются после перезапуска. Критические инструменты, identity и trust не меняются.')
+        :I18N.t('Агент подписан release-ключом. Манифест остаётся подписанным; изменения сохраняются как operator override в state и применяются после перезапуска. Identity и trust не меняются.');
+    }
+  }
 }
 function setAgentEditListAll(containerId,checked,onChanged){
   const list=$(containerId); if(!list)return;
@@ -5301,9 +5734,11 @@ async function openAgentEdit(id){
     if(!r.ok)throw new Error(data.error||text);
     const manifest=data.manifest||{};
     const spec=manifest.spec||{};
-    const editable=!!data.editable;
+    const localEditable=!!data.editable;
+    const overrideEditable=!!data.override_editable;
+    const editable=localEditable||overrideEditable;
     const toolsEditable=!!data.tools_editable;
-    setAgentEditReadonly(editable,toolsEditable);
+    setAgentEditReadonly(editable,toolsEditable,localEditable);
     const meta=(manifest.metadata||{});
     $('agentEditTitle').textContent=I18N.t('Настроить агента')+' · '+id;
     $('agentEditMeta').textContent=[id,meta.name,meta.vendor,meta.origin,spec.trust,data.running?I18N.t('запущен'):I18N.t('остановлен')].filter(Boolean).join(' · ');
@@ -5326,9 +5761,14 @@ async function openAgentEdit(id){
     $('agentEditThinking').value=spec.thinking===true?'enabled':(spec.thinking===false?'disabled':'default');
     $('agentEditGoal').value=spec.goal||'';
     const accessSelect=$('agentEditAccess'); if(accessSelect)accessSelect.value=spec.access||'';
-    const windowSpec=spec.window||{};
-    if($('agentEditChat'))$('agentEditChat').checked=!!windowSpec.chat;
-    if($('agentEditSidebar'))$('agentEditSidebar').checked=!!windowSpec.sidebar;
+    const windowSpec=spec.window||null;
+    // Manifests without an explicit window block use the same fallback as
+    // effectiveWindowConfig(): chat/sidebar on for non-UI agents, off for apps
+    // with their own UI. Saving the form must not turn an omitted window into
+    // an explicit false/false (which left the Assistant window empty).
+    const windowFallback=spec.ui?false:true;
+    if($('agentEditChat'))$('agentEditChat').checked=windowSpec&&windowSpec.chat!==undefined?!!windowSpec.chat:windowFallback;
+    if($('agentEditSidebar'))$('agentEditSidebar').checked=windowSpec&&windowSpec.sidebar!==undefined?!!windowSpec.sidebar:windowFallback;
     agentEditPathsRights.clear();
     const paths=(spec.capabilities||[]).filter(c=>c.type==='path');
     paths.forEach(p=>agentEditPathsRights.set(p.path,p));
@@ -5340,7 +5780,8 @@ async function openAgentEdit(id){
     $('agentEditTokensOut').value=String((spec.resources&&spec.resources.tokens_out)||20000);
     $('agentEditWall').value=String((spec.resources&&spec.resources.wall_ms)||600000);
     $('agentEditToolCalls').value=String((spec.resources&&spec.resources.tool_calls)||50);
-    fillAgentEditTools(manifest,data,editable||toolsEditable,!editable&&toolsEditable);
+    fillAgentEditTools(manifest,data,toolsEditable,!localEditable&&toolsEditable);
+    loadAgentNetwork(id);
   }catch(e){
     $('agentEditMeta').textContent=I18N.t('Не удалось загрузить настройки: ')+e;
   }
@@ -6100,3 +6541,928 @@ if (window.EventSource) {
 // Keep the read-only system agents panel warm while it is visible; the broker
 // answers from cached supervisor/health data with short socket timeouts.
 setInterval(()=>{ if(document.body.dataset.view==='system' && !document.hidden) loadSystemStatus(); },5000);
+
+// ---------- per-agent network override (network capability / wildcard) ----------
+let agentNetworkLoadedId='';
+function agentNetworkError(e){
+  const msg=String(e&&e.message||e);
+  return msg;
+}
+async function loadAgentNetwork(id){
+  const input=$('agentEditNetwork'), all=$('agentEditNetworkAll'), status=$('agentEditNetworkStatus');
+  if(!input||!status)return;
+  agentNetworkLoadedId=id;
+  status.textContent=I18N.t('загрузка…');
+  try{
+    const r=await fetch('/api/agents/network?id='+encodeURIComponent(id),{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    if(agentNetworkLoadedId!==id||!$('agentEditOverlay')||$('agentEditOverlay').hidden)return;
+    const entries=Array.isArray(data.network)?data.network:[];
+    const wildcard=entries.includes('*');
+    if(all)all.checked=wildcard;
+    input.disabled=false;
+    input.value=entries.filter(entry=>entry!=='*').join(', ');
+    if(wildcard)input.placeholder=I18N.t('* — все хосты и порты (снимите галочку, чтобы задать конкретные)');
+    else input.placeholder='static.rust-lang.org:443, wttr.in:443';
+    const source=String(data.source||'');
+    const globalList=Array.isArray(data.global_allow_net)?data.global_allow_net.join(', '):String(data.global_allow_net||'');
+    const sourceLabel=source==='default'?I18N.t('по умолчанию'):source;
+    status.textContent=I18N.t('источник: ')+sourceLabel+(globalList?I18N.t(' · глобальный allow_net: ')+globalList:'');
+  }catch(e){
+    status.textContent=I18N.t('Не удалось загрузить сеть: ')+agentNetworkError(e);
+  }
+}
+async function saveAgentNetwork(){
+  const id=currentAgentEditId; if(!id)return;
+  const status=$('agentEditNetworkStatus'), save=$('agentEditNetworkSave');
+  const input=$('agentEditNetwork'), all=$('agentEditNetworkAll');
+  if(!status||!input)return;
+  let entries;
+  if(all&&all.checked){entries=['*'];}
+  else{
+    entries=input.value.split(/[\s,]+/).map(value=>value.trim()).filter(Boolean);
+    if(entries.includes('*'))entries=['*'];
+  }
+  status.textContent=I18N.t('сохранение…');
+  if(save)save.disabled=true;
+  try{
+    const r=await fetch('/api/agents/network',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({id,network:entries})});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    const suffix=data.restarted?I18N.t(' · агент перезапущен'):(data.restart_required?I18N.t(' · перезапустите агента для применения'):'');
+    const savedMsg=I18N.t('Сеть сохранена: ')+((data.network||[]).join(', ')||I18N.t('доступ закрыт'))+suffix+(data.restart_error?I18N.t(' · ')+data.restart_error:'');
+    await loadAgentNetwork(id);
+    status.textContent=savedMsg;
+    if(data.restarted){try{load();}catch(_){/* ignore */}}
+  }catch(e){
+    status.textContent=I18N.t('Ошибка сети: ')+agentNetworkError(e);
+  }finally{if(save)save.disabled=false;}
+}
+if($('agentEditNetworkAll'))$('agentEditNetworkAll').addEventListener('change',ev=>{
+  const input=$('agentEditNetwork'); if(!input)return;
+  input.disabled=false;
+  if(ev.target.checked){
+    input.value='';
+    input.placeholder=I18N.t('* — все хосты и порты (снимите галочку, чтобы задать конкретные)');
+  }else{
+    input.placeholder='static.rust-lang.org:443, wttr.in:443';
+    input.focus();
+  }
+});
+if($('agentEditNetwork'))$('agentEditNetwork').addEventListener('input',()=>{
+  const all=$('agentEditNetworkAll');
+  if(all&&all.checked)all.checked=false;
+});
+if($('agentEditNetworkSave'))$('agentEditNetworkSave').addEventListener('click',saveAgentNetwork);
+
+/* ================= Stage 4: login, chat parity, admin views ================= */
+(function(){
+  const S4={run:0, timer:null, activeEntry:null, lastStatus:null, services:null, schedules:null, packages:null, trust:null, fullAck:false, onboarded:false};
+  try{S4.onboarded=localStorage.getItem('harnessui.onboarded')==='1';}catch(_){/* storage disabled */}
+  window.__stage4=S4;
+
+  function s4t(text,vars){return (window.I18N&&I18N.t)?I18N.t(text,vars):text;}
+  const S4_ERRORS={
+    invalid_token:'Токен неверный или устарел.', unauthorized:'Требуется вход в систему.',
+    ack_required:'Нужно подтвердить полный доступ.', missing_signature:'Подпись пакета отсутствует или не проверена.',
+    unknown_key:'Ключ подписи не найден в trust store.', revoked_key:'Ключ подписи отозван.', digest_mismatch:'Digest пакета не совпадает.'
+  };
+  function s4Error(e){
+    if(!e)return '—';
+    const mapped=e.code&&S4_ERRORS[e.code]?s4t(S4_ERRORS[e.code]):String(e.message||e);
+    const hint=e.hint?(' — '+e.hint):'';
+    return mapped+hint;
+  }
+  async function s4Request(method,path,body,opts){
+    const headers={};
+    const init={method,cache:'no-store',headers};
+    if(body!==undefined){headers['Content-Type']='application/json'; if(method!=='GET'&&method!=='HEAD')headers['X-Harness-UI-Action']='1'; init.body=JSON.stringify(body);}
+    if(opts&&opts.signal)init.signal=opts.signal;
+    const r=await fetch(path,init);
+    const text=await r.text();
+    let data=null; try{data=text?JSON.parse(text):null}catch(_){}
+    if(!r.ok){
+      if(r.status===401&&path!=='/api/login'&&path!=='/api/logout')stage4ShowLogin();
+      const err=new Error((data&&(data.message||data.error))||text||('http '+r.status));
+      err.code=data&&data.code; err.hint=data&&data.hint; err.status=r.status; err.details=data&&data.details;
+      throw err;
+    }
+    return data===null?{}:data;
+  }
+  function s4Query(params){
+    const q=new URLSearchParams();
+    Object.keys(params||{}).forEach(k=>{if(params[k]!==undefined&&params[k]!==null&&params[k]!=='')q.set(k,params[k])});
+    return q.toString();
+  }
+  function s4WindowEntry(id){return window.desktopWindows&&desktopWindows.get(id);}
+  function s4AssistantEntry(){
+    const id=(typeof defaultAssistantId==='function'&&defaultAssistantId())||'a-assistant';
+    return s4WindowEntry(id)||s4WindowEntry('a-assistant');
+  }
+  function s4AnyAssistantEntry(){
+    const id=(typeof defaultAssistantId==='function'&&defaultAssistantId())||'a-assistant';
+    return s4WindowEntry(id)||s4WindowEntry('a-assistant')||S4.activeEntry||null;
+  }
+
+  /* ---------- login ---------- */
+  function stage4ShowLogin(){
+    const view=$('loginView'); if(!view)return;
+    try{
+      const url=new URL(window.location.href);
+      if(url.searchParams.has('token')){
+        url.searchParams.delete('token');
+        window.history.replaceState(null,'',url.toString());
+        s4ShowLoginError(s4t('Токен неверный или устарел.')+'\n'+s4t('Возьмите токен в гостевой консоли: cat /run/harness/ui.token'));
+      }
+    }catch(_){/* older WebView */}
+    const splash=$('bootSplash'); if(splash)splash.hidden=true;
+    view.hidden=false;
+    document.body.dataset.boot='login';
+    document.body.classList.add('login-open');
+    const input=$('loginToken'); if(input){input.value=''; setTimeout(()=>input.focus(),30);}
+  }
+  window.stage4ShowLogin=stage4ShowLogin;
+  function s4HideLogin(){
+    const view=$('loginView'); if(view)view.hidden=true;
+    document.body.classList.remove('login-open');
+  }
+  async function s4LoginSubmit(ev){
+    ev.preventDefault();
+    const input=$('loginToken'), errBox=$('loginError'), button=$('loginSubmit');
+    const token=(input&&input.value||'').trim();
+    if(!token){s4ShowLoginError(s4t('Введите токен доступа.'));return;}
+    if(button)button.disabled=true;
+    try{
+      await s4Request('POST','/api/login',{token});
+      window.location.reload();
+    }catch(e){
+      const msg=(e.code==='invalid_token')?s4t('Токен неверный или устарел.'):(e.message||s4t('Токен неверный или устарел.'));
+      const hint=e.hint?('\n'+e.hint):'';
+      s4ShowLoginError(msg+hint);
+    }finally{if(button)button.disabled=false;}
+  }
+  function s4ShowLoginError(text){
+    const box=$('loginError'); if(!box)return;
+    box.textContent=text; box.hidden=false;
+    const input=$('loginToken'); if(input)input.focus();
+  }
+
+  /* ---------- live phase/status/timer ---------- */
+  function s4PhaseEl(entry){
+    const s=entry&&entry.stage4; if(!s)return null;
+    return s.status;
+  }
+  function s4SetWindowPhase(entry,state,text,detail){
+    const s=entry&&entry.stage4; if(!s||!s.status)return;
+    s.status.hidden=false; s.status.dataset.state=state||'';
+    if(s.phaseEl){s.phaseEl.textContent=text||''; s.phaseEl.setAttribute('aria-live','polite');}
+    if(s.detailEl)s.detailEl.textContent=detail?String(detail):'';
+    if(s.timerEl)s.timerEl.hidden=!(s.runStarted&&!s.ended);
+  }
+  function s4StartWindowRun(entry){
+    const s=entry&&entry.stage4; if(!s)return;
+    s.runStarted=Date.now(); s.ended=false; s.phase='reasoning';
+    s4SetWindowPhase(entry,'reasoning',s4t('Анализ запроса'),'');
+    s4EnsureWindowTimer(entry);
+  }
+  function s4EndWindowRun(entry,cancelled){
+    const s=entry&&entry.stage4; if(!s)return;
+    s.ended=true; s.runStarted=0;
+    const r=entry.chat&&entry.chat.reasoning; const root=entry.root&&entry.root.querySelector('.reasoning[data-state="running"] .reasoning-title');
+    if(root)root.textContent=s4t('Размышление');
+    if(cancelled){s4SetWindowPhase(entry,'cancelled',s4t('Остановлено'),'');}
+    else if(s.status){s.status.hidden=true;}
+    if(s.timerEl)s.timerEl.hidden=true;
+  }
+  function s4EnsureWindowTimer(entry){
+    const s=entry&&entry.stage4; if(!s)return;
+    if(S4.timer)return;
+    S4.timer=setInterval(()=>{
+      let any=false;
+      if(window.desktopWindows)desktopWindows.forEach(e=>{
+        const st=e.stage4; if(!st)return;
+        if(st.runStarted&&!st.ended){
+          any=true;
+          if(st.timerEl)st.timerEl.textContent=s4t('· ')+formatRunDuration(Date.now()-st.runStarted);
+          const title=e.root&&e.root.querySelector('.reasoning[data-state="running"] .reasoning-title');
+          if(title)title.textContent=s4t('Размышление')+s4t(' · ')+formatRunDuration(Date.now()-st.runStarted);
+        }
+      });
+      if(!any){clearInterval(S4.timer);S4.timer=null;}
+    },500);
+  }
+  function s4WindowOnStart(entry){s4StartWindowRun(entry);s4RefreshWindowSession(entry);}
+  function s4WindowOnStep(entry){const s=entry.stage4;if(s&&s.runStarted){s.phase='reasoning';s4SetWindowPhase(entry,'reasoning',s4t('Анализ запроса'),'');}}
+  function s4WindowOnReasoning(entry){const s=entry.stage4;if(s){if(!s.runStarted){s.runStarted=Date.now();s.ended=false;s4EnsureWindowTimer(entry);}s.phase='reasoning';s4SetWindowPhase(entry,'reasoning',s4t('Анализ запроса'),'');}}
+  function s4WindowOnText(entry){const s=entry.stage4;if(s)s4SetWindowPhase(entry,'answering',s4t('Формирую ответ'),'');}
+  function s4WindowOnToolStart(entry,name){const s=entry.stage4;if(s){s.phase='tool';s4SetWindowPhase(entry,'tool',s4t('Выполняю ')+(name||'tool'),'');}}
+  function s4WindowOnToolArgs(entry,args){
+    const s=entry.stage4;if(!s)return;
+    const preview=String(args||'').replace(/\s+/g,' ').trim().slice(0,160);
+    if(s.detailEl)s.detailEl.textContent=preview;
+  }
+  function s4WindowOnApproval(entry){const s=entry.stage4;if(s){s.phase='approval';s4SetWindowPhase(entry,'approval',s4t('Ожидаю подтверждения'),'');}}
+  function s4WindowOnCancelled(entry){s4EndWindowRun(entry,true);}
+  function s4WindowOnEnd(entry,cancelled){s4EndWindowRun(entry,cancelled);}
+  window.stage4WindowOnStart=s4WindowOnStart;
+  window.stage4WindowOnStep=s4WindowOnStep;
+  window.stage4WindowOnReasoning=s4WindowOnReasoning;
+  window.stage4WindowOnText=s4WindowOnText;
+  window.stage4WindowOnToolStart=s4WindowOnToolStart;
+  window.stage4WindowOnToolArgs=s4WindowOnToolArgs;
+  window.stage4WindowOnApproval=s4WindowOnApproval;
+  window.stage4WindowOnCancelled=s4WindowOnCancelled;
+  window.stage4WindowOnEnd=s4WindowOnEnd;
+
+  /* ---------- window session metadata: stats/goal/options ---------- */
+  function s4SessionQuery(entry){
+    const agent=entry&&entry.agent&&entry.agent.id; const session=entry&&entry.chat&&entry.chat.thread;
+    if(!agent||!session)return null;
+    return {agent,session};
+  }
+  function s4RenderWindowStats(entry,stats){
+    const s=entry.stage4; if(!s||!s.statsLine)return;
+    if(!stats){s.statsLine.hidden=true;return;}
+    s.statsLine.hidden=false;
+    const tok=stats.tokens||{};
+    const context=stats.context||{};
+    const parts=[];
+    if(stats.profile||stats.model)parts.push((stats.profile||'—')+(stats.model?' · '+stats.model:''));
+    parts.push(s4t('шагов: ')+(stats.steps??0));
+    parts.push(s4t('токены: ')+(tok.input??0)+'→'+(tok.output??0));
+    if(context.window_tokens)parts.push(s4t('контекст: ')+(context.used_tokens??0)+'/'+context.window_tokens+' ('+Math.round(context.percent||0)+'%)');
+    if(stats.speed&&stats.speed.tokens_per_second)parts.push((Math.round(stats.speed.tokens_per_second*10)/10)+' tok/s');
+    s.statsLine.textContent=parts.join(' · ');
+  }
+  function s4RenderGoal(entry,goal){
+    const s=entry.stage4; if(!s||!s.goalBar)return;
+    s.goal=goal||null;
+    if(!goal){s.goalBar.hidden=true;if(s.goalForm)s.goalForm.hidden=true;return;}
+    s.goalBar.hidden=false;
+    if(s.goalObjective)s.goalObjective.textContent=goal.objective||'';
+    if(s.goalProgress){
+      const total=Number(goal.progress_total)||0, done=Number(goal.progress_done)||0;
+      const progress=total>0?(' '+done+'/'+total):'';
+      s.goalProgress.textContent=(goal.status||'')+(goal.phase?' · '+goal.phase:'')+progress;
+    }
+    if(s.goalPause)s.goalPause.textContent=goal.status==='paused'?s4t('возобновить'):s4t('пауза');
+  }
+  function s4GoalAction(entry,action,extra){
+    const q=s4SessionQuery(entry); if(!q){windowChatNotice(entry,'warn',s4t('Сначала начните диалог.'));return Promise.resolve();}
+    const payload=Object.assign({agent:q.agent,session:q.session,action},extra||{});
+    return s4Request('POST','/api/sessions/goal?'+s4Query(q),payload).then(data=>{
+      s4RenderGoal(entry,data.goal||null);
+    }).catch(e=>windowChatNotice(entry,'err',s4t('Цель не сохранена: ')+s4Error(e)));
+  }
+  async function s4OpenWindowGoal(entry){
+    const q=s4SessionQuery(entry); if(!q){windowChatNotice(entry,'warn',s4t('Сначала начните диалог.'));return;}
+    const s=entry.stage4;if(!s||!s.goalForm)return;
+    s.goalForm.hidden=false;
+    if(s.goalInput)s.goalInput.value=(s.goal&&s.goal.objective)||'';
+    if(s.goalInput){s.goalInput.focus();s.goalInput.select();}
+  }
+  window.stage4OpenWindowGoal=s4OpenWindowGoal;
+  function s4GoalFormSubmit(entry,ev){
+    ev.preventDefault(); const s=entry.stage4; if(!s)return;
+    const objective=(s.goalInput&&s.goalInput.value||'').trim();
+    if(!objective){windowChatNotice(entry,'warn',s4t('Введите цель.'));return;}
+    s4GoalAction(entry,'update',{objective,status:'active',phase:'active'}).then(()=>{
+      if(s.goalForm)s.goalForm.hidden=true;
+    });
+  }
+  function s4OptionProfiles(){return (statusModels()&&statusModels().profiles)||[];}
+  function s4SessionProfile(entry){
+    const prev=entry.stage4&&entry.stage4.options||{};
+    const name=(entry.chat&&entry.chat.model)||prev.profile||prev.model||'';
+    const profiles=s4OptionProfiles();
+    return profiles.find(p=>p.name===name)||profiles.find(p=>p.name===statusModels().active)||profiles[0]||null;
+  }
+  function s4UpdateEffortControl(entry,options){
+    const s=entry.stage4; if(!s||!s.effort)return;
+    const profile=s4SessionProfile(entry);
+    const levels=(profile&&profile.supports_effort)?((profile.options&&profile.options.effort_levels)||profile.effort_levels||['low','medium','high']):[];
+    // Keep the effort selector visible in the chat: "effort: off" is always
+    // a valid choice, and reasoning levels are added only for profiles that
+    // advertise support (local/DMR have no numeric effort levels).
+    s.effort.hidden=false;
+    const current=(options&&options.effort)||s.options&&s.options.effort||'';
+    s.effort.replaceChildren();
+    const none=el('option',null,s4t('effort: off')); none.value=''; s.effort.append(none);
+    levels.forEach(level=>{const o=el('option',null,String(level));o.value=String(level);s.effort.append(o);});
+    s.effort.value=levels.includes(current)?current:'';
+    s.effort.title=levels.length?s4t('Усилие reasoning'):s4t('Модель не поддерживает уровни effort');
+  }
+  function s4RenderOptions(entry,options){
+    const s=entry.stage4; if(!s)return;
+    s.options=Object.assign({},s.options||{},options||{});
+    s4UpdateEffortControl(entry,s.options);
+    if(s.team){s.team.setAttribute('aria-pressed',s.options.team_enabled?'true':'false');s.team.title=s4t('Командный режим')+(s.options.team_enabled?' ✓':'');}
+  }
+  function s4SetWindowOption(entry,patch){
+    const q=s4SessionQuery(entry); if(!q)return Promise.resolve();
+    return s4Request('POST','/api/sessions/options?'+s4Query(q),Object.assign({agent:q.agent,session:q.session},patch)).then(data=>{
+      s4RenderOptions(entry,data.options||data);
+    }).catch(e=>windowChatNotice(entry,'err',s4t('Настройки сессии не сохранены: ')+s4Error(e)));
+  }
+  async function s4RefreshWindowSession(entry){
+    const s=entry&&entry.stage4; if(!s)return;
+    const q=s4SessionQuery(entry);
+    if(!q){
+      s4RenderWindowStats(entry,null); s4RenderGoal(entry,null);
+      s4RenderOptions(entry,{effort:'',team_enabled:false});
+      return;
+    }
+    const base='?'+s4Query(q);
+    const [stats,goal,options]=await Promise.allSettled([
+      s4Request('GET','/api/sessions/stats'+base),
+      s4Request('GET','/api/sessions/goal'+base),
+      s4Request('GET','/api/sessions/options'+base)
+    ]);
+    if(entry.chat.thread!==q.session)return;
+    s4RenderWindowStats(entry,stats.status==='fulfilled'?stats.value:null);
+    if(goal.status==='fulfilled')s4RenderGoal(entry,goal.value.goal||null);
+    if(options.status==='fulfilled')s4RenderOptions(entry,options.value.options||options.value);
+    else s4UpdateEffortControl(entry,s.options);
+  }
+
+  /* ---------- attachments / slash commands ---------- */
+  function s4FilesIn(text){
+    const out=[]; const re=/(?:^|\s)@([^\s@]+)/g; let m;
+    while((m=re.exec(text||''))!==null){if(!out.includes(m[1]))out.push(m[1]);}
+    return out;
+  }
+  function s4RenderAttachments(entry,files){
+    const s=entry.stage4; if(!s||!s.attachments)return;
+    s.attachments.replaceChildren();
+    s.attachments.hidden=!files.length;
+    files.forEach(f=>{const chip=el('span','pill',I18N.t('файл: ')+f);chip.title=f;s.attachments.append(chip);});
+  }
+  function s4UpdateWindowAttachments(entry,text){s4RenderAttachments(entry,s4FilesIn(text));}
+  window.stage4UpdateWindowAttachments=s4UpdateWindowAttachments;
+  async function s4EnsureWindowSession(entry){
+    if(entry.chat.thread)return;
+    await ensureWindowSession(entry);
+    s4RefreshWindowSession(entry);
+  }
+  function s4PrepareWindowMessage(entry,raw){
+    const text=String(raw||'').trim();
+    if(!text.startsWith('/')){s4UpdateWindowAttachments(entry,text);return raw;}
+    const space=text.search(/\s/); const cmd=(space<0?text:text.slice(0,space)).toLowerCase(); const rest=space<0?'':text.slice(space).trim();
+    if(cmd==='/help'){
+      windowChatNotice(entry,'info',s4t('Команды: /goal <цель>, /clear, /model <профиль>, /stop, /help. Файлы: @путь.'));
+      return null;
+    }
+    if(cmd==='/clear'||cmd==='/new'){resetWindowChat(entry);return null;}
+    if(cmd==='/stop'){s4CancelWindow(entry);return null;}
+    if(cmd==='/model'){
+      if(!rest){windowChatNotice(entry,'info',s4t('Укажите профиль: /model <имя>'));return null;}
+      setWindowSessionModel(entry,rest); return null;
+    }
+    if(cmd==='/goal'){
+      if(rest==='clear'||rest==='--clear'){s4GoalAction(entry,'clear',{});return null;}
+      if(!rest){s4OpenWindowGoal(entry);return null;}
+      s4EnsureWindowSession(entry).then(()=>s4GoalAction(entry,'update',{objective:rest,status:'active',phase:'active'}));
+      return null;
+    }
+    windowChatNotice(entry,'warn',s4t('Неизвестная команда. /help — список.'));
+    return null;
+  }
+  window.stage4PrepareWindowMessage=s4PrepareWindowMessage;
+  window.stage4WindowReset=function(entry){s4EndWindowRun(entry,false);s4RenderWindowStats(entry,null);s4RenderGoal(entry,null);s4RenderOptions(entry,{effort:'',team_enabled:false});s4UpdateWindowAttachments(entry,'');};
+  window.stage4SessionChanged=function(){const e=s4AssistantEntry();if(e)s4RefreshWindowSession(e);};
+
+  /* ---------- server-side cancel ---------- */
+  async function s4CancelWindow(entry){
+    const c=entry&&entry.chat; if(!c)return;
+    s4SetWindowPhase(entry,'reasoning',s4t('Останавливаю…'),'');
+    if(!c.thread){
+      if(c.controller){try{c.controller.abort()}catch(_){/* ignore */}}
+      return;
+    }
+    try{
+      const data=await s4Request('POST','/api/agui/cancel',{agent:entry.agent.id,session:c.thread});
+      if(data&&data.cancelled===false){windowChatNotice(entry,'warn',s4t('Остановка не применена: ход уже завершён.'));}
+    }catch(e){
+      if(c.controller){try{c.controller.abort()}catch(_){/* ignore */}}
+      windowChatNotice(entry,'warn',s4t('Серверная остановка недоступна: ')+s4Error(e));
+    }
+  }
+  window.stage4CancelWindow=s4CancelWindow;
+  async function stage4CancelRun(){
+    const entry=s4AnyAssistantEntry();
+    if(entry&&entry.chat&&entry.chat.busy){await s4CancelWindow(entry);return;}
+    if(chatState.controller)chatState.controller.abort();
+  }
+  window.stage4CancelRun=stage4CancelRun;
+
+  /* ---------- full access confirmation ---------- */
+  let s4LastFocus=null;
+  function stage4OpenFullAccess(){
+    const o=$('fullAccessOverlay'); if(!o)return;
+    s4LastFocus=document.activeElement;
+    o.hidden=false;
+    const ack=$('fullAccessAck'); if(ack)ack.checked=false;
+    const confirm=$('fullAccessConfirm'); if(confirm)confirm.disabled=true;
+    const closeBtn=$('fullAccessClose'); if(closeBtn)closeBtn.textContent=I18N.t('закрыть');
+    const cancel=$('fullAccessCancel'); if(cancel)cancel.textContent=I18N.t('Отмена');
+    const title=$('fullAccessTitle'); if(title)title.textContent=I18N.t('Полный доступ');
+    if(ack){ack.focus();}
+    else if(confirm)confirm.focus();
+  }
+  function s4CloseFullAccess(){
+    const o=$('fullAccessOverlay'); if(!o)return;
+    o.hidden=true;
+    if(s4LastFocus&&s4LastFocus.focus){try{s4LastFocus.focus()}catch(_){/* ignore */}}
+    s4LastFocus=null;
+  }
+  window.stage4OpenFullAccess=stage4OpenFullAccess;
+  async function s4ConfirmFullAccess(){
+    const ack=$('fullAccessAck'); if(!ack||!ack.checked)return;
+    chatState.accessMode='full'; chatState.accessFullAck=true;
+    try{localStorage.setItem('harnessui.access','full')}catch(_){/* ignore */}
+    updateComposerMode();
+    if(typeof syncWindowComposerControlsAll==='function')syncWindowComposerControlsAll();
+    const entry=s4AnyAssistantEntry(); const session=(entry&&entry.chat&&entry.chat.thread)||chatState.thread;
+    s4CloseFullAccess();
+    if(session){
+      try{
+        await s4Request('POST','/api/access',{session,agent:defaultAssistantId?defaultAssistantId():'a-assistant',access:'full',acknowledge:true});
+      }catch(e){
+        chatState.accessFullAck=false;
+        if(entry)windowChatNotice(entry,'err',s4t('Полный доступ не подтверждён сервером: ')+s4Error(e));
+        else banner('err',s4t('Полный доступ не подтверждён сервером: ')+s4Error(e));
+      }
+    }
+  }
+
+  /* ---------- window enhancement ---------- */
+  function s4EnhanceWindow(entry){
+    if(!entry||!entry.chatBox||entry.stage4)return;
+    const st={};
+    const status=el('div','turn-status'); status.hidden=true;
+    const phase=el('span','turn-phase'); phase.setAttribute('role','status'); phase.setAttribute('aria-live','polite');
+    const timer=el('span','turn-timer'); timer.setAttribute('aria-live','off'); timer.setAttribute('aria-hidden','true'); timer.hidden=true;
+    const detail=el('span','turn-detail muted small'); detail.setAttribute('aria-live','off');
+    status.append(phase,timer,detail);
+    const goalBar=el('div','goal-bar'); goalBar.hidden=true;
+    const goalLabel=el('span','goal-label',s4t('Цель'));
+    const goalObjective=el('span','goal-objective');
+    const goalProgress=el('span','goal-progress muted small');
+    const goalPause=el('button','mini',s4t('пауза')); goalPause.type='button';
+    const goalEdit=el('button','mini',s4t('изменить')); goalEdit.type='button';
+    const goalClear=el('button','mini','×'); goalClear.type='button'; goalClear.title=s4t('Убрать цель'); goalClear.setAttribute('aria-label',s4t('Убрать цель'));
+    goalBar.append(goalLabel,goalObjective,goalProgress,goalPause,goalEdit,goalClear);
+    const goalForm=el('form','goal-form'); goalForm.hidden=true;
+    const goalInput=el('input'); goalInput.type='text'; goalInput.maxLength=512; goalInput.placeholder=s4t('Что должно быть сделано'); goalInput.setAttribute('aria-label',s4t('Цель сессии'));
+    const goalSave=el('button','mini primary',s4t('сохранить')); goalSave.type='submit';
+    const goalCancel=el('button','mini',s4t('отмена')); goalCancel.type='button';
+    goalForm.append(goalInput,goalSave,goalCancel);
+    const dialogue=entry.chatApproval&&entry.chatApproval.parentNode;
+    if(dialogue){dialogue.insertBefore(status,entry.chatApproval);dialogue.insertBefore(goalBar,entry.chatApproval);dialogue.insertBefore(goalForm,entry.chatApproval);}
+    const composerBar=entry.chatInput&&entry.chatInput.nextElementSibling;
+    const attachments=el('div','composer-files muted small'); attachments.hidden=true;
+    if(composerBar&&composerBar.parentNode)composerBar.parentNode.insertBefore(attachments,composerBar);
+    const composerRight=entry.modelSelect&&entry.modelSelect.parentNode;
+    const effort=el('select','model-select composer-effort'); effort.setAttribute('aria-label',s4t('Усилие reasoning')); effort.hidden=true;
+    const team=el('button','mode-chip',s4t('Team')); team.type='button'; team.setAttribute('aria-pressed','false'); team.title=s4t('Командный режим');
+    if(composerRight){composerRight.insertBefore(effort,entry.modelSelect);composerRight.insertBefore(team,entry.modelSelect);}
+    const statsLine=el('div','composer-stats muted small'); statsLine.hidden=true;
+    entry.chatBox.append(statsLine);
+    st.status=status; st.phaseEl=phase; st.timerEl=timer; st.detailEl=detail; st.goalBar=goalBar; st.goalObjective=goalObjective; st.goalProgress=goalProgress;
+    st.goalPause=goalPause; st.goalEdit=goalEdit; st.goalClear=goalClear; st.goalForm=goalForm; st.goalInput=goalInput; st.effort=effort; st.team=team;
+    st.attachments=attachments; st.statsLine=statsLine; st.runStarted=0; st.ended=true; st.options={};
+    entry.stage4=st;
+    status.dataset.window='1';
+    goalPause.addEventListener('click',()=>{if(st.goal)s4GoalAction(entry,st.goal.status==='paused'?'resume':'pause',{});});
+    goalEdit.addEventListener('click',()=>s4OpenWindowGoal(entry));
+    goalClear.addEventListener('click',()=>{if(st.goal)s4GoalAction(entry,'clear',{});});
+    goalForm.addEventListener('submit',ev=>s4GoalFormSubmit(entry,ev));
+    goalCancel.addEventListener('click',()=>{st.goalForm.hidden=true;});
+    effort.addEventListener('change',()=>{s4SetWindowOption(entry,{effort:effort.value||null});});
+    team.addEventListener('click',()=>{const now=!!(st.options&&st.options.team_enabled);s4SetWindowOption(entry,{team_enabled:!now});});
+    entry.chatInput.addEventListener('input',()=>s4UpdateWindowAttachments(entry,entry.chatInput.value));
+    if(entry.modelSelect)entry.modelSelect.addEventListener('change',()=>setTimeout(()=>s4RefreshWindowSession(entry),300));
+    entry.root.addEventListener('focusin',()=>{S4.activeEntry=entry;});
+    entry.root.addEventListener('pointerdown',()=>{S4.activeEntry=entry;},true);
+    s4RefreshWindowSession(entry);
+  }
+  window.stage4EnhanceWindow=s4EnhanceWindow;
+  window.stage4RefreshWindowSession=s4RefreshWindowSession;
+
+  /* ---------- onboarding ---------- */
+  function stage4OnStatus(d){
+    S4.lastStatus=d;
+    const panel=$('onboardingPanel'); if(!panel)return;
+    if(document.body.dataset.boot==='login'){panel.hidden=true;return;}
+    const h=(d&&d.harness&&!d.harness.error)?d.harness:{};
+    const llm=h.llm||{};
+    const services=Array.isArray(h.services)?h.services:[];
+    const bad=services.filter(s=>s&&s.state&&s.state!=='running');
+    // The onboarding card is a first-run/health hint for the empty desktop.
+    // Once an application window is open it must never cover agent windows;
+    // after the first visit it stays dismissed across reloads.
+    if(window.desktopWindows&&desktopWindows.size>0){closeOnboardingHint();return;}
+    if(S4.onboarded&&h.ready&&llm.ready&&!bad.length){panel.hidden=true;return;}
+    panel.hidden=false;
+    const title=$('onboardingTitle'), text=$('onboardingText');
+    if(!h.ready){
+      if(title)title.textContent=I18N.t('harnessd ещё не готов');
+      if(text)text.textContent=I18N.t('Система запускается. Дождитесь готовности сервисов или откройте диагностику.');
+    }else if(!llm.ready){
+      if(title)title.textContent=I18N.t('Модель ещё не готова');
+      if(text)text.textContent=(llm.last_error?I18N.t('Ошибка модели: ')+llm.last_error+' · ':'')+I18N.t('Проверьте System → Models и Runtime. Чат станет доступен после загрузки модели.');
+    }else if(bad.length){
+      if(title)title.textContent=I18N.t('Часть сервисов не запущена');
+      if(text)text.textContent=I18N.t('Не работают: ')+bad.map(s=>s.name).join(', ')+I18N.t('. Откройте диагностику.');
+    }else{
+      if(title)title.textContent=I18N.t('Система готова');
+      if(text)text.textContent=services.length
+        ? (I18N.t('Сервисов запущено: ')+services.length+I18N.t('. Начните с чата — опишите задачу, агент покажет план и попросит подтверждение на опасные шаги.'))
+        : I18N.t('Начните с чата — опишите задачу, агент покажет план и попросит подтверждение на опасные шаги.');
+    }
+  }
+  window.stage4OnStatus=stage4OnStatus;
+
+  /* ---------- packages & trust ---------- */
+  function s4PkgList(data){return Array.isArray(data)?data:(data&&(data.packages||data.items||data.list))||[];}
+  function s4RenderPackages(data,trust){
+    const box=$('packages'); if(!box)return;
+    const list=s4PkgList(data); const frag=document.createDocumentFragment();
+    if(!list.length)frag.append(el('div','muted',I18N.t('Пакетов не найдено.')));
+    const wrap=el('div','packages-grid');
+    list.forEach(p=>{
+      const kind=String((p&&p.kind)||(p&&p.type)||'package');
+      const name=String((p&&(p.name||p.id))||'—');
+      const version=p&&p.version?String(p.version):'';
+      const installed=p&&p.installed===true;
+      const valid=p&&p.valid!==false;
+      const card=el('div','package-card');
+      const head=el('div','package-head');
+      head.append(el('strong','',name+(version?' '+version:'')),el('span','pill',kind),el('span','pill '+(valid?'ok':'err'),valid?I18N.t('подпись OK'):I18N.t('проверка не пройдена')));
+      if(installed)head.append(el('span','pill',I18N.t('установлен')));
+      card.append(head);
+      const meta=[];
+      if(p&&p.description)meta.push(String(p.description));
+      if(p&&p.digest)meta.push(I18N.t('digest: ')+String(p.digest));
+      if(p&&p.key_id)meta.push(I18N.t('ключ: ')+String(p.key_id));
+      if(p&&p.error)meta.push(I18N.t('ошибка: ')+String(p.error));
+      if(meta.length)card.append(el('div','package-meta',meta.join(' · ')));
+      const actions=el('div','package-actions');
+      const verify=el('button','mini',I18N.t('проверить')); verify.type='button';
+      verify.addEventListener('click',()=>s4PackageAction('verify',{kind,name,path:p.path},I18N.t('Проверка: ')));
+      actions.append(verify);
+      if(!installed){
+        const install=el('button','mini primary',I18N.t('установить')); install.type='button';
+        install.addEventListener('click',()=>s4PackageAction('install',{kind,name,path:p.path},I18N.t('Установка: ')));
+        actions.append(install);
+      }else{
+        if(p.update_available||p.update){
+          const upd=el('button','mini',I18N.t('обновить')); upd.type='button';
+          upd.addEventListener('click',()=>s4PackageAction('update',{kind,name,path:p.path},I18N.t('Обновление: ')));
+          actions.append(upd);
+        }
+        const remove=el('button','mini',I18N.t('удалить')); remove.type='button';
+        s4TwoStep(remove,I18N.t('удалить'),I18N.t('подтвердить удаление'),()=>s4PackageAction('remove',{kind,name,path:p.path},I18N.t('Удаление: ')));
+        actions.append(remove);
+        const rollback=el('button','mini',I18N.t('откатить')); rollback.type='button';
+        rollback.addEventListener('click',()=>s4PackageAction('rollback',{kind,name,path:p.path},I18N.t('Откат: ')));
+        actions.append(rollback);
+      }
+      card.append(actions);
+      wrap.append(card);
+    });
+    frag.append(wrap);
+    box.replaceChildren(frag);
+    const tbox=$('packagesTrust');
+    if(tbox){
+      const status=(trust&&(trust.status||trust))||null;
+      const keys=(trust&&(trust.keys||trust.roots))||(status&&(status.keys||status.roots))||[];
+      const lines=[];
+      if(trust&&trust.error)lines.push(I18N.t('trust status недоступен: ')+trust.error);
+      if(status&&typeof status==='object'){
+        if(status['agent']||status['tool']||status['runtime']){
+          Object.keys(status).forEach(k=>{if(status[k]&&typeof status[k]==='object')lines.push(k+': '+(status[k].key_id||status[k].name||'?')+' · '+(status[k].status||status[k].state||'—'));});
+        }else{
+          const state=status.state||status.status||status.key_id||status.name;
+          if(state)lines.push(I18N.t('trust: ')+String(state));
+          if(status.rotated_ms||status.updated_ms)lines.push(I18N.t('обновлено: ')+formatFullDate(status.rotated_ms||status.updated_ms));
+        }
+      }
+      (Array.isArray(keys)?keys:[]).forEach(k=>{
+        if(k&&typeof k==='object')lines.push((k.kind||k.name||'key')+': '+(k.key_id||'')+' '+(k.status||''));
+        else lines.push(String(k));
+      });
+      if(!lines.length)lines.push(I18N.t('Trust roots: ') + (trust?I18N.t('данные получены'):I18N.t('нет данных')));
+      tbox.textContent=lines.join(' · ');
+    }
+  }
+  function s4TwoStep(button,firstLabel,confirmLabel,action){
+    let armed=false,timer=null;
+    const reset=()=>{armed=false;button.textContent=firstLabel;button.classList.remove('danger');if(timer){clearTimeout(timer);timer=null;}};
+    button.addEventListener('click',ev=>{
+      ev.preventDefault();
+      if(!armed){armed=true;button.textContent=confirmLabel;button.classList.add('danger');timer=setTimeout(reset,4000);return;}
+      reset(); action();
+    });
+  }
+  function s4PackageAction(action,payload,prefix){
+    const path='/api/packages/'+action;
+    s4Request('POST',path,payload).then(data=>{
+      const box=$('packagesStatus');
+      if(box)box.textContent=prefix+((data&&(data.message||data.output||data.result||(data.valid!==undefined?(data.valid?I18N.t('OK'):I18N.t('ошибка проверки')):null)))||I18N.t('OK'));
+      window.stage4LoadPackages();
+    }).catch(e=>{
+      const box=$('packagesStatus');
+      if(box)box.textContent=prefix+s4Error(e);
+    });
+  }
+  async function stage4LoadPackages(){
+    const box=$('packages'); if(!box)return;
+    try{
+      const [data,trust]=await Promise.allSettled([s4Request('GET','/api/packages'),s4Request('GET','/api/trust/status')]);
+      S4.packages=data.status==='fulfilled'?data.value:null;
+      S4.trust=trust.status==='fulfilled'?trust.value:null;
+      s4RenderPackages(data.status==='fulfilled'?data.value:{error:s4Error(data.reason)},trust.status==='fulfilled'?trust.value:{error:s4Error(trust.reason)});
+    }catch(e){box.replaceChildren(el('span','err',I18N.t('Пакеты недоступны: ')+s4Error(e)));}
+  }
+  window.stage4LoadPackages=stage4LoadPackages;
+
+  /* ---------- services ---------- */
+  function s4ServicesPane(){
+    const pane=$('sysServicesPane'); if(!pane)return null;
+    let box=$('appServices');
+    if(!box){
+      box=el('div','sys-scroll'); box.id='appServices';
+      const logBox=el('pre','logtail'); logBox.id='serviceLogTail'; logBox.hidden=true;
+      pane.append(el('div','filters',I18N.t('Сервисы приложений')),box,logBox);
+    }
+    return box;
+  }
+  async function stage4LoadServices(){
+    const box=s4ServicesPane(); if(!box)return;
+    try{
+      const data=await s4Request('GET','/api/services');
+      const list=(data&&(data.app_services!==undefined?data.app_services:(data.services||data.items)))||[];
+      const frag=document.createDocumentFragment();
+      if(!list.length)frag.append(el('div','muted',I18N.t('Сервисов приложений нет.')));
+      list.forEach(svc=>{
+        const name=String(svc&&(svc.name||svc.id)||'service');
+        const agent=String(svc&&svc.agent||'');
+        const state=String(svc&&(svc.phase||svc.state||svc.status)||'?');
+        const ports=Array.isArray(svc&&svc.ports)?svc.ports:[];
+        const port=svc&&svc.port||ports[0]||'';
+        const url=svc&&svc.url||'';
+        const row=el('div','schedule-row');
+        const head=el('div','package-head');
+        head.append(el('strong','',name),el('span','pill '+(state==='running'||state==='ok'||state==='ready'?'ok':'err'),state));
+        if(agent)head.append(el('span','pill',agent));
+        if(port||url)head.append(el('span','package-meta',url||('port '+port)));
+        row.append(head);
+        const facts=[];
+        if(svc&&svc.desired===false)facts.push(I18N.t('желаемое состояние: остановлен'));
+        if(svc&&svc.pid)facts.push('pid '+svc.pid);
+        if(svc&&svc.restarts!=null)facts.push(I18N.t('перезапусков: ')+svc.restarts);
+        if(svc&&svc.last_health!=null)facts.push(I18N.t('health: ')+String(svc.last_health));
+        if(svc&&svc.last_exit!=null)facts.push(I18N.t('выход: ')+String(svc.last_exit));
+        if(facts.length)row.append(el('div','package-meta',facts.join(' · ')));
+        if(svc.goal||svc.description)row.append(el('div','package-meta',String(svc.goal||svc.description)));
+        const actions=el('div','package-actions');
+        const logs=el('button','mini',I18N.t('логи')); logs.type='button';
+        logs.addEventListener('click',async()=>{
+          const pre=$('serviceLogTail');
+          if(pre){pre.hidden=false;pre.textContent=I18N.t('загрузка…');try{const d=await s4Request('GET','/api/services/logs?'+s4Query({agent:svc.log_agent||agent,name:svc.log_name||name,lines:200}));pre.textContent=(d&&d.lines)||I18N.t('(пусто)');}catch(e){pre.textContent=s4Error(e);}}
+        });
+        actions.append(logs);
+        ['start','stop','restart'].forEach(action=>{
+          const allowed=svc[action]!==undefined?!!svc[action]:!!agent;
+          if(!allowed)return;
+          const btn=el('button','mini',I18N.t(action)); btn.type='button';
+          btn.addEventListener('click',()=>s4Request('POST','/api/services/'+action,{name,agent}).then(()=>stage4LoadServices()).catch(e=>windowChatNotice(s4AnyAssistantEntry(),'err',s4Error(e))));
+          actions.append(btn);
+        });
+        row.append(actions);
+        frag.append(row);
+      });
+      box.replaceChildren(frag);
+    }catch(e){box.replaceChildren(el('span','err',I18N.t('Сервисы недоступны: ')+s4Error(e)));}
+  }
+  window.stage4LoadServices=stage4LoadServices;
+
+  /* ---------- schedules ---------- */
+  function s4ScheduleList(data){return (data&&(data.schedules||data.items))||[];}
+  function s4RenderSchedules(data){
+    const box=$('schedules'); if(!box)return;
+    const list=s4ScheduleList(data);
+    const frag=document.createDocumentFragment();
+    if(!list.length)frag.append(el('div','muted',I18N.t('Расписаний нет.')));
+    list.forEach(task=>{
+      const id=task&&(task.id||task.name||task.key);
+      const row=el('div','schedule-row');
+      const head=el('div','package-head');
+      head.append(el('strong','',String(task.name||task.id||task.prompt||'schedule').slice(0,80)));
+      head.append(el('span','pill '+(task.active===false?'':'ok'),task.active===false?I18N.t('выключено'):I18N.t('включено')));
+      const every=Number(task.every_s)||0;
+      if(every)head.append(el('span','package-meta',(every>=60?Math.round(every/60)+I18N.t(' мин'):every+I18N.t(' с'))));
+      row.append(head);
+      if(task.prompt)row.append(el('div','package-meta',String(task.prompt)));
+      const extra=[];
+      if(task.next_ms)extra.push(I18N.t('следующий: ')+formatFullDate(task.next_ms));
+      if(task.last_ms)extra.push(I18N.t('последний: ')+formatFullDate(task.last_ms));
+      if(task.last_result)extra.push(I18N.t('результат: ')+String(task.last_result));
+      if(task.last_error)extra.push(I18N.t('ошибка: ')+String(task.last_error));
+      if(extra.length)row.append(el('div','package-meta',extra.join(' · ')));
+      const actions=el('div','package-actions');
+      const run=el('button','mini',I18N.t('запустить сейчас')); run.type='button';
+      run.addEventListener('click',()=>s4Request('POST','/api/schedules/run-now',{id,name:task.name,prompt:task.prompt}).then(()=>{const st=$('scheduleStatus');if(st)st.textContent=I18N.t('Запущено.');}).catch(e=>{const st=$('scheduleStatus');if(st)st.textContent=s4Error(e);}));
+      actions.append(run);
+      const toggle=el('button','mini',task.active===false?I18N.t('включить'):I18N.t('выключить')); toggle.type='button';
+      toggle.addEventListener('click',()=>s4Request('POST','/api/schedules/toggle',{id,name:task.name,active:task.active===false}).then(()=>window.stage4LoadSchedules()).catch(e=>{const st=$('scheduleStatus');if(st)st.textContent=s4Error(e);}));
+      actions.append(toggle);
+      const remove=el('button','mini',I18N.t('удалить')); remove.type='button';
+      s4TwoStep(remove,I18N.t('удалить'),I18N.t('подтвердить удаление'),()=>s4Request('POST','/api/schedules/remove',{id,name:task.name}).then(()=>window.stage4LoadSchedules()).catch(e=>{const st=$('scheduleStatus');if(st)st.textContent=s4Error(e);}));
+      actions.append(remove);
+      row.append(actions); frag.append(row);
+    });
+    box.replaceChildren(frag);
+  }
+  async function stage4LoadSchedules(){
+    const box=$('schedules'); if(!box)return;
+    try{const data=await s4Request('GET','/api/schedules');S4.schedules=data;s4RenderSchedules(data);}
+    catch(e){box.replaceChildren(el('span','err',I18N.t('Расписания недоступны: ')+s4Error(e)));}
+  }
+  window.stage4LoadSchedules=stage4LoadSchedules;
+  async function s4ScheduleCreate(ev){
+    ev.preventDefault(); const box=$('scheduleStatus');
+    const name=($('scheduleName')?.value||'').trim();
+    const prompt=($('schedulePrompt')?.value||'').trim();
+    const minutes=Number($('scheduleEvery')?.value)||60;
+    if(!name||!prompt){if(box)box.textContent=I18N.t('Укажите имя и запрос.');return;}
+    try{
+      await s4Request('POST','/api/schedules/create',{name,prompt,every_s:Math.round(minutes*60),active:true});
+      if(box)box.textContent=I18N.t('Расписание создано.');
+      const form=$('scheduleForm'); if(form)form.reset();
+      stage4LoadSchedules();
+    }catch(e){if(box)box.textContent=s4Error(e);}
+  }
+
+  /* ---------- diagnostics ---------- */
+  async function stage4LoadDiagnostics(){
+    const box=$('diagnostics'); if(!box)return;
+    const d=S4.lastStatus||lastStatus||{};
+    const h=(d.harness&&!d.harness.error)?d.harness:{};
+    const llm=h.llm||{}; const services=Array.isArray(h.services)?h.services:[];
+    const bad=services.filter(s=>s&&s.state&&s.state!=='running');
+    const e=d.effective_model||{}; const m=d.models||{};
+    const active=m.active||e.selected||'—';
+    const frag=document.createDocumentFragment();
+    const card=(title,state,text)=>{
+      const c=el('div','diag-card');
+      const head=el('div','package-head');
+      head.append(el('strong','',title),el('span','pill '+(state==='ok'?'ok':state==='warn'?'warn':'err'),state));
+      c.append(head);
+      if(text)c.append(el('div','package-meta',String(text)));
+      frag.append(c);
+    };
+    card('harnessd',h.ready?'ok':'err',h.ready?I18N.t('uptime ')+(h.uptime_s??0)+I18N.t(' с · pid ')+(h.pid??'—'):I18N.t('harnessd не готов'));
+    card(I18N.t('Сервисы'),bad.length?'err':'ok',bad.length?I18N.t('Не работают: ')+bad.map(s=>s.name).join(', '):I18N.t('Запущено сервисов: ')+services.length);
+    card(I18N.t('Модель'),llm.ready?'ok':'err',llm.ready?((h.model&&h.model.name)||'local')+' · '+active:(llm.last_error||I18N.t('Модель не готова')));
+    card(I18N.t('Egress'),e.data_egress?'warn':'ok',e.data_egress?I18N.t('Активный профиль разрешает сеть.'):I18N.t('Локальный профиль без внешней сети.'));
+    const auditBox=el('div','diag-card'); auditBox.id='diagAudit';
+    const auditHead=el('div','package-head'); auditHead.append(el('strong','',I18N.t('Аудит')),el('span','pill',I18N.t('проверка…')));
+    auditBox.append(auditHead,el('div','package-meta',I18N.t('Проверяем hash-chain…')));
+    frag.append(auditBox);
+    box.replaceChildren(frag);
+    try{
+      const audit=await s4Request('GET','/api/audit?lines=1');
+      const ok=audit.ok===true;
+      const head=auditBox.querySelector('.package-head');
+      head.replaceChildren(el('strong','',I18N.t('Аудит')),el('span','pill '+(ok?'ok':'err'),ok?I18N.t('hash-chain OK'):I18N.t('hash-chain ОШИБКА')));
+      auditBox.lastChild.textContent=ok?(I18N.t('Событий: ')+(audit.events??'—')):String(audit.error||I18N.t('Аудит повреждён'));
+    }catch(err){auditBox.lastChild.textContent=s4Error(err);}
+  }
+  window.stage4LoadDiagnostics=stage4LoadDiagnostics;
+
+  /* ---------- settings additions ---------- */
+  async function stage4LoadSettings(){
+    const trustBox=$('settingsTrust'); if(trustBox)trustBox.textContent=I18N.t('loading…');
+    const egressBox=$('settingsEgress'); if(egressBox)egressBox.textContent=I18N.t('loading…');
+    const sshBox=$('settingsSsh'); if(sshBox)sshBox.textContent=I18N.t('loading…');
+    const sysBox=$('settingsSystem'); if(sysBox)sysBox.textContent=I18N.t('loading…');
+    const c=lastConfig||{};
+    if(egressBox){
+      const allow=Array.isArray(c.allow_net)?c.allow_net:[];
+      egressBox.textContent=allow.length?I18N.t('Разрешённые направления: ')+allow.join(', '):I18N.t('Egress ограничен: глобальный allow_net пуст, облачные профили требуют явного разрешения.');
+    }
+    if(sshBox){
+      const d=S4.lastStatus||lastStatus||{}; const h=d.harness||{};
+      const ssh=(h.services||[]).find(s=>s&&String(s.name||'').toLowerCase().includes('ssh'));
+      const base=I18N.t('SSH: ')+(ssh?(ssh.state||'?'):I18N.t('статус недоступен'))+I18N.t('. Публичный ключ передаётся при установке (--ssh-key-file); приватные ключи не показываются.');
+      sshBox.textContent=base;
+      try{
+        const data=await s4Request('GET','/api/ssh');
+        const keys=Array.isArray(data.authorized_keys)?data.authorized_keys:[];
+        const wrap=document.createDocumentFragment();
+        wrap.append(el('div','',I18N.t('SSH: ')+(data.sshd_state||(ssh&&ssh.state)||I18N.t('статус недоступен'))));
+        wrap.append(el('div','',I18N.t('Авторизованные публичные ключи:')));
+        if(keys.length){keys.forEach(k=>wrap.append(el('code','',String(k))));}
+        else wrap.append(el('div','muted small',I18N.t('Ключи не настроены.')));
+        wrap.append(el('div','muted small',data.instruction||I18N.t('Публичный ключ передаётся при установке (--ssh-key-file); приватные ключи не показываются.')));
+        sshBox.replaceChildren(wrap);
+      }catch(err){/* keep the service-state fallback */}
+    }
+    if(sysBox){
+      const d=S4.lastStatus||lastStatus||{}; const h=d.harness||{}; const m=d.models||{};
+      sysBox.textContent=(I18N.t('версия: ')+(d.version||'HarnessOS'))+' · '+(I18N.t('агент: ')+(d.default_agent&&d.default_agent.id||'—'))+' · '+(I18N.t('модель: ')+(h.model&&h.model.name||'—'))+' · '+(I18N.t('профиль: ')+(m.active||'—'));
+    }
+    try{
+      const t=await s4Request('GET','/api/trust/status');
+      if(trustBox)trustBox.textContent=s4TrustSummary(t);
+    }catch(e){if(trustBox)trustBox.textContent=I18N.t('Trust status недоступен: ')+s4Error(e);}
+  }
+  function s4TrustSummary(t){
+    if(!t||typeof t!=='object')return String(t||'—');
+    const status=t.status||t; const parts=[];
+    if(status&&typeof status==='object'){
+      ['agent','tool','runtime'].forEach(k=>{
+        const v=status[k];
+        if(v&&typeof v==='object')parts.push(k+': '+(v.key_id||v.name||v.status||'—')+(v.revoked?' ('+I18N.t('отозван')+')':''));
+        else if(v!==undefined)parts.push(k+': '+String(v));
+      });
+      ['agent','tool','runtime'].forEach(k=>{
+        if(parts.some(p=>p.startsWith(k+':')))return;
+        const v=t[k];
+        if(v&&typeof v==='object')parts.push(k+': '+(v.key_id||v.name||v.status||'—'));
+        else if(v!==undefined)parts.push(k+': '+String(v));
+      });
+    }
+    if(!parts.length){
+      const keys=t.keys||t.roots||[];
+      if(Array.isArray(keys))keys.forEach(k=>{if(k&&typeof k==='object')parts.push((k.kind||k.name||'key')+': '+(k.key_id||k.status||''));else parts.push(String(k));});
+    }
+    return parts.length?parts.join(' · '):JSON.stringify(t).slice(0,300);
+  }
+
+  /* ---------- global key/focus handling ---------- */
+  function s4TrapFocus(ev){
+    if(ev.key==='Escape'){
+      const full=$('fullAccessOverlay'); if(full&&!full.hidden){s4CloseFullAccess();ev.preventDefault();}
+      return;
+    }
+    if(ev.key!=='Tab')return;
+    const overlay=[...document.querySelectorAll('.overlay:not([hidden])')].pop();
+    if(!overlay)return;
+    const focusable=[...overlay.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href]')].filter(n=>n.offsetParent!==null);
+    if(!focusable.length)return;
+    const first=focusable[0], last=focusable[focusable.length-1];
+    if(ev.shiftKey&&document.activeElement===first){last.focus();ev.preventDefault();}
+    else if(!ev.shiftKey&&document.activeElement===last){first.focus();ev.preventDefault();}
+  }
+
+  /* ---------- init ---------- */
+  function s4Bind(){
+    const form=$('loginForm'); if(form)form.addEventListener('submit',s4LoginSubmit);
+    const lang=$('loginLangToggle'); if(lang)lang.addEventListener('click',()=>{if(window.I18N&&I18N.setLang)I18N.setLang(I18N.getLang()==='ru'?'en':'ru');});
+    const settingsLang=$('settingsLang'); if(settingsLang)settingsLang.addEventListener('click',()=>{if(window.I18N&&I18N.setLang)I18N.setLang(I18N.getLang()==='ru'?'en':'ru');});
+    const logout=$('settingsLogout'); if(logout)logout.addEventListener('click',async()=>{try{await s4Request('POST','/api/logout',{});}catch(_){/* cookie may already be gone */}window.location.reload();});
+    const chat=$('onboardingChat'); if(chat)chat.addEventListener('click',()=>{closeOnboardingHint();newAssistantChat();});
+    const diag=$('onboardingDiagnostics'); if(diag)diag.addEventListener('click',()=>{closeOnboardingHint();setView('system');setSystemTab('diagnostics');});
+    const ack=$('fullAccessAck'); if(ack)ack.addEventListener('change',()=>{const c=$('fullAccessConfirm');if(c)c.disabled=!ack.checked;});
+    const close=$('fullAccessClose'); if(close)close.addEventListener('click',s4CloseFullAccess);
+    const cancel=$('fullAccessCancel'); if(cancel)cancel.addEventListener('click',s4CloseFullAccess);
+    const confirm=$('fullAccessConfirm'); if(confirm)confirm.addEventListener('click',s4ConfirmFullAccess);
+    $('fullAccessOverlay')?.addEventListener('click',ev=>{if(ev.target===$('fullAccessOverlay'))s4CloseFullAccess();});
+    const pkgRefresh=$('packagesRefresh'); if(pkgRefresh)pkgRefresh.addEventListener('click',stage4LoadPackages);
+    const pathVerify=$('packageVerifyPathBtn'); if(pathVerify)pathVerify.addEventListener('click',()=>{
+      const kind=$('packageVerifyKind')?.value||'tool';
+      const path=($('packageVerifyPath')?.value||'').trim();
+      if(!path){const st=$('packagesStatus');if(st)st.textContent=I18N.t('Укажите путь к пакету.');return;}
+      s4PackageAction('verify',{kind,path},I18N.t('Проверка: '));
+    });
+    const trustRefresh=$('trustRefresh'); if(trustRefresh)trustRefresh.addEventListener('click',stage4LoadPackages);
+    const schedRefresh=$('schedulesRefresh'); if(schedRefresh)schedRefresh.addEventListener('click',stage4LoadSchedules);
+    const schedForm=$('scheduleForm'); if(schedForm)schedForm.addEventListener('submit',s4ScheduleCreate);
+    const diagRefresh=$('diagnosticsRefresh'); if(diagRefresh)diagRefresh.addEventListener('click',stage4LoadDiagnostics);
+    const auditVerify=$('auditVerify'); if(auditVerify)auditVerify.addEventListener('click',()=>s4Request('GET','/api/audit/verify').then(d=>{const box=$('diagnostics');if(box)box.prepend(el('div','banner '+(d.ok?'ok':'err'),d.ok?I18N.t('Audit hash-chain OK'):I18N.t('Audit hash-chain BROKEN')));}).catch(e=>{const box=$('diagnostics');if(box)box.prepend(el('div','banner warn',s4Error(e)));}));
+    const menu=$('composerMore'); // legacy hidden chat; goal action
+    document.addEventListener('click',ev=>{const item=ev.target.closest('[data-composer-action="goal"]');if(item){ev.preventDefault();const entry=s4AnyAssistantEntry();if(entry){if(item.closest('#composerMenu'))item.closest('#composerMenu').hidden=true;closeComposerMenu&&closeComposerMenu();s4OpenWindowGoal(entry);}}});
+    document.addEventListener('keydown',s4TrapFocus);
+    const modalClose=$('modelAddClose'); if(modalClose)modalClose.addEventListener('click',()=>{const e=s4AnyAssistantEntry();if(e&&e.chatInput)e.chatInput.focus();});
+    setInterval(()=>{if(S4.lastStatus&&document.body.dataset.view==='system'&&!$('sysDiagnosticsPane')?.hidden)stage4LoadDiagnostics();},5000);
+  }
+  function closeOnboardingHint(){
+    const panel=$('onboardingPanel'); if(panel)panel.hidden=true;
+    S4.onboarded=true;
+    try{localStorage.setItem('harnessui.onboarded','1');}catch(_){/* storage disabled */}
+  }
+  async function s4Init(){
+    s4Bind();
+    try{
+      const r=await fetch('/api/status',{cache:'no-store'});
+      if(r.status===401){stage4ShowLogin();return;}
+      if(r.ok){const d=await r.json();stage4OnStatus(d);}
+    }catch(_){/* existing boot loader reports connectivity errors */}
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',s4Init,{once:true});
+  else s4Init();
+})();

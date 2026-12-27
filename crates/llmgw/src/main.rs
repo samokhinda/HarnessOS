@@ -323,26 +323,34 @@ fn audit(gateway: &Gateway, profile: &Profile, status: &str, bytes: usize, detai
 fn handle_connection(gateway: Arc<Gateway>, mut stream: TcpStream) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
     let _ = stream.set_write_timeout(Some(LOCAL_READ_TIMEOUT));
-    let (method, path, body, agent_token, requested_profile, thinking_header, session) =
-        match read_request(&mut stream) {
-            Ok(request) => request,
-            Err(err) => {
-                // Report a readable HTTP error instead of silently closing the
-                // socket (the client would otherwise see only "write: Connection
-                // reset by peer" and lose the actual cause).
-                eprintln!("llmgw: request failed: {err}");
-                let (status, message) = if err == "request body too large" {
-                    (
-                        "413 Payload Too Large",
-                        "request body too large (limit 64 MiB)",
-                    )
-                } else {
-                    ("400 Bad Request", err.as_str())
-                };
-                let _ = respond(&mut stream, status, &json!({"error": message}).to_string());
-                return Ok(());
-            }
-        };
+    let (
+        method,
+        path,
+        body,
+        agent_token,
+        requested_profile,
+        thinking_header,
+        session,
+        effort_header,
+    ) = match read_request(&mut stream) {
+        Ok(request) => request,
+        Err(err) => {
+            // Report a readable HTTP error instead of silently closing the
+            // socket (the client would otherwise see only "write: Connection
+            // reset by peer" and lose the actual cause).
+            eprintln!("llmgw: request failed: {err}");
+            let (status, message) = if err == "request body too large" {
+                (
+                    "413 Payload Too Large",
+                    "request body too large (limit 64 MiB)",
+                )
+            } else {
+                ("400 Bad Request", err.as_str())
+            };
+            let _ = respond(&mut stream, status, &json!({"error": message}).to_string());
+            return Ok(());
+        }
+    };
 
     if method == "POST" && path == "/v1/chat/completions" {
         if let Err(err) = authorize_agent_model(
@@ -559,6 +567,16 @@ fn handle_connection(gateway: Arc<Gateway>, mut stream: TcpStream) -> Result<(),
             "disabled" => Some("disabled".to_string()),
             _ => None,
         };
+    }
+    if let Some(effort) = effort_header.as_deref() {
+        let effort = effort.trim();
+        if matches!(effort, "low" | "medium" | "high") && profile.kind == "openai" {
+            let mut options = profile.options.take().unwrap_or_else(|| json!({}));
+            if let Some(object) = options.as_object_mut() {
+                object.insert("reasoning_effort".to_string(), json!(effort));
+                profile.options = Some(options);
+            }
+        }
     }
 
     let wants_stream = serde_json::from_slice::<Value>(&body)
@@ -865,6 +883,7 @@ type RequestHead = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 fn read_request(stream: &mut TcpStream) -> Result<RequestHead, String> {
@@ -885,6 +904,7 @@ fn read_request(stream: &mut TcpStream) -> Result<RequestHead, String> {
     let mut requested_profile = None;
     let mut thinking_header = None;
     let mut session = None;
+    let mut effort_header = None;
     loop {
         let mut line = String::new();
         reader
@@ -909,6 +929,9 @@ fn read_request(stream: &mut TcpStream) -> Result<RequestHead, String> {
         if let Some(value) = lower.strip_prefix("x-harness-session:") {
             session = Some(value.trim().to_string());
         }
+        if let Some(value) = lower.strip_prefix("x-harness-effort:") {
+            effort_header = Some(value.trim().to_string());
+        }
     }
     if content_length > MAX_BODY {
         return Err("request body too large".to_string());
@@ -927,6 +950,7 @@ fn read_request(stream: &mut TcpStream) -> Result<RequestHead, String> {
         requested_profile,
         thinking_header,
         session,
+        effort_header,
     ))
 }
 
@@ -966,17 +990,17 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String), String> {
     Ok((host, port, rest.to_string()))
 }
 
-/// Completion budget for thinking profiles. Hidden reasoning shares the
-/// `max_tokens` budget with the visible answer: the agent asks for a 512-token
-/// step, DeepSeek spends thousands of tokens reasoning and returns an empty
-/// `content`, which surfaced as "empty chat completion". A debt-strategy query
-/// used ~6.5k reasoning tokens, so the floor is 16k (the model's max output);
-/// `HARNESSOS_THINKING_MAX_TOKENS` overrides (clamped to a sane range).
+/// Completion budget for thinking/default cloud profiles. Hidden reasoning
+/// shares the `max_tokens` budget with the visible answer: the agent asks for a
+/// 512-token step, DeepSeek spends thousands of tokens reasoning and returns an
+/// empty `content`, which surfaced as "empty chat completion". Default to 32k
+/// so reasoning + the visible answer fit; `HARNESSOS_THINKING_MAX_TOKENS`
+/// overrides (clamped to 256..65536).
 fn thinking_max_tokens() -> u64 {
     std::env::var("HARNESSOS_THINKING_MAX_TOKENS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .unwrap_or(16_384)
+        .unwrap_or(32_768)
         .clamp(256, 65_536)
 }
 
@@ -1401,7 +1425,10 @@ fn stream_cloud(
             request_body["thinking"] = json!({"type": "enabled"});
             ensure_thinking_budget(&mut request_body);
         }
-        _ => {}
+        // "default"/unset leaves the provider's own default. DeepSeek can
+        // reason in that mode too, so the 512-token step must still be raised
+        // or it returns an empty completion.
+        _ => ensure_thinking_budget(&mut request_body),
     }
     apply_profile_options(&mut request_body, profile.options.as_ref());
     let payload = request_body.to_string();
@@ -2168,7 +2195,7 @@ fn cloud_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, S
                 value["thinking"] = json!({"type": "enabled"});
                 ensure_thinking_budget(&mut value);
             }
-            _ => {}
+            _ => ensure_thinking_budget(&mut value),
         }
         apply_profile_options(&mut value, profile.options.as_ref());
         (value, false)
@@ -2481,7 +2508,7 @@ mod response_tests {
         std::env::remove_var("HARNESSOS_THINKING_MAX_TOKENS");
         let mut body = serde_json::json!({"max_tokens": 512});
         super::ensure_thinking_budget(&mut body);
-        assert_eq!(body["max_tokens"], 16_384);
+        assert_eq!(body["max_tokens"], 32_768);
         let mut explicit = serde_json::json!({"max_tokens": 512});
         std::env::set_var("HARNESSOS_THINKING_MAX_TOKENS", "2048");
         super::ensure_thinking_budget(&mut explicit);

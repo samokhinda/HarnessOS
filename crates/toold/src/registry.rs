@@ -6,6 +6,7 @@
 //! staging directory is renamed into place.
 
 use crate::manifest::ToolManifest;
+use harnessos_packages::{verify_package, PackageKind, TrustStore, VerifiedPackage};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,9 +57,42 @@ impl Registry {
     }
 
     pub fn install(&self, package: &Path) -> Result<InstalledTool, String> {
+        self.install_with_trust(package, &TrustStore::default_store())
+    }
+
+    pub fn install_with_trust(
+        &self,
+        package: &Path,
+        trust: &TrustStore,
+    ) -> Result<InstalledTool, String> {
+        self.install_inner(package, trust, false)
+    }
+
+    pub fn update(&self, package: &Path) -> Result<InstalledTool, String> {
+        self.update_with_trust(package, &TrustStore::default_store())
+    }
+
+    pub fn update_with_trust(
+        &self,
+        package: &Path,
+        trust: &TrustStore,
+    ) -> Result<InstalledTool, String> {
+        self.install_inner(package, trust, true)
+    }
+
+    fn install_inner(
+        &self,
+        package: &Path,
+        trust: &TrustStore,
+        update: bool,
+    ) -> Result<InstalledTool, String> {
         if !package.is_file() {
             return Err(format!("package not found: {}", package.display()));
         }
+        // Verify the detached `.tool.sig` BEFORE touching the archive contents
+        // or the user layer. A missing/tampered/revoked package never extracts.
+        let verified = verify_package(PackageKind::Tool, package, trust)
+            .map_err(|err| format!("tool package verify: {err}"))?;
         for entry in list_package(package)? {
             if entry.starts_with('/') || entry.split('/').any(|component| component == "..") {
                 return Err(format!("package contains an unsafe path: {entry}"));
@@ -94,14 +128,20 @@ impl Registry {
         };
         let _ = status;
 
-        let result = self.finish_install(&staging);
+        let result = self.finish_install(&staging, &verified, update);
         if result.is_err() {
             let _ = std::fs::remove_dir_all(&staging);
         }
         result
     }
 
-    fn finish_install(&self, staging: &Path) -> Result<InstalledTool, String> {
+    fn finish_install(
+        &self,
+        staging: &Path,
+        verified: &VerifiedPackage,
+        update: bool,
+    ) -> Result<InstalledTool, String> {
+        reject_escaping_symlinks(staging)?;
         let manifest = ToolManifest::load(&staging.join("tool.toml"))?;
         let filename = manifest
             .exec
@@ -114,22 +154,82 @@ impl Registry {
                 filename.to_string_lossy()
             ));
         }
+        let mut metadata = verified.to_json();
+        metadata["name"] = serde_json::json!(manifest.name);
+        metadata["version"] = serde_json::json!(manifest.version);
+        std::fs::write(
+            staging.join(".package.json"),
+            serde_json::to_vec_pretty(&metadata).map_err(|err| err.to_string())?,
+        )
+        .map_err(|err| format!("write package metadata: {err}"))?;
 
         let dest = self.user_dir.join(&manifest.name);
+        let mut backup: Option<PathBuf> = None;
         if dest.exists() {
-            return Err(format!(
-                "tool '{}' is already installed; remove it first",
-                manifest.name
-            ));
+            if !update {
+                return Err(format!(
+                    "tool '{}' is already installed; use toold update",
+                    manifest.name
+                ));
+            }
+            let backup_dir =
+                self.user_dir
+                    .join(format!(".backup-{}-{}", manifest.name, unique_suffix()));
+            std::fs::rename(&dest, &backup_dir)
+                .map_err(|err| format!("cannot backup {}: {err}", dest.display()))?;
+            backup = Some(backup_dir);
         }
-        std::fs::rename(staging, &dest)
-            .map_err(|err| format!("cannot install into {}: {err}", dest.display()))?;
+        if let Err(err) = std::fs::rename(staging, &dest) {
+            if let Some(backup_dir) = backup.clone() {
+                let _ = std::fs::rename(&backup_dir, &dest);
+            }
+            return Err(format!("cannot install into {}: {err}", dest.display()));
+        }
 
         Ok(InstalledTool {
             manifest,
             dir: dest,
             system: false,
         })
+    }
+
+    /// Roll back the newest verified update of a user tool.
+    pub fn rollback(&self, name: &str) -> Result<InstalledTool, String> {
+        if name.contains('/') || name.contains("..") {
+            return Err(format!("invalid tool name: {name}"));
+        }
+        let prefix = format!(".backup-{name}-");
+        let mut backups: Vec<PathBuf> = std::fs::read_dir(&self.user_dir)
+            .map_err(|err| format!("cannot read {}: {err}", self.user_dir.display()))?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|value| value.starts_with(&prefix))
+                    .unwrap_or(false)
+            })
+            .collect();
+        backups.sort();
+        let backup = backups
+            .pop()
+            .ok_or_else(|| format!("tool '{name}' has no previous version"))?;
+        let dest = self.user_dir.join(name);
+        let current = self
+            .user_dir
+            .join(format!(".rolled-{}-{}", name, unique_suffix()));
+        if dest.exists() {
+            std::fs::rename(&dest, &current)
+                .map_err(|err| format!("cannot move current tool: {err}"))?;
+        }
+        if let Err(err) = std::fs::rename(&backup, &dest) {
+            let _ = std::fs::rename(&current, &dest);
+            return Err(format!("cannot restore previous tool: {err}"));
+        }
+        if current.exists() {
+            let _ = std::fs::remove_dir_all(&current);
+        }
+        self.find(name)?
+            .ok_or_else(|| format!("tool '{name}' is not installed after rollback"))
     }
 
     pub fn remove(&self, name: &str) -> Result<(), String> {
@@ -161,6 +261,14 @@ fn scan(dir: &Path, system: bool) -> Result<Vec<InstalledTool>, String> {
         let entry = entry.map_err(|err| format!("read_dir failed: {err}"))?;
         let path = entry.path();
         if !path.is_dir() {
+            continue;
+        }
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.starts_with('.'))
+            .unwrap_or(false)
+        {
             continue;
         }
         let manifest_path = path.join("tool.toml");
@@ -195,6 +303,52 @@ fn list_package(package: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
+fn reject_escaping_symlinks(root: &Path) -> Result<(), String> {
+    fn walk(root: &Path, dir: &Path) -> Result<(), String> {
+        for entry in std::fs::read_dir(dir).map_err(|err| format!("read staging: {err}"))? {
+            let entry = entry.map_err(|err| format!("read staging entry: {err}"))?;
+            let path = entry.path();
+            let file_type = entry.file_type().map_err(|err| err.to_string())?;
+            if file_type.is_dir() {
+                walk(root, &path)?;
+            } else if file_type.is_symlink() {
+                let target = std::fs::read_link(&path).map_err(|err| err.to_string())?;
+                if target.is_absolute() {
+                    return Err(format!(
+                        "package contains absolute symlink: {}",
+                        path.display()
+                    ));
+                }
+                let depth = path
+                    .strip_prefix(root)
+                    .map(|relative| relative.components().count())
+                    .unwrap_or(0);
+                let mut up = 0usize;
+                for component in target.components() {
+                    match component {
+                        std::path::Component::ParentDir => up += 1,
+                        std::path::Component::Normal(_) => {
+                            if up == 0 {
+                                // escapes from the tool's own directory are
+                                // checked against the whole staging tree.
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if up > depth {
+                    return Err(format!(
+                        "package symlink escapes the package root: {}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+    walk(root, root)
+}
+
 fn unique_suffix() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -205,6 +359,7 @@ fn unique_suffix() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use harnessos_packages::sign_package;
 
     fn temp_dir(prefix: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -261,6 +416,81 @@ mod tests {
         assert_eq!(tools[0].manifest.name, "late");
         registry.remove("late").unwrap();
         assert!(registry.list().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn tool_archive(root: &Path, name: &str, version: &str, marker: &str) -> PathBuf {
+        let staging = root.join(format!("staging-{name}-{version}-{marker}"));
+        write_tool(&staging, name);
+        std::fs::write(
+            staging.join("tool.toml"),
+            format!(
+                "name = \"{name}\"\nversion = \"{version}\"\ndescription = \"test tool\"\nexec = \"/usr/lib/harness/tools/{name}/{name}\"\ntransport = \"stdio\"\n\n[permissions]\nread = []\nwrite = []\nnet = false\n\n[limits]\nmem_mb = 32\ncpu_ms = 1000\npids = 2\nfsize_mb = 1\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(staging.join(name), format!("#!/bin/sh\n# {marker}\n")).unwrap();
+        let archive = root.join(format!("{name}-{version}-{marker}.tool"));
+        let status = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&staging)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        archive
+    }
+
+    fn trust_for(root: &Path, key_id: &str, seed: &[u8; 32]) -> TrustStore {
+        let trust = TrustStore::new(root.join("trust"));
+        std::fs::create_dir_all(trust.root()).unwrap();
+        std::fs::write(
+            trust.key_path(key_id),
+            harnessos_packages::hex_lower(&harnessos_packages::public_key_from_seed(seed)),
+        )
+        .unwrap();
+        trust
+    }
+
+    #[test]
+    fn signed_install_update_and_rollback() {
+        let root = temp_dir("registry-signed");
+        let user = root.join("user");
+        let registry = Registry::new(root.join("system"), user.clone());
+        let seed = [3u8; 32];
+        let trust = trust_for(&root, "tool", &seed);
+
+        let v1 = tool_archive(&root, "demo", "1.0.0", "v1");
+        let unsigned = registry.install_with_trust(&v1, &trust);
+        assert!(unsigned.is_err(), "unsigned .tool must be rejected");
+        assert!(!user.join("demo").exists());
+
+        sign_package(PackageKind::Tool, &v1, "tool", &seed).unwrap();
+        let installed = registry.install_with_trust(&v1, &trust).unwrap();
+        assert_eq!(installed.manifest.version, "1.0.0");
+        assert!(user.join("demo/.package.json").is_file());
+
+        // Tampered archive is rejected and leaves the installed tool intact.
+        let v2 = tool_archive(&root, "demo", "2.0.0", "v2");
+        sign_package(PackageKind::Tool, &v2, "tool", &seed).unwrap();
+        std::fs::write(&v2, b"tampered").unwrap();
+        assert!(registry.update_with_trust(&v2, &trust).is_err());
+        assert_eq!(
+            registry.find("demo").unwrap().unwrap().manifest.version,
+            "1.0.0"
+        );
+
+        let v2 = tool_archive(&root, "demo", "2.0.0", "v2");
+        sign_package(PackageKind::Tool, &v2, "tool", &seed).unwrap();
+        let updated = registry.update_with_trust(&v2, &trust).unwrap();
+        assert_eq!(updated.manifest.version, "2.0.0");
+        let rolled = registry.rollback("demo").unwrap();
+        assert_eq!(rolled.manifest.version, "1.0.0");
+        assert!(std::fs::read_to_string(user.join("demo/demo"))
+            .unwrap()
+            .contains("v1"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

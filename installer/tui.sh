@@ -357,23 +357,36 @@ fi
 
 advanced=0
 dialog --backtitle "$BACKTITLE" --title "Дополнительно" --defaultno --yesno "Изменить размеры разделов?" 10 60 && advanced=1
-esp=64; slot=256; state=128
+esp=64; slot=256; state=128; work=512; luks_image=""
 if [ "$advanced" = 1 ]; then
     esp=$(dialog --backtitle "$BACKTITLE" --title "ESP" --inputbox "ESP, MiB:" 8 40 "64" 2>&1 >&3) || esp=""
     slot=$(dialog --backtitle "$BACKTITLE" --title "Слот" --inputbox "Слот A/B, MiB:" 8 40 "256" 2>&1 >&3) || slot=""
     state=$(dialog --backtitle "$BACKTITLE" --title "State" --inputbox "State, MiB:" 8 40 "128" 2>&1 >&3) || state=""
+    work=$(dialog --backtitle "$BACKTITLE" --title "Work" --inputbox "Work, MiB:" 8 40 "512" 2>&1 >&3) || work=""
     [ -n "$esp" ] || esp=64
     [ -n "$slot" ] || slot=256
     [ -n "$state" ] || state=128
+    [ -n "$work" ] || work=512
+    if dialog --backtitle "$BACKTITLE" --title "LUKS" --defaultno --yesno \
+        "Использовать зашифрованный state (LUKS2) из файла state.luks?" 10 60; then
+        luks_image=$(dialog --backtitle "$BACKTITLE" --title "LUKS state" \
+            --inputbox "Путь к state.luks:" 8 60 "" 2>&1 >&3) || luks_image=""
+        if [ -z "$luks_image" ] || [ ! -f "$luks_image" ]; then
+            dialog --backtitle "$BACKTITLE" --title "LUKS" \
+                --msgbox "Файл state.luks не найден: $luks_image" 8 60
+            cancel_install
+        fi
+    fi
 fi
 
 dialog --backtitle "$BACKTITLE" --title "Подтверждение" --yesno \
-    "Диск: $disk\nHostname: $hostname\nSSH: $([ -n "$ssh_key" ] && echo on || echo off)\nМодель: $model_label\nПо умолчанию: $default_label\nПровайдеры: ${provider_names[*]:-none}\n\nВСЕ ДАННЫЕ НА ДИСКЕ БУДУТ УНИЧТОЖЕНЫ." 18 82 || cancel_install
+    "Диск: $disk\nHostname: $hostname\nSSH: $([ -n "$ssh_key" ] && echo on || echo off)\nМодель: $model_label\nПо умолчанию: $default_label\nПровайдеры: ${provider_names[*]:-none}\nWork: ${work} MiB\nLUKS state: $([ -n "$luks_image" ] && echo "$luks_image" || echo off)\n\nВСЕ ДАННЫЕ НА ДИСКЕ БУДУТ УНИЧТОЖЕНЫ." 20 82 || cancel_install
 
 keyfile_ssh=""
 [ -n "$ssh_key" ] && { keyfile_ssh=$(mktemp); printf '%s\n' "$ssh_key" > "$keyfile_ssh"; }
-args=(--target "$disk" --hostname "$hostname" --yes --force --artifacts "$ARTIFACTS" --llmgw-default "$LLMGW_DEFAULT" --grub-cfg "$GRUB_CFG" --console tty0 --default-profile "$default_profile" --esp-mb "$esp" --slot-mb "$slot" --state-mb "$state" "${model_args[@]}")
+args=(--target "$disk" --hostname "$hostname" --yes --force --artifacts "$ARTIFACTS" --llmgw-default "$LLMGW_DEFAULT" --grub-cfg "$GRUB_CFG" --console tty0 --default-profile "$default_profile" --esp-mb "$esp" --slot-mb "$slot" --state-mb "$state" --work-mb "$work" "${model_args[@]}")
 [ -n "$keyfile_ssh" ] && args+=(--ssh-key-file "$keyfile_ssh")
+[ -n "$luks_image" ] && args+=(--state-luks-image "$luks_image")
 LOG=/tmp/harness-install.log
 set +e
 "$INSTALL" "${args[@]}" "${provider_args[@]}" 2>&1 | tee "$LOG" | dialog --backtitle "$BACKTITLE" --title "Установка" --programbox 20 78

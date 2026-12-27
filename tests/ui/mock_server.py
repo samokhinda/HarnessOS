@@ -22,6 +22,31 @@ UI_APPROVAL_PENDING = set()
 UI_APPROVAL_DECIDED = {}
 BOOT_READY_AFTER = 0.0
 SERVER_START = 0.0
+AUTH_TOKEN = ""
+SESSION_GOALS = {}
+SESSION_OPTIONS = {}
+CANCEL_FLAGS = set()
+PACKAGES = [
+    {"kind": "tool", "name": "calc", "version": "1.0.0", "installed": True, "valid": True,
+     "digest": "sha256:" + "c" * 64, "key_id": "tool"},
+    {"kind": "runtime", "name": "python", "version": "3.12.0", "installed": False, "valid": True,
+     "digest": "sha256:" + "d" * 64, "key_id": "runtime"},
+]
+TRUST_STATUS = {
+    "agent": {"key_id": "agent", "status": "active", "revoked": False},
+    "tool": {"key_id": "tool", "status": "active", "revoked": False},
+    "runtime": {"key_id": "runtime", "status": "active", "revoked": False},
+}
+SCHEDULES = [
+    {"id": "daily", "name": "daily", "prompt": "Проверь систему", "every_s": 3600,
+     "active": True, "next_ms": int(time.time() * 1000) + 3600000,
+     "last_ms": int(time.time() * 1000) - 60000, "last_result": "ok"},
+]
+SERVICES = [
+    {"name": "notes-web", "agent": "a-notes", "state": "running", "port": 8091,
+     "url": "http://127.0.0.1:8091", "log_name": "harnessui.log"},
+]
+AGENT_NETWORK = {}
 
 
 def _demo_status():
@@ -64,6 +89,20 @@ def _demo_status():
             rec for rec in agents
             if ((rec or {}).get("acb") or {}).get("id") not in STOPPED
         ]
+    for profile in status.get("models", {}).get("profiles", []) or []:
+        if not isinstance(profile, dict):
+            continue
+        name = profile.get("name")
+        if name == "deepseek":
+            profile["supports_effort"] = True
+            profile["context_window"] = 128000
+            profile["options"] = {"effort_levels": ["low", "medium", "high"]}
+        elif name == "local":
+            profile["supports_effort"] = False
+            profile["context_window"] = 8192
+        else:
+            profile["supports_effort"] = False
+            profile["context_window"] = 4096
     status["harness"]["model_resolutions"] = status.get("harness", {}).get("model_resolutions", [])
     resolutions = status["harness"]["model_resolutions"]
     profile_names = [p.get("name") for p in (status.get("models", {}).get("profiles") or [])]
@@ -93,7 +132,41 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    def _authorized(self):
+        if not AUTH_TOKEN:
+            return True
+        token = None
+        cookie = self.headers.get("Cookie", "")
+        for part in cookie.split(";"):
+            part = part.strip()
+            if part.startswith("harnessui_token="):
+                token = part.split("=", 1)[1]
+        return token == AUTH_TOKEN or self.headers.get("X-HarnessUI-Token") == AUTH_TOKEN or self.headers.get("X-Harness-UI-Token") == AUTH_TOKEN
+
+    def _json(self, status, payload, headers=None):
+        data = json.dumps(payload, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
+        if self.path.startswith("/api/login"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if not AUTH_TOKEN or body.get("token") == AUTH_TOKEN:
+                self._json(200, {"ok": True}, {"Set-Cookie": "harnessui_token=" + AUTH_TOKEN + "; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400"})
+            else:
+                self._json(401, {"code": "invalid_token", "message": "токен неверный или устарел",
+                                 "hint": "возьмите токен в гостевой консоли: cat /run/harness/ui.token"})
+            return
+        if AUTH_TOKEN and not self.path.startswith("/api/healthz"):
+            if not self._authorized():
+                self._json(401, {"code": "unauthorized", "message": "требуется вход", "hint": "откройте / и введите токен"})
+                return
         if self.path.startswith("/api/agents/spawn"):
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length) or b"{}")
@@ -272,7 +345,30 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/agents/ui/tool"):
             length = int(self.headers.get("Content-Length", "0"))
             request = json.loads(self.rfile.read(length) or b"{}")
-            data = json.dumps({"tool": request.get("tool"), "result": {"status": "ok", "observation": "mcp hello"}}).encode()
+            tool = request.get("tool")
+            if tool == "http.fetch":
+                session = str(request.get("session") or "ui-a-mcp-demo")
+                if session in UI_APPROVAL_PENDING:
+                    result = {"status": "approval_required", "kind": "ui_action",
+                              "session": session, "action": "mcp.tool.call", "tool": tool,
+                              "target": "tool", "arguments": request.get("arguments", {}),
+                              "context": {}, "question": "Выполнить mcp.tool.call (http.fetch)?",
+                              "state_digest": "c" * 64}
+                elif session in UI_APPROVAL_DECIDED:
+                    allow = bool(UI_APPROVAL_DECIDED.get(session))
+                    result = {"status": "ok" if allow else "denied", "kind": "ui_action",
+                              "action": "mcp.tool.call", "tool": tool,
+                              "observation": "approved from card" if allow else "denied by user"}
+                else:
+                    UI_APPROVAL_PENDING.add(session)
+                    result = {"status": "approval_required", "kind": "ui_action",
+                              "session": session, "action": "mcp.tool.call", "tool": tool,
+                              "target": "tool", "arguments": request.get("arguments", {}),
+                              "context": {}, "question": "Выполнить mcp.tool.call (http.fetch)?",
+                              "state_digest": "c" * 64}
+                data = json.dumps({"tool": tool, "result": result}).encode()
+            else:
+                data = json.dumps({"tool": tool, "result": {"status": "ok", "observation": "mcp hello"}}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
@@ -306,15 +402,146 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if self.path.startswith("/api/sessions/goal"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            session = str(body.get("session") or "ui-test")
+            action = str(body.get("action") or "update")
+            goal = SESSION_GOALS.get(session)
+            if action == "clear":
+                goal = None
+            else:
+                if goal is None:
+                    goal = {"id": "goal-" + session, "objective": "", "status": "active", "phase": "active",
+                            "kind": "task", "progress_done": 0, "progress_total": 0,
+                            "updated_ms": int(time.time() * 1000)}
+                if action == "pause":
+                    goal["status"] = "paused"
+                elif action == "resume":
+                    goal["status"] = "active"
+                elif action == "update":
+                    for key in ("objective", "phase", "kind", "progress_done", "progress_total", "status"):
+                        if key in body:
+                            goal[key] = body[key]
+                goal["updated_ms"] = int(time.time() * 1000)
+            if goal is None:
+                SESSION_GOALS.pop(session, None)
+            else:
+                SESSION_GOALS[session] = goal
+            self._json(200, {"api_version": 1, "goal": goal})
+            return
+        if self.path.startswith("/api/sessions/options"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            session = str(body.get("session") or "ui-test")
+            options = SESSION_OPTIONS.setdefault(session, {"effort": "", "team_enabled": False, "model": "local", "profile": "local"})
+            for key in ("effort", "team_enabled", "model", "profile"):
+                if key in body:
+                    options[key] = body[key]
+            self._json(200, {"api_version": 1, "options": options})
+            return
+        if self.path.startswith("/api/agui/cancel"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            session = str(body.get("session") or "")
+            if session:
+                CANCEL_FLAGS.add(session)
+            self._json(200, {"api_version": 1, "cancelled": bool(session), "session": session})
+            return
+        if self.path.startswith("/api/packages/"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            action = self.path.split("/api/packages/", 1)[1].split("?", 1)[0]
+            name = str(body.get("name") or "")
+            item = next((p for p in PACKAGES if p.get("name") == name), None)
+            if action == "verify":
+                if not item:
+                    self._json(404, {"code": "not_found", "message": "пакет не найден", "hint": "обновите список"})
+                    return
+                self._json(200, {"api_version": 1, "valid": bool(item.get("valid")), "name": name})
+                return
+            if action == "install":
+                if not item:
+                    item = {"kind": body.get("kind", "tool"), "name": name, "version": "1.0.0", "valid": True,
+                            "digest": "sha256:" + "e" * 64, "key_id": body.get("kind", "tool")}
+                    PACKAGES.append(item)
+                item["installed"] = True
+                self._json(200, {"api_version": 1, "result": "ok", "message": "установлено"})
+                return
+            if action == "remove":
+                if item:
+                    item["installed"] = False
+                self._json(200, {"api_version": 1, "result": "ok", "message": "удалено"})
+                return
+            if action in ("update", "rollback"):
+                if item:
+                    item["installed"] = True
+                self._json(200, {"api_version": 1, "result": "ok", "message": action})
+                return
+        if self.path.startswith("/api/schedules/"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            action = self.path.split("/api/schedules/", 1)[1].split("?", 1)[0]
+            if action == "create":
+                name = str(body.get("name") or "").strip()
+                prompt = str(body.get("prompt") or "").strip()
+                if not name or not prompt:
+                    self._json(400, {"code": "invalid", "message": "нужно имя и запрос", "hint": "заполните поля"})
+                    return
+                SCHEDULES.append({"id": name, "name": name, "prompt": prompt,
+                                  "every_s": int(body.get("every_s") or 3600), "active": bool(body.get("active", True)),
+                                  "next_ms": int(time.time() * 1000) + int(body.get("every_s") or 3600) * 1000})
+                self._json(200, {"api_version": 1, "result": "created", "name": name})
+                return
+            if action == "run-now":
+                self._json(200, {"api_version": 1, "accepted": True})
+                return
+            name = str(body.get("name") or body.get("id") or "")
+            item = next((s for s in SCHEDULES if s.get("name") == name or s.get("id") == name), None)
+            if action == "toggle":
+                if item:
+                    item["active"] = bool(body.get("active"))
+                self._json(200, {"api_version": 1, "result": "ok"})
+                return
+            if action == "remove":
+                SCHEDULES[:] = [s for s in SCHEDULES if s is not item]
+                self._json(200, {"api_version": 1, "result": "removed"})
+                return
+        if self.path.startswith("/api/services/"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            action = self.path.split("/api/services/", 1)[1].split("?", 1)[0]
+            name = str(body.get("name") or "")
+            item = next((s for s in SERVICES if s.get("name") == name), None)
+            if item:
+                if action == "stop": item["state"] = "stopped"
+                if action == "start": item["state"] = "running"
+                if action == "restart": item["state"] = "running"
+            self._json(200, {"api_version": 1, "result": "ok", "name": name, "state": item.get("state") if item else "unknown"})
+            return
+        if self.path.startswith("/api/agents/network"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            agent_id = str(body.get("id") or "")
+            network = body.get("network")
+            if not agent_id or not isinstance(network, list):
+                self._json(400, {"code": "invalid_request", "message": "нужен id и network", "hint": "передайте список host:port или *"})
+                return
+            entries = [str(x).strip() for x in network if str(x).strip()]
+            if "*" in entries or "*:*" in entries:
+                entries = ["*"]
+            AGENT_NETWORK[agent_id] = entries
+            self._json(200, {"api_version": 1, "id": agent_id, "network": entries,
+                             "source": "override", "restarted": False, "restart_required": False})
+            return
         if self.path.startswith("/api/access"):
             length = int(self.headers.get("Content-Length", "0"))
             request = json.loads(self.rfile.read(length) or b"{}")
-            body = json.dumps({"access": request.get("access", "workspace")}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            if request.get("access") == "full" and request.get("acknowledge") is not True:
+                self._json(400, {"code": "ack_required", "message": "полный доступ требует подтверждения",
+                                 "hint": "подтвердите риск в диалоге и повторите"})
+                return
+            self._json(200, {"api_version": 1, "access": request.get("access", "workspace")})
             return
         if self.path.startswith("/api/sessions/create"):
             global SESSION_COUNTER
@@ -356,6 +583,30 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/agui"):
             length = int(self.headers.get("Content-Length", "0"))
             request = json.loads(self.rfile.read(length) or b"{}")
+            if "cancel-me" in str(request.get("message", "")).lower():
+                session = str(request.get("session") or "ui-cancel")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                frames = [
+                    {"type": "RUN_STARTED", "threadId": session},
+                    {"type": "STEP_STARTED", "step": 1},
+                    {"type": "CUSTOM", "name": "harness.reasoning", "value": {"delta": "Жду остановки…"}},
+                ]
+                for event in frames:
+                    self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode())
+                    self.wfile.flush()
+                for _ in range(100):
+                    if session in CANCEL_FLAGS:
+                        break
+                    time.sleep(0.05)
+                CANCEL_FLAGS.discard(session)
+                for event in ({"type": "CUSTOM", "name": "harness.cancelled", "value": {"session": session}},
+                              {"type": "RUN_FINISHED", "result": {"answer": "", "steps": 1, "tokensIn": 0, "tokensOut": 0, "cancelled": True}}):
+                    self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode())
+                    self.wfile.flush()
+                return
             if "approval" in str(request.get("message", "")).lower():
                 events = [
                     {"type": "RUN_STARTED", "threadId": "s-ui-approval"},
@@ -384,6 +635,23 @@ class Handler(BaseHTTPRequestHandler):
                     {"type": "TEXT_MESSAGE_CONTENT", "delta": "Готово: план ниже"},
                     {"type": "RUN_FINISHED", "result": {"answer": "Готово: план ниже", "steps": 1, "tokensIn": 120, "tokensOut": 30}},
                 ]
+            elif "markdown" in str(request.get("message", "")).lower():
+                answer = ("MD-OK: **жирный** и `код`\n\n"
+                          "- пункт 1\n- пункт 2\n\n"
+                          "| A | B |\n|---|---|\n| 1 | 2 |\n\n"
+                          "[ссылка](https://example.com)")
+                events = [
+                    {"type": "RUN_STARTED", "threadId": "ui-markdown"},
+                    {"type": "STEP_STARTED", "step": 1},
+                    {"type": "CUSTOM", "name": "harness.reasoning", "value": {"delta": "Проверю markdown."}},
+                    {"type": "TOOL_CALL_START", "toolCallId": "md-1", "toolCallName": "fs.read"},
+                    {"type": "TOOL_CALL_ARGS", "toolCallId": "md-1", "delta": "{\"path\":\"/work/ok.txt\"}"},
+                    {"type": "TOOL_CALL_RESULT", "toolCallId": "md-1", "content": "ok", "isError": False},
+                    {"type": "TEXT_MESSAGE_CONTENT", "delta": ""},
+                    {"type": "TEXT_MESSAGE_CONTENT", "delta": "   "},
+                    {"type": "TEXT_MESSAGE_CONTENT", "delta": answer},
+                    {"type": "RUN_FINISHED", "result": {"answer": answer, "steps": 2, "tokensIn": 120, "tokensOut": 60}},
+                ]
             else:
                 events = [
                     {"type": "RUN_STARTED", "threadId": str(request.get("session") or "ui-test")},
@@ -403,6 +671,53 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if AUTH_TOKEN and self.path.startswith("/api/") and not self.path.startswith("/api/healthz"):
+            if not self._authorized():
+                self._json(401, {"code": "unauthorized", "message": "требуется вход", "hint": "откройте / и введите токен"})
+                return
+        if self.path.startswith("/api/sessions/stats"):
+            self._json(200, {"api_version": 1, "session": "ui-test", "profile": "local", "model": "qwen3-0.6b-local",
+                             "turns": 1, "steps": 1,
+                             "tokens": {"input": 120, "output": 30, "uncached_input": 100, "cache_read": 20, "cache_write": 0, "total": 150},
+                             "speed": {"output_tokens": 30, "decode_ms": 1200, "tokens_per_second": 25},
+                             "context": {"used_tokens": 150, "window_tokens": 8192, "percent": 1.83}})
+            return
+        if self.path.startswith("/api/sessions/goal"):
+            from urllib.parse import parse_qs, urlparse
+            query = parse_qs(urlparse(self.path).query)
+            session = (query.get("session") or ["ui-test"])[0]
+            self._json(200, {"api_version": 1, "goal": SESSION_GOALS.get(session)})
+            return
+        if self.path.startswith("/api/sessions/options"):
+            from urllib.parse import parse_qs, urlparse
+            query = parse_qs(urlparse(self.path).query)
+            session = (query.get("session") or ["ui-test"])[0]
+            options = SESSION_OPTIONS.get(session, {"effort": "", "team_enabled": False, "model": "local", "profile": "local"})
+            self._json(200, {"api_version": 1, "options": options, **options})
+            return
+        if self.path.startswith("/api/packages"):
+            self._json(200, {"api_version": 1, "packages": PACKAGES})
+            return
+        if self.path.startswith("/api/trust/status"):
+            self._json(200, {"api_version": 1, "status": TRUST_STATUS, **TRUST_STATUS})
+            return
+        if self.path.startswith("/api/schedules"):
+            self._json(200, {"api_version": 1, "schedules": SCHEDULES})
+            return
+        if self.path.startswith("/api/services/logs"):
+            self._json(200, {"api_version": 1, "name": "notes-web", "lines": "mock service log line", "truncated": False})
+            return
+        if self.path.startswith("/api/services"):
+            self._json(200, {"api_version": 1, "services": SERVICES, "app_services": SERVICES, "lifecycle": "read-only"})
+            return
+        if self.path.startswith("/api/audit/verify"):
+            self._json(200, {"api_version": 1, "ok": True})
+            return
+        if self.path.startswith("/api/ssh"):
+            self._json(200, {"api_version": 1, "sshd_state": "running",
+                             "authorized_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockUiKey example@host"],
+                             "instruction": "SSH key is installed with --ssh-key-file."})
+            return
         if self.path.startswith("/api/approvals/pending"):
             from urllib.parse import parse_qs, urlparse
             query = parse_qs(urlparse(self.path).query)
@@ -790,6 +1105,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path.startswith("/api/agents/network"):
+            from urllib.parse import parse_qs, urlparse
+            query = parse_qs(urlparse(self.path).query)
+            agent_id = (query.get("id") or [""])[0]
+            override = AGENT_NETWORK.get(agent_id)
+            self._json(200, {"api_version": 1, "id": agent_id,
+                             "network": override if override is not None else [],
+                             "manifest_network": [], "source": "override" if override is not None else "manifest",
+                             "global_allow_net": ["*"]})
+            return
         if self.path.startswith("/api/status"):
             body = json.dumps(_demo_status()).encode()
             self.send_response(200)
@@ -863,13 +1188,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global HTML, DEMO_SESSIONS, DEMO_APPS, DEMO_NOW_MS, SPAWNED, STOPPED, BOOT_READY_AFTER, SERVER_START
+    global HTML, DEMO_SESSIONS, DEMO_APPS, DEMO_NOW_MS, SPAWNED, STOPPED, BOOT_READY_AFTER, SERVER_START, AUTH_TOKEN
     parser = argparse.ArgumentParser()
     parser.add_argument("--html", default=str(HTML))
     parser.add_argument("--demo-sessions", action="store_true")
     parser.add_argument("--demo-apps", action="store_true")
     parser.add_argument("--boot-ready-after", type=float, default=0.0)
     parser.add_argument("--port", type=int, default=18091)
+    parser.add_argument("--auth-token", default="")
     args = parser.parse_args()
     HTML = Path(args.html)
     DEMO_SESSIONS = args.demo_sessions
@@ -878,6 +1204,7 @@ def main():
     SPAWNED.clear()
     STOPPED.clear()
     BOOT_READY_AFTER = args.boot_ready_after
+    AUTH_TOKEN = args.auth_token
     SERVER_START = time.monotonic()
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 

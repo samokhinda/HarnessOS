@@ -327,7 +327,33 @@ if [ -d "$REPO_ROOT/skills" ]; then
     cp -R "$REPO_ROOT/skills/." "$ROOTFS/usr/share/harness/skills/"
 fi
 mkdir -p "$ROOTFS/etc/harness/trust"
-install -m 0644 "$REPO_ROOT/image/agents/agent.pub" "$ROOTFS/etc/harness/trust/agent.pub"
+TRUST_DIR="${HARNESSOS_TRUST_DIR:-$REPO_ROOT/image/agents}"
+if [ "${HARNESSOS_PRODUCTION:-0}" = "1" ]; then
+    [ -n "${HARNESSOS_TRUST_DIR:-}" ] || die "production build requires HARNESSOS_TRUST_DIR"
+    "$REPO_ROOT/scripts/check-production-trust.sh" "$TRUST_DIR"
+fi
+for kind in agent tool runtime; do
+    install -m 0644 "$TRUST_DIR/$kind.pub" "$ROOTFS/etc/harness/trust/$kind.pub"
+done
+for extra in update.pub update-next.pub; do
+    [ -f "$TRUST_DIR/$extra" ] && install -m 0644 "$TRUST_DIR/$extra" "$ROOTFS/etc/harness/trust/$extra"
+done
+AGENT_SIGNING_SEED="${HARNESSOS_AGENT_SIGNING_SEED:-}"
+if [ "${HARNESSOS_PRODUCTION:-0}" = "1" ] && [ -z "$AGENT_SIGNING_SEED" ]; then
+    die "production build requires HARNESSOS_AGENT_SIGNING_SEED"
+fi
+if [ -n "$AGENT_SIGNING_SEED" ]; then
+    HARNESSCTL="$REPO_ROOT/target/release/harnessctl"
+    [ -x "$HARNESSCTL" ] || die "missing harnessctl for built-in manifest signing"
+    expected="$(tr -d '[:space:]' < "$ROOTFS/etc/harness/trust/agent.pub")"
+    actual="$("$HARNESSCTL" pkg pubkey --seed "$AGENT_SIGNING_SEED" | tr -d '[:space:]')"
+    [ "$expected" = "$actual" ] || die "HARNESSOS_AGENT_SIGNING_SEED does not match agent.pub"
+    mkdir -p "$ROOTFS/usr/share/harness/manifests"
+    "$HARNESSCTL" agent builtin-manifests "$ROOTFS/usr/share/harness/manifests" --seed "$AGENT_SIGNING_SEED" >/dev/null
+    log "installed production-signed built-in manifests"
+elif ! cmp -s "$TRUST_DIR/agent.pub" "$REPO_ROOT/image/agents/agent.pub"; then
+    die "non-dev agent.pub requires HARNESSOS_AGENT_SIGNING_SEED"
+fi
 mkdir -p "$ROOTFS/usr/share/harness"
 install -m 0644 "$REPO_ROOT/tests/agent/fixtures/demo-user.json" "$ROOTFS/usr/share/harness/demo-user.json"
 # Agent manifest template and the agent-forge skill are discoverable by the
