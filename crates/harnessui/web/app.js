@@ -2040,6 +2040,8 @@ function windowApprovalRequired(entry,v){
   const forSession=grantable?el('button','',I18N.t('Разрешить для сессии')):null;
   if(forSession)forSession.type='button';
   const feedback=el('div','approval-note'); feedback.setAttribute('role','status'); feedback.setAttribute('aria-live','polite');
+  let pollTimer=null; let pollBusy=false;
+  const stopPoll=()=>{if(pollTimer){clearInterval(pollTimer);pollTimer=null;}};
   const decide=async(allow,scope)=>{
     if(!session||!v.state_digest){
       windowChatNotice(entry,'err',I18N.t('Нет session/state_digest — обновите approval.'));
@@ -2048,17 +2050,50 @@ function windowApprovalRequired(entry,v){
     approve.disabled=true; deny.disabled=true; if(forSession)forSession.disabled=true;
     // The approval HTTP call resumes the agent through the tool and the next
     // model step, so show a live working state immediately: enable Stop, start
-    // the turn timer, and replace the "waiting" heading. Without this the card
-    // looked frozen until the whole continuation returned.
+    // the turn timer, remove the approve/deny buttons and poll the transcript
+    // for follow-up tool calls. Without this the approval card looked frozen
+    // until the whole continuation returned.
+    stopPoll();
     entry.chat.busy=true;
     updateWindowChatBusy(entry);
-    const headLabel=head.children&&head.children[1];
-    if(headLabel)headLabel.textContent=allow?I18N.t('Агент выполняет действие…'):I18N.t('Агент продолжает…');
-    card.classList.add('is-working');
     if(window.stage4WindowOnStart)window.stage4WindowOnStart(entry);
     if(window.stage4WindowOnToolStart)window.stage4WindowOnToolStart(entry,String(v.tool||'tool'));
-    feedback.textContent=allow?I18N.t('Подтверждение отправлено, агент выполняет действие…'):I18N.t('Отказ отправлен, агент продолжает…');
+    entry.chatApproval.replaceChildren(el('div','banner info',allow
+      ?I18N.t('Подтверждение принято. Агент выполняет действие…')
+      :I18N.t('Отказ принят. Агент продолжает…')));
+    // Capture a baseline before the agent can produce new transcript entries;
+    // polling then renders only events that happened after the decision.
+    let pollSeq=0;
+    const seen=new Set();
+    const pollEvents=async render=>{
+      if(pollBusy||(render&&!entry.chat.busy))return;
+      pollBusy=true;
+      try{
+        const r=await fetch('/api/sessions/events?id='+encodeURIComponent(entry.agent.id)+'&session='+encodeURIComponent(session)+'&limit=100',{cache:'no-store'});
+        if(!r.ok)return;
+        const data=await r.json();
+        for(const ev of (data.events||[])){
+          const signature=JSON.stringify(ev);
+          if(seen.has(signature))continue;
+          seen.add(signature);
+          if(!render)continue;
+          const type=ev.type||''; const d=ev.data||{};
+          if(type==='tool.call'){
+            renderWindowTranscriptEvent(entry,ev,'poll-'+(++pollSeq));
+            if(window.stage4WindowOnToolStart)window.stage4WindowOnToolStart(entry,String(d.tool||'tool'));
+          }else if(type==='tool.result'){
+            renderWindowTranscriptEvent(entry,ev,'poll-'+(++pollSeq));
+            if(window.stage4WindowOnReasoning)window.stage4WindowOnReasoning(entry);
+          }else if(type==='user.question'){
+            windowQuestionAnswer(entry,Object.assign({session},d));
+          }
+        }
+      }finally{pollBusy=false;}
+    };
+    const pollStarted=(async()=>{try{await pollEvents(false)}catch(_){} })();
     try{
+      await pollStarted;
+      pollTimer=setInterval(()=>{pollEvents(true).catch(()=>{})},900);
       const r=await fetch('/api/approvals',{
         method:'POST',
         headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},
@@ -2115,6 +2150,7 @@ function windowApprovalRequired(entry,v){
       if(window.stage4WindowOnEnd)window.stage4WindowOnEnd(entry,false);
       windowChatNotice(entry,'err',I18N.t('Не удалось ')+(allow?I18N.t('подтвердить'):I18N.t('отклонить'))+': '+err);
     }finally{
+      stopPoll();
       approve.disabled=false; deny.disabled=false; if(forSession)forSession.disabled=false;
     }
   };

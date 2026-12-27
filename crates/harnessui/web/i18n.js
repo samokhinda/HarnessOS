@@ -739,7 +739,9 @@
   "Модель не поддерживает уровни effort": "This model has no reasoning-effort levels",
   "Агент выполняет действие…": "The agent is executing the action…",
   "Агент продолжает…": "The agent is continuing…",
-  "Остановлено.": "Stopped."
+  "Остановлено.": "Stopped.",
+  "Подтверждение принято. Агент выполняет действие…": "Confirmation accepted. The agent is executing the action…",
+  "Отказ принят. Агент продолжает…": "Denial accepted. The agent is continuing…"
 
 };
 

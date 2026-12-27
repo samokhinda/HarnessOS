@@ -25,11 +25,10 @@ const path = require('path');
   await slot.locator('.approval-actions button.primary').click();
   await page.waitForFunction(() => {
     const w = document.querySelector('.agent-window[data-agent-id="a-assistant"]');
-    const card = w && w.querySelector('.approval-card');
+    const slot = w && w.querySelector('.agent-window-approval');
     const st = w && w.querySelector('.turn-status');
     const stop = w && w.querySelector('.agent-window-stop');
-    return card && !card.classList.contains('is-working') === false
-      && /выполняет|executing/i.test(card.textContent || '')
+    return slot && /выполняет|executing/i.test(slot.textContent || '')
       && st && !st.hidden && !st.querySelector('.turn-timer').hidden
       && stop && !stop.disabled;
   }, null, { timeout: 5000 });
