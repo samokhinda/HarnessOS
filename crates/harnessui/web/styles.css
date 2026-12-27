@@ -131,10 +131,10 @@ body[data-view="system"] .chat-view{display:none}
 .suggestion:hover{border-color:var(--accent);color:var(--accent)}
 
 .msg{display:flex;align-items:flex-start;gap:9px;max-width:min(820px,94%)}
-.msg::before{content:"H";display:grid;place-items:center;flex:0 0 26px;width:26px;height:26px;margin-top:2px;border-radius:50%;
-  border:1px solid var(--accent);background:var(--accent-soft);color:var(--accent);font:700 10px var(--mono)}
+.msg::before{content:"";display:block;flex:0 0 26px;width:26px;height:26px;margin-top:2px;border-radius:50%;
+  background:url("/logo-spin-frame.png") center/contain no-repeat;color:var(--accent);font:700 10px var(--mono)}
 .msg.user{align-self:flex-end;flex-direction:row-reverse;max-width:min(680px,88%)}
-.msg.user::before{content:"S";border-color:var(--border-strong);background:var(--raised);color:var(--muted)}
+.msg.user::before{content:"S";display:grid;place-items:center;border:1px solid var(--border-strong);background:var(--raised);color:var(--muted)}
 .bubble{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:9px 12px;
   white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.5}
 .msg.user .bubble{background:var(--raised);border-color:var(--border-strong)}
