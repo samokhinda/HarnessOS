@@ -1749,11 +1749,12 @@ impl AgentManager {
                 .registry
                 .get(parent)
                 .ok_or_else(|| format!("parent {parent} is not registered"))?;
-            if !updated
-                .spec
-                .capabilities
-                .is_subset_of(&parent_record.acb.caps)
-            {
+            let parent_caps = caps_with_effective_network(
+                &self.state_dir,
+                parent.as_str(),
+                &parent_record.acb.caps,
+            )?;
+            if !updated.spec.capabilities.is_subset_of(&parent_caps) {
                 return Err("updated capabilities exceed the parent agent capabilities".to_string());
             }
         }
@@ -3338,11 +3339,9 @@ impl AgentManager {
             .get(&parent)
             .cloned()
             .ok_or_else(|| format!("parent {parent} is not registered"))?;
-        if !manifest
-            .spec
-            .capabilities
-            .is_subset_of(&parent_record.acb.caps)
-        {
+        let parent_caps =
+            caps_with_effective_network(&self.state_dir, parent.as_str(), &parent_record.acb.caps)?;
+        if !manifest.spec.capabilities.is_subset_of(&parent_caps) {
             return Err("child caps are not a subset of parent caps".to_string());
         }
         let spawn_ok = parent_record
@@ -4768,6 +4767,25 @@ fn effective_network_override(
     }
 }
 
+/// Parent-side capability view used for delegation checks. The runtime
+/// network override (and the built-in wildcard default) is part of what the
+/// agent can delegate to child applications; otherwise the app-manager could
+/// never create a network-enabled app even though its own token has network.
+fn caps_with_effective_network(
+    state_root: &Path,
+    id: &str,
+    caps: &CapabilitySet,
+) -> Result<CapabilitySet, String> {
+    let manifest_has_network = caps
+        .as_slice()
+        .iter()
+        .any(|cap| matches!(cap, Capability::Net { .. }));
+    match effective_network_override(state_root, id, manifest_has_network)? {
+        Some(network) => Ok(replace_network_caps(caps, &network)),
+        None => Ok(caps.clone()),
+    }
+}
+
 fn replace_network_caps(caps: &CapabilitySet, network: &[Capability]) -> CapabilitySet {
     let mut items: Vec<Capability> = caps
         .as_slice()
@@ -6040,6 +6058,27 @@ mod tests {
         assert!(effective_network_override(&base, "a-app-manager", true)
             .unwrap()
             .is_none());
+        let parent_caps = CapabilitySet::new(vec![Capability::Tool {
+            name: "http.fetch".to_string(),
+        }]);
+        let delegated = caps_with_effective_network(&base, "a-app-manager", &parent_caps).unwrap();
+        assert!(delegated
+            .as_slice()
+            .iter()
+            .any(|cap| matches!(cap, Capability::Net { host, port: 0, .. } if host == "*")));
+        let child = Capability::Net {
+            host: "github.com".to_string(),
+            port: 443,
+            proto: harnessos_agent_core::cap::NetProto::Tcp,
+        };
+        assert!(child.covered_by(
+            &delegated
+                .as_slice()
+                .iter()
+                .find(|cap| matches!(cap, Capability::Net { .. }))
+                .unwrap()
+                .clone()
+        ));
         let _ = fs::remove_dir_all(&base);
     }
 
