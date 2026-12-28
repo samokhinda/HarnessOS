@@ -6046,9 +6046,13 @@ mod tests {
     #[test]
     fn package_agent_settings_are_saved_as_operator_override() {
         let base = std::env::temp_dir().join(format!("harness-override-test-{}", now_ms()));
-        let log_dir = base.join("log");
-        fs::create_dir_all(&log_dir).unwrap();
-        let mut manager = AgentManager::new_with_default(&base, &log_dir, "a-assistant").unwrap();
+        fs::create_dir_all(&base).unwrap();
+        // in_memory() keeps the test off the runtime paths: new_with_default
+        // creates the cap key under /run/harness, which an unprivileged CI
+        // runner cannot write.
+        let mut manager = AgentManager::in_memory();
+        manager.state_dir = base.clone();
+        manager.catalog_dir = base.join("manifests");
         let id = AgentId::parse("a-app-manager").unwrap();
         let before = manager.settings_json(&id).unwrap();
         assert_eq!(before["editable"], json!(false));
