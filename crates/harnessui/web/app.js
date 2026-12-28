@@ -4114,6 +4114,8 @@ function setSystemTab(name){
   const memory=$('sysMemoryPane'); if(memory)memory.hidden=name!=='memory';
   if(name==='memory')loadMemory();
   const packages=$('sysPackagesPane'); if(packages)packages.hidden=name!=='packages';
+  const dev=$('sysDevPane'); if(dev)dev.hidden=name!=='dev';
+  if(name==='dev'&&window.loadDevBuilds)window.loadDevBuilds();
   const skills=$('sysSkillsPane'); if(skills)skills.hidden=name!=='skills';
   if(name==='skills'&&window.loadSystemSkills)window.loadSystemSkills();
   const schedules=$('sysSchedulesPane'); if(schedules)schedules.hidden=name!=='schedules';
@@ -6738,6 +6740,36 @@ async function saveAgentSkills(){
 }
 if($('agentSkillsAll'))$('agentSkillsAll').addEventListener('change',ev=>agentSkillsRenderAll(!!ev.target.checked));
 if($('agentSkillsSave'))$('agentSkillsSave').addEventListener('click',saveAgentSkills);
+
+// ---------- developer build/sign/install status (audit) ----------
+async function loadDevBuilds(){
+  const box=$('devBuilds'), status=$('devStatus'); if(!box)return;
+  if(status)status.textContent=I18N.t('загрузка…');
+  try{
+    const r=await fetch('/api/audit?lines=200',{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    const rows=(Array.isArray(data.tail)?data.tail:[]).filter(ev=>{
+      const e=String(ev&&ev.event||ev&&ev.kind||''); const d=JSON.stringify(ev&&ev.detail||ev||{});
+      return /dev\.build|package\.sign|package\.install|agent\.policy/.test(e+' '+d);
+    }).slice(-40).reverse();
+    box.replaceChildren();
+    if(!rows.length){box.append(el('div','muted small',I18N.t('Событий сборки пока нет.')));}
+    rows.forEach(ev=>{
+      const d=ev.detail||{}; const e=String(ev.event||ev.kind||'event');
+      const row=el('div','filters');
+      const title=e+' · '+String(d.agent||d.id||d.kind||'')+' · '+String(d.name||d.path||'');
+      const ok=d.ok===undefined?(d.result==='installed'||d.result==='ok'||d.key_id?true:undefined):!!d.ok;
+      row.append(el('span','',title),el('span','pill '+(ok===false?'err':'ok'),ok===false?I18N.t('ошибка'):ok===true?I18N.t('ok'):''),el('span','muted small',new Date(Number(ev.ts||ev.timestamp||0)).toLocaleString()));
+      box.append(row);
+    });
+    if(status)status.textContent=I18N.t('события разработки');
+  }catch(e){
+    box.replaceChildren(el('div','err',I18N.t('Журнал разработки недоступен: ')+String(e&&e.message||e)));
+  }
+}
+if($('devRefresh'))$('devRefresh').addEventListener('click',loadDevBuilds);
+window.loadDevBuilds=loadDevBuilds;
 
 // ---------- system/user-managed skills ----------
 async function loadSystemSkills(){

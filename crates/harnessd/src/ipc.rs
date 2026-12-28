@@ -492,6 +492,102 @@ fn handle_line(line: &str, peer_uid: Option<u32>, state: &ControlState) -> Strin
                     "caller lacks dev.install capability".to_string(),
                 );
             }
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("install");
+            if action == "rollback" {
+                let Some(kind) = params.get("kind").and_then(Value::as_str) else {
+                    return error(
+                        id,
+                        -32602,
+                        "dev.install rollback requires params.kind".to_string(),
+                    );
+                };
+                let Some(name) = params.get("name").and_then(Value::as_str) else {
+                    return error(
+                        id,
+                        -32602,
+                        "dev.install rollback requires params.name".to_string(),
+                    );
+                };
+                if !matches!(kind, "tool" | "runtime") {
+                    return error(
+                        id,
+                        -32602,
+                        "dev.install rollback supports tool or runtime".to_string(),
+                    );
+                }
+                let state_root = match state.assistant.lock() {
+                    Ok(manager) => manager.state_root().to_path_buf(),
+                    Err(_) => return error(id, -32000, "agent manager lock poisoned".to_string()),
+                };
+                let policy = match developer::read_policy(&state_root, caller.as_str()) {
+                    Ok(policy) => policy,
+                    Err(err) => return error(id, -32000, err),
+                };
+                if !policy.can_install(kind) {
+                    return error(
+                        id,
+                        -32003,
+                        format!("installing kind '{kind}' is not enabled for this agent"),
+                    );
+                }
+                let result = if kind == "tool" {
+                    let binary = std::env::var("HARNESSOS_TOOLD_BIN")
+                        .unwrap_or_else(|_| "/usr/lib/harness/toold".to_string());
+                    match std::process::Command::new(&binary)
+                        .arg("rollback")
+                        .arg(name)
+                        .output()
+                    {
+                        Ok(output) if output.status.success() => Ok(json!({
+                            "kind": "tool",
+                            "name": name,
+                            "action": "rollback",
+                            "result": "ok",
+                            "output": String::from_utf8_lossy(&output.stdout).trim(),
+                        })),
+                        Ok(output) => Err(format!(
+                            "tool rollback failed: {}{}",
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        )),
+                        Err(err) => Err(format!("cannot run toold: {err}")),
+                    }
+                } else {
+                    match state.runtime.lock() {
+                        Ok(mut runtime) => runtime.rollback(name),
+                        Err(_) => Err("runtime manager lock poisoned".to_string()),
+                    }
+                    .map(|value| {
+                        json!({
+                            "kind": "runtime",
+                            "name": name,
+                            "action": "rollback",
+                            "result": value,
+                        })
+                    })
+                };
+                return match result {
+                    Ok(value) => {
+                        if let Ok(manager) = state.assistant.lock() {
+                            let _ = manager.audit_event(
+                                "package",
+                                "package.rollback",
+                                json!({
+                                    "agent": caller.as_str(),
+                                    "kind": kind,
+                                    "name": name,
+                                    "result": "ok",
+                                }),
+                            );
+                        }
+                        ok(id, value)
+                    }
+                    Err(err) => error(id, -32000, err),
+                };
+            }
             let Some(path) = params.get("path").and_then(Value::as_str) else {
                 return error(id, -32602, "dev.install requires params.path".to_string());
             };

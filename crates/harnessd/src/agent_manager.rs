@@ -6368,6 +6368,31 @@ mod tests {
         );
         assert_eq!(validate_skill_list(&["*".to_string()]).unwrap(), vec!["*"]);
         assert!(validate_skill_list(&["bad/skill".to_string()]).is_err());
+
+        // Developer policy MCP catalog is the only source of MCP grants for
+        // independent applications; unrelated servers stay denied.
+        crate::developer::write_policy(
+            &base,
+            "a-app-manager",
+            &crate::developer::DeveloperPolicy {
+                developer: true,
+                mcp_servers: vec!["mcp-demo".to_string()],
+                ..crate::developer::DeveloperPolicy::default()
+            },
+        )
+        .unwrap();
+        let parent = CapabilitySet::new(vec![Capability::Tool {
+            name: "http.fetch".to_string(),
+        }]);
+        let with_mcp = caps_with_developer_grants(&base, "a-app-manager", &parent).unwrap();
+        let allowed = CapabilitySet::new(vec![Capability::Tool {
+            name: "mcp.mcp-demo.weather".to_string(),
+        }]);
+        assert!(allowed.is_subset_of(&with_mcp));
+        let denied = CapabilitySet::new(vec![Capability::Tool {
+            name: "mcp.other.tool".to_string(),
+        }]);
+        assert!(!denied.is_subset_of(&with_mcp));
         let _ = fs::remove_dir_all(&base);
     }
 

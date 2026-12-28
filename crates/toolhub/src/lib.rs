@@ -886,9 +886,9 @@ pub const DEFINITIONS: &[ToolDefinition] = &[
     },
     ToolDefinition {
         name: "dev.install",
-        description: "Install a signed tool, runtime or independent application bundle from /work into user-scope /var/lib/harness. Requires developer policy and approval.",
-        keywords: &["установить", "приложение", "install", "package", "developer", "runtime", "tool"],
-        input_schema: r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}"#,
+        description: "Install (or rollback by name) a signed tool, runtime or independent application bundle under /work in user-scope /var/lib/harness. Requires developer policy and approval.",
+        keywords: &["установить", "приложение", "install", "package", "developer", "runtime", "tool", "rollback", "откат"],
+        input_schema: r#"{"type":"object","properties":{"path":{"type":"string"},"action":{"enum":["install","rollback"]},"kind":{"enum":["agent","tool","runtime"]},"name":{"type":"string"}},"additionalProperties":false}"#,
         output_schema: None,
         permissions: P_WORK,
         requires_approval: true,

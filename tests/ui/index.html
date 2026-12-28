@@ -186,6 +186,7 @@
                   <button type="button" class="sys-tab" id="sysTabSysAgents" role="tab" aria-selected="false" aria-controls="sysSysAgentsPane" data-sys-tab="sysagents" tabindex="-1">Системные агенты</button>
                   <button type="button" class="sys-tab" id="sysTabCatalog" role="tab" aria-selected="false" aria-controls="sysCatalogPane" data-sys-tab="catalog" tabindex="-1">Каталог</button>
                   <button type="button" class="sys-tab" id="sysTabPackages" role="tab" aria-selected="false" aria-controls="sysPackagesPane" data-sys-tab="packages" tabindex="-1">Пакеты</button>
+                  <button type="button" class="sys-tab" id="sysTabDev" role="tab" aria-selected="false" aria-controls="sysDevPane" data-sys-tab="dev" tabindex="-1">Разработка</button>
                   <button type="button" class="sys-tab" id="sysTabSkills" role="tab" aria-selected="false" aria-controls="sysSkillsPane" data-sys-tab="skills" tabindex="-1">Навыки</button>
                   <button type="button" class="sys-tab" id="sysTabSchedules" role="tab" aria-selected="false" aria-controls="sysSchedulesPane" data-sys-tab="schedules" tabindex="-1">Расписания</button>
                   <button type="button" class="sys-tab" id="sysTabDiagnostics" role="tab" aria-selected="false" aria-controls="sysDiagnosticsPane" data-sys-tab="diagnostics" tabindex="-1">Диагностика</button>
@@ -259,6 +260,11 @@
                 <div id="packages" class="sys-scroll"><div class="muted">loading…</div></div>
                 <div id="packagesTrust" class="muted small"></div>
                 <div id="packagesStatus" class="muted small" role="status"></div>
+              </div>
+              <div id="sysDevPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabDev" hidden>
+                <div class="filters"><span class="muted small">сборка, подпись и установка пакетов (audit)</span><span class="top-spacer"></span><button type="button" id="devRefresh" class="mini">обновить</button></div>
+                <div id="devBuilds" class="sys-scroll"><div class="muted">loading…</div></div>
+                <div id="devStatus" class="muted small" role="status"></div>
               </div>
               <div id="sysSkillsPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabSkills" hidden>
                 <div class="filters"><span class="muted small">пользовательские навыки в /var/lib/harness/skills</span><span class="top-spacer"></span><button type="button" id="skillsRefresh" class="mini">обновить</button></div>

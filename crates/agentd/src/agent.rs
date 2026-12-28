@@ -6644,6 +6644,9 @@ impl Agent {
                 "dev.install",
                 json!({
                     "path": arguments.get("path"),
+                    "action": arguments.get("action"),
+                    "kind": arguments.get("kind"),
+                    "name": arguments.get("name"),
                     "agent_token": token
                 }),
             ),

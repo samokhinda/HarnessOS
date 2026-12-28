@@ -781,7 +781,12 @@
   "Имя навыка": "Skill name",
   "Описание навыка": "Skill description",
   "Содержимое навыка": "Skill content",
-  "Full Access · Developer": "Full Access · Developer"
+  "Full Access · Developer": "Full Access · Developer",
+  "сборка, подпись и установка пакетов (audit)": "build, sign and install events (audit)",
+  "Событий сборки пока нет.": "No build events yet.",
+  "ok": "ok",
+  "события разработки": "developer events",
+  "Журнал разработки недоступен: ": "Developer log unavailable: "
 
 };
 
