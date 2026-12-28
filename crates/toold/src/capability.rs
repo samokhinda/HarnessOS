@@ -44,13 +44,16 @@ impl FileCapability for NativeFiles {
 impl NativeFiles {
     /// Dispatch a file/schedule tool with the verified agent identity so that
     /// schedule ownership can be scoped per agent.
-    pub fn call_with_agent(
+    /// Dispatch with the verified agent identity and optional skill allowlist
+    /// from the capability token. `None` keeps the legacy "all skills" view.
+    pub fn call_with_agent_skills(
         &self,
         name: &str,
         arguments: &Value,
         agent: &str,
+        skills: Option<&[String]>,
     ) -> Result<String, String> {
-        crate::filetools::handle_with_agent(name, arguments, agent)
+        crate::filetools::handle_with_agent_skills(name, arguments, agent, skills)
     }
 }
 

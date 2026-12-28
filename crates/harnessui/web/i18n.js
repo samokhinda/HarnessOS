@@ -744,7 +744,17 @@
   "Отказ принят. Агент продолжает…": "Denial accepted. The agent is continuing…",
   "Работа агента": "Agent activity",
   "Анализ запроса": "Analyzing request",
-  "Выполняю ": "Running "
+  "Выполняю ": "Running ",
+  "Навыки агента": "Agent skills",
+  "Отметьте навыки, которые агент может загрузить. Навыки — это только инструкции: они не выдают новые инструменты, сеть или capabilities.": "Select skills the agent may load. Skills are instructions only: they never grant new tools, network or capabilities.",
+  "все навыки (*)": "all skills (*)",
+  "применить навыки": "apply skills",
+  "Навыки не найдены.": "No skills found.",
+  "Не удалось загрузить навыки: ": "Failed to load skills: ",
+  "Навыки сохранены: ": "Skills saved: ",
+  "нет навыков": "no skills",
+  "Ошибка навыков: ": "Skills error: ",
+  " · перезапущен": " · restarted"
 
 };
 

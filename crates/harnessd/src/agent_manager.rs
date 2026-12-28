@@ -1415,6 +1415,82 @@ impl AgentManager {
 
     /// Full manifest view for the operator settings dialog. Built-in and
     /// package agents are returned for reading but marked not editable.
+    /// Restart a running agent after a root-owned policy override changed so
+    /// the freshly minted capability token carries the new grants.
+    fn restart_after_policy_change(
+        &mut self,
+        id: &AgentId,
+        manifest: &AgentManifest,
+    ) -> (bool, Option<String>) {
+        if !self.processes.contains_key(id) {
+            return (false, None);
+        }
+        match self.restart_agent(id) {
+            Ok(()) => (true, None),
+            Err(err) if err.contains("has no parent") => {
+                let name = manifest.metadata.name.clone();
+                match self
+                    .stop_agent(id)
+                    .and_then(|_| self.spawn_top_level(&name).map(|_| ()))
+                {
+                    Ok(()) => (true, None),
+                    Err(err) => (false, Some(err)),
+                }
+            }
+            Err(err) => (false, Some(err)),
+        }
+    }
+
+    /// Per-agent skill allowlist and available skill catalog for settings UI.
+    pub fn skills_get(&self, id: &AgentId) -> Result<Value, String> {
+        let _ = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        let (skills, source) = match read_skills_policy(&self.state_dir, id.as_str())? {
+            Some(skills) => (skills, "override"),
+            None => (vec!["*".to_string()], "default"),
+        };
+        Ok(json!({
+            "id": id.as_str(),
+            "skills": skills,
+            "source": source,
+            "available": available_skills(),
+        }))
+    }
+
+    /// Set the per-agent skill allowlist. An empty list hides every skill;
+    /// `["*"]` allows all. Skills never widen capabilities, so the manifest is
+    /// not modified; a running agent is restarted to receive a fresh token.
+    pub fn skills_set(&mut self, id: &AgentId, skills: &[String]) -> Result<Value, String> {
+        let manifest = self
+            .manifest_for(id)?
+            .ok_or_else(|| format!("unknown agent {id}"))?;
+        let canonical = validate_skill_list(skills)?;
+        write_skills_policy(&self.state_dir, id.as_str(), &canonical)?;
+        let was_running = self.processes.contains_key(id);
+        let (restarted, restart_error) = self.restart_after_policy_change(id, &manifest);
+        let restart_required = was_running && !restarted;
+        self.audit(
+            "agent",
+            "agent.skills",
+            json!({
+                "id": id.as_str(),
+                "skills": canonical,
+                "restarted": restarted,
+                "restart_required": restart_required,
+                "restart_error": restart_error,
+            }),
+        );
+        Ok(json!({
+            "id": id.as_str(),
+            "skills": canonical,
+            "source": "override",
+            "restarted": restarted,
+            "restart_required": restart_required,
+            "restart_error": restart_error,
+        }))
+    }
+
     /// Effective per-agent network allowlist plus its source. A root-owned
     /// operator override (`state/agent-network/<id>.json`) wins over the signed
     /// manifest network capabilities, so built-in/package agents can be granted
@@ -1454,26 +1530,7 @@ impl AgentManager {
         let canonical: Vec<String> = caps.iter().filter_map(network_entry).collect();
         write_network_override(&self.state_dir, id.as_str(), &canonical)?;
         let was_running = self.processes.contains_key(id);
-        let mut restarted = false;
-        let mut restart_error = None;
-        if was_running {
-            match self.restart_agent(id) {
-                Ok(()) => restarted = true,
-                Err(err) if err.contains("has no parent") => {
-                    // Top-level built-ins (e.g. a-app-manager) cannot use the
-                    // worker restart path; stop and spawn them as root again.
-                    let name = manifest.metadata.name.clone();
-                    match self
-                        .stop_agent(id)
-                        .and_then(|_| self.spawn_top_level(&name).map(|_| ()))
-                    {
-                        Ok(()) => restarted = true,
-                        Err(err) => restart_error = Some(err),
-                    }
-                }
-                Err(err) => restart_error = Some(err),
-            }
-        }
+        let (restarted, restart_error) = self.restart_after_policy_change(id, &manifest);
         self.audit(
             "agent",
             "agent.network",
@@ -4786,6 +4843,125 @@ fn caps_with_effective_network(
     }
 }
 
+fn skill_name_valid(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn validate_skill_list(skills: &[String]) -> Result<Vec<String>, String> {
+    if skills.len() > 64 {
+        return Err("too many skills (max 64)".to_string());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for raw in skills {
+        let name = raw.trim();
+        if name == "*" {
+            return Ok(vec!["*".to_string()]);
+        }
+        if !skill_name_valid(name) {
+            return Err(format!("invalid skill name '{raw}'"));
+        }
+        if !out.iter().any(|existing| existing == name) {
+            out.push(name.to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn skills_policy_path(state_root: &Path, id: &str) -> PathBuf {
+    state_root.join("agent-skills").join(format!("{id}.json"))
+}
+
+fn read_skills_policy(state_root: &Path, id: &str) -> Result<Option<Vec<String>>, String> {
+    let path = skills_policy_path(state_root, id);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text =
+        fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|err| format!("parse {}: {err}", path.display()))?;
+    let entries = value
+        .get("skills")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{}: missing skills array", path.display()))?;
+    let mut list = Vec::new();
+    for entry in entries {
+        list.push(
+            entry
+                .as_str()
+                .ok_or_else(|| format!("{}: skill entries must be strings", path.display()))?
+                .to_string(),
+        );
+    }
+    validate_skill_list(&list).map(Some)
+}
+
+fn write_skills_policy(state_root: &Path, id: &str, skills: &[String]) -> Result<(), String> {
+    let dir = state_root.join("agent-skills");
+    fs::create_dir_all(&dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+    let path = dir.join(format!("{id}.json"));
+    let tmp = dir.join(format!(".{id}.json.tmp"));
+    let body = json!({"skills": skills}).to_string();
+    fs::write(&tmp, body).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+        .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
+    fs::rename(&tmp, &path).map_err(|err| format!("rename {}: {err}", path.display()))?;
+    Ok(())
+}
+
+fn skill_description(text: &str) -> String {
+    let Some(rest) = text.strip_prefix("---") else {
+        return String::new();
+    };
+    let Some(end) = rest.find("\n---") else {
+        return String::new();
+    };
+    for line in rest[..end].lines() {
+        if let Some(value) = line.strip_prefix("description:") {
+            return value
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
+        }
+    }
+    String::new()
+}
+
+fn available_skills() -> Vec<Value> {
+    let mut names: Vec<(String, String)> = Vec::new();
+    for root in ["/usr/share/harness/skills", "/work/.harness/skills"] {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let Ok(text) = fs::read_to_string(dir.join("SKILL.md")) else {
+                continue;
+            };
+            let name = dir
+                .file_name()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if !skill_name_valid(&name) {
+                continue;
+            }
+            if !names.iter().any(|(existing, _)| existing == &name) {
+                names.push((name, skill_description(&text)));
+            }
+        }
+    }
+    names.sort_by(|left, right| left.0.cmp(&right.0));
+    names
+        .into_iter()
+        .map(|(name, description)| json!({"name": name, "description": description}))
+        .collect()
+}
+
 fn replace_network_caps(caps: &CapabilitySet, network: &[Capability]) -> CapabilitySet {
     let mut items: Vec<Capability> = caps
         .as_slice()
@@ -4818,13 +4994,15 @@ fn write_agent_token(
     {
         caps = replace_network_caps(&caps, &network);
     }
+    let skills = read_skills_policy(state_root, acb.id.as_str())?;
     let payload = CapabilityToken::new(
         acb.id.as_str(),
         acb.generation.get(),
         now_ms() + 86_400_000,
         caps,
     )
-    .map_err(|err| err.to_string())?;
+    .map_err(|err| err.to_string())?
+    .with_skills(skills)?;
     // HMAC-sign the final payload: the widened cap set is covered by the
     // signature, so brokers accept it without trusting the file on disk.
     let encoded = mint(key, &payload)?;
@@ -6079,6 +6257,29 @@ mod tests {
                 .unwrap()
                 .clone()
         ));
+
+        // Skills policy: absent means all; explicit list filters; empty hides.
+        assert!(read_skills_policy(&base, "a-assistant").unwrap().is_none());
+        write_skills_policy(
+            &base,
+            "a-assistant",
+            &[
+                "harnessos-basics".to_string(),
+                "harnessos-app-manager".to_string(),
+            ],
+        )
+        .unwrap();
+        let stored = read_skills_policy(&base, "a-assistant")
+            .unwrap()
+            .expect("skills override");
+        assert_eq!(stored, vec!["harnessos-basics", "harnessos-app-manager"]);
+        write_skills_policy(&base, "a-assistant", &[]).unwrap();
+        assert_eq!(
+            read_skills_policy(&base, "a-assistant").unwrap(),
+            Some(Vec::new())
+        );
+        assert_eq!(validate_skill_list(&["*".to_string()]).unwrap(), vec!["*"]);
+        assert!(validate_skill_list(&["bad/skill".to_string()]).is_err());
         let _ = fs::remove_dir_all(&base);
     }
 

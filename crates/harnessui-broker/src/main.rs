@@ -510,6 +510,34 @@ fn handle_line(line: &str) -> String {
             }
             Err(err) => error(id, -32000, err),
         },
+        "agent.skills.get" => match control_params(
+            "agent.skills.get",
+            request.get("params").cloned().unwrap_or_else(|| json!({})),
+            std::time::Duration::from_secs(15),
+        ) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "agent.skills.set" => match control_params(
+            "agent.skills.set",
+            request.get("params").cloned().unwrap_or_else(|| json!({})),
+            std::time::Duration::from_secs(30),
+        ) {
+            Ok(value) => {
+                if let Ok(audit) = harnessos_audit::AuditLog::open(Path::new(AUDIT_LOG)) {
+                    let _ = audit.append(
+                        "ui",
+                        "ui.agent_skills",
+                        json!({
+                            "id": value.get("id").cloned().unwrap_or(Value::Null),
+                            "skills": value.get("skills").cloned().unwrap_or(Value::Null),
+                        }),
+                    );
+                }
+                ok(id, value)
+            }
+            Err(err) => error(id, -32000, err),
+        },
         "agent.update" => agent_mutate(id, "agent.update", request.get("params")),
         "agent.tools" => {
             match control_params("agent.tools", json!({}), std::time::Duration::from_secs(15)) {

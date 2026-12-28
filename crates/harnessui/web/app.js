@@ -5782,6 +5782,7 @@ async function openAgentEdit(id){
     $('agentEditToolCalls').value=String((spec.resources&&spec.resources.tool_calls)||50);
     fillAgentEditTools(manifest,data,toolsEditable,!localEditable&&toolsEditable);
     loadAgentNetwork(id);
+    loadAgentSkills(id);
   }catch(e){
     $('agentEditMeta').textContent=I18N.t('Не удалось загрузить настройки: ')+e;
   }
@@ -6615,6 +6616,77 @@ if($('agentEditNetwork'))$('agentEditNetwork').addEventListener('input',()=>{
   if(all&&all.checked)all.checked=false;
 });
 if($('agentEditNetworkSave'))$('agentEditNetworkSave').addEventListener('click',saveAgentNetwork);
+
+// ---------- per-agent skill allowlist ----------
+let agentSkillsLoadedId='';
+function agentSkillError(e){return String(e&&e.message||e);}
+function agentSkillsRenderAll(allChecked){
+  const list=$('agentSkillsList'); if(!list)return;
+  list.querySelectorAll('input[type=checkbox][data-skill-name]').forEach(box=>{
+    if(allChecked)box.checked=true;
+    box.disabled=!!allChecked;
+  });
+}
+async function loadAgentSkills(id){
+  const list=$('agentSkillsList'), all=$('agentSkillsAll'), status=$('agentSkillsStatus');
+  if(!list||!status)return;
+  agentSkillsLoadedId=id;
+  status.textContent=I18N.t('загрузка…');
+  try{
+    const r=await fetch('/api/agents/skills?id='+encodeURIComponent(id),{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    if(agentSkillsLoadedId!==id||!$('agentEditOverlay')||$('agentEditOverlay').hidden)return;
+    const selected=Array.isArray(data.skills)?data.skills:['*'];
+    const wildcard=selected.includes('*');
+    const available=Array.isArray(data.available)?data.available:[];
+    if(all)all.checked=wildcard;
+    list.replaceChildren();
+    if(!available.length){list.append(el('span','muted small',I18N.t('Навыки не найдены.')));}
+    available.forEach(skill=>{
+      const name=String(skill&&skill.name||'');
+      if(!name)return;
+      const label=el('label','check');
+      if(skill&&skill.description)label.title=String(skill.description);
+      const box=el('input'); box.type='checkbox'; box.value=name; box.dataset.skillName=name;
+      box.checked=wildcard||selected.includes(name);
+      box.disabled=wildcard;
+      label.append(box,el('span','',name));
+      list.append(label);
+    });
+    const source=String(data.source||'');
+    status.textContent=I18N.t('источник: ')+(source==='default'?I18N.t('по умолчанию'):source);
+  }catch(e){
+    list.replaceChildren(el('span','err',I18N.t('Не удалось загрузить навыки: ')+agentSkillError(e)));
+    status.textContent='';
+  }
+}
+async function saveAgentSkills(){
+  const id=currentAgentEditId; if(!id)return;
+  const list=$('agentSkillsList'), all=$('agentSkillsAll'), status=$('agentSkillsStatus'), save=$('agentSkillsSave');
+  if(!list||!status)return;
+  let skills;
+  if(all&&all.checked){skills=['*'];}
+  else{
+    skills=[...list.querySelectorAll('input[type=checkbox][data-skill-name]')].filter(box=>box.checked).map(box=>box.value);
+  }
+  status.textContent=I18N.t('сохранение…');
+  if(save)save.disabled=true;
+  try{
+    const r=await fetch('/api/agents/skills',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({id,skills})});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    const suffix=data.restarted?I18N.t(' · перезапущен'):(data.restart_required?I18N.t(' · перезапустите агента для применения'):'');
+    const msg=I18N.t('Навыки сохранены: ')+((data.skills||[]).join(', ')||I18N.t('нет навыков'))+suffix+(data.restart_error?I18N.t(' · ')+data.restart_error:'');
+    await loadAgentSkills(id);
+    status.textContent=msg;
+    if(data.restarted){try{load();}catch(_){/* ignore */}}
+  }catch(e){
+    status.textContent=I18N.t('Ошибка навыков: ')+agentSkillError(e);
+  }finally{if(save)save.disabled=false;}
+}
+if($('agentSkillsAll'))$('agentSkillsAll').addEventListener('change',ev=>agentSkillsRenderAll(!!ev.target.checked));
+if($('agentSkillsSave'))$('agentSkillsSave').addEventListener('click',saveAgentSkills);
 
 /* ================= Stage 4: login, chat parity, admin views ================= */
 (function(){

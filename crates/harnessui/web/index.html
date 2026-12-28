@@ -519,6 +519,16 @@
     </div>
     <div id="agentEditNetworkStatus" class="muted small" role="status"></div>
   </section>
+  <section class="settings-section" aria-labelledby="agentSkillsTitle">
+    <h3 id="agentSkillsTitle">Навыки агента</h3>
+    <p class="muted small">Отметьте навыки, которые агент может загрузить. Навыки — это только инструкции: они не выдают новые инструменты, сеть или capabilities.</p>
+    <div id="agentSkillsList" class="tool-groups"><span class="muted small">загрузка…</span></div>
+    <div class="filters">
+      <label class="check"><input type="checkbox" id="agentSkillsAll"> все навыки (*)</label>
+      <button type="button" id="agentSkillsSave" class="mini primary">применить навыки</button>
+    </div>
+    <div id="agentSkillsStatus" class="muted small" role="status"></div>
+  </section>
   <form id="agentEditForm" class="model-form">
     <div class="model-grid">
       <label>Модель по умолчанию<select id="agentEditModel"></select></label>

@@ -209,6 +209,17 @@ const assert = (condition, message) => { if (!condition) fail(message); };
     const s = document.querySelector('#agentEditNetworkStatus');
     return s && /:\s*\*|: \*/.test(s.textContent || '');
   }, null, { timeout: 5000 });
+  // Per-agent skill allowlist: only selected skills survive skill.list/skill.
+  await page.waitForSelector('#agentSkillsList input[data-skill-name]', { timeout: 5000 });
+  assert(await page.locator('#agentSkillsAll').isChecked(), 'default skill allowlist should be *');
+  await page.uncheck('#agentSkillsAll');
+  await page.locator('#agentSkillsList input[data-skill-name]').evaluateAll((boxes) => boxes.forEach((box) => { box.checked = box.value === 'harnessos-basics'; }));
+  await page.click('#agentSkillsSave');
+  await page.waitForFunction(() => {
+    const s = document.querySelector('#agentSkillsStatus');
+    return s && /Навыки сохранены|Skills saved/.test(s.textContent || '');
+  }, null, { timeout: 5000 });
+  assert((await page.locator('#agentSkillsStatus').innerText()).includes('harnessos-basics'), 'saved skill missing');
   // A manifest without an explicit window block must not be saved as
   // chat=false/sidebar=false: that made the Assistant window empty.
   assert(await page.locator('#agentEditChat').isChecked(), 'assistant chat window must default to on');

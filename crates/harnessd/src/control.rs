@@ -1072,6 +1072,75 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 )),
             }
         }
+        "agent.skills.get" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.skills.get requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            match state.assistant.lock() {
+                Ok(manager) => match manager.skills_get(&agent_id) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32004, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
+        "agent.skills.set" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(agent_id) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.skills.set requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Some(entries) = params.get("skills").and_then(Value::as_array) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.skills.set requires params.skills array".to_string(),
+                ));
+            };
+            let mut skills: Vec<String> = Vec::new();
+            for entry in entries {
+                let Some(text) = entry.as_str() else {
+                    return reply(error(
+                        id,
+                        -32602,
+                        "agent.skills.set entries must be strings".to_string(),
+                    ));
+                };
+                skills.push(text.to_string());
+            }
+            match state.assistant.lock() {
+                Ok(mut manager) => match manager.skills_set(&agent_id, &skills) {
+                    Ok(value) => reply(ok(id, value)),
+                    Err(err) => reply(error(id, -32000, err)),
+                },
+                Err(_) => reply(error(
+                    id,
+                    -32000,
+                    "assistant registry lock poisoned".to_string(),
+                )),
+            }
+        }
         "agent.pinned" | "agent.pin" => {
             let Some(agent_id) = request
                 .get("params")

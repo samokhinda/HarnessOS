@@ -1188,7 +1188,14 @@ fn parse_skill_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn skill_list() -> Result<String, String> {
+fn skill_allowed(allowed: Option<&[String]>, name: &str) -> bool {
+    match allowed {
+        None => true,
+        Some(list) => list.iter().any(|entry| entry == "*" || entry == name),
+    }
+}
+
+fn skill_list(allowed: Option<&[String]>) -> Result<String, String> {
     let mut skills = Vec::new();
     for root in SKILL_ROOTS {
         let Ok(entries) = fs::read_dir(root) else {
@@ -1201,6 +1208,9 @@ fn skill_list() -> Result<String, String> {
             };
             let (name, description, tools, groups, _) = parse_skill(&text);
             let name = name.unwrap_or_else(|| entry.file_name().to_string_lossy().into_owned());
+            if !skill_allowed(allowed, &name) {
+                continue;
+            }
             skills.push(json!({
                 "name": name,
                 "description": description.unwrap_or_default(),
@@ -1213,12 +1223,15 @@ fn skill_list() -> Result<String, String> {
     Ok(json!({ "skills": skills }).to_string())
 }
 
-fn skill_load(arguments: &Value) -> Result<String, String> {
+fn skill_load(arguments: &Value, allowed: Option<&[String]>) -> Result<String, String> {
     let name = arguments
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| "skill requires 'name'".to_string())?;
     let name = skill_name(name)?;
+    if !skill_allowed(allowed, name) {
+        return Err(format!("skill '{name}' is not enabled for this agent"));
+    }
     for root in SKILL_ROOTS {
         let path = Path::new(root).join(name).join("SKILL.md");
         let Ok(text) = fs::read_to_string(&path) else {
@@ -1338,6 +1351,15 @@ pub fn handle(name: &str, arguments: &Value) -> Result<String, String> {
 }
 
 pub fn handle_with_agent(name: &str, arguments: &Value, agent: &str) -> Result<String, String> {
+    handle_with_agent_skills(name, arguments, agent, None)
+}
+
+pub fn handle_with_agent_skills(
+    name: &str,
+    arguments: &Value,
+    agent: &str,
+    skills: Option<&[String]>,
+) -> Result<String, String> {
     match name {
         "fs.read" => fs_read(arguments),
         "fs.write" => fs_write(arguments),
@@ -1350,8 +1372,8 @@ pub fn handle_with_agent(name: &str, arguments: &Value, agent: &str) -> Result<S
         "memory.write" => memory_write(arguments),
         "memory.read" => memory_read(arguments),
         "pkg.list" => pkg_list(arguments),
-        "skill.list" => skill_list(),
-        "skill" => skill_load(arguments),
+        "skill.list" => skill_list(skills),
+        "skill" => skill_load(arguments, skills),
         "team.read" => team_read(),
         "team.write" => team_write(arguments),
         "security.status" => security_status(),
@@ -1375,6 +1397,16 @@ mod tests {
         assert!(glob_match(b"**/*.rs", b"src/main.rs"));
         assert!(!glob_match(b"*.rs", b"main.c"));
         assert!(glob_match(b"a?c", b"abc"));
+    }
+
+    #[test]
+    fn skill_allowlist_filters_exact_and_wildcard() {
+        assert!(skill_allowed(None, "anything"));
+        assert!(skill_allowed(Some(&["*".to_string()]), "anything"));
+        let list = vec!["harnessos-basics".to_string()];
+        assert!(skill_allowed(Some(&list), "harnessos-basics"));
+        assert!(!skill_allowed(Some(&list), "harnessos-app-manager"));
+        assert!(!skill_allowed(Some(&[]), "harnessos-basics"));
     }
 
     #[test]

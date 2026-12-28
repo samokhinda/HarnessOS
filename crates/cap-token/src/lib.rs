@@ -24,6 +24,11 @@ pub struct CapabilityToken {
     pub generation: u64,
     pub expires_ms: u64,
     pub caps: CapabilitySet,
+    /// Optional per-agent skill allowlist. `None` preserves the legacy
+    /// behaviour (all skills visible); `Some(["*"])` explicitly allows all;
+    /// `Some([])` hides every skill. Skills are instructions only and never
+    /// widen the capability set.
+    pub skills: Option<Vec<String>>,
 }
 
 impl CapabilityToken {
@@ -38,9 +43,24 @@ impl CapabilityToken {
             generation,
             expires_ms,
             caps,
+            skills: None,
         };
         token.validate()?;
         Ok(token)
+    }
+
+    /// Attach an optional skill allowlist and re-validate the token.
+    pub fn with_skills(mut self, skills: Option<Vec<String>>) -> Result<Self, String> {
+        self.skills = skills;
+        self.validate()?;
+        Ok(self)
+    }
+
+    pub fn allows_skill(&self, name: &str) -> bool {
+        match self.skills.as_deref() {
+            None => true,
+            Some(list) => list.iter().any(|entry| entry == "*" || entry == name),
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -51,16 +71,38 @@ impl CapabilityToken {
             return Err("token must have an expiry".to_string());
         }
         self.caps.validate().map_err(|err| err.to_string())?;
+        if let Some(skills) = &self.skills {
+            if skills.len() > 64 {
+                return Err("token has too many skills (max 64)".to_string());
+            }
+            for skill in skills {
+                if skill == "*" {
+                    continue;
+                }
+                if skill.is_empty()
+                    || skill.len() > 64
+                    || !skill
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                {
+                    return Err(format!("invalid skill name '{skill}'"));
+                }
+            }
+        }
         Ok(())
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "agent": self.agent,
             "generation": self.generation,
             "expires_ms": self.expires_ms,
             "caps": self.caps.to_json()
-        })
+        });
+        if let Some(skills) = &self.skills {
+            value["skills"] = json!(skills);
+        }
+        value
     }
 
     pub fn from_json(value: &Value) -> Result<Self, String> {
@@ -87,6 +129,21 @@ impl CapabilityToken {
                     .ok_or_else(|| "token missing caps".to_string())?,
             )
             .map_err(|err| err.to_string())?,
+            skills: match object.get("skills") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(items)) => {
+                    let mut list = Vec::new();
+                    for item in items {
+                        list.push(
+                            item.as_str()
+                                .ok_or_else(|| "token skills must be strings".to_string())?
+                                .to_string(),
+                        );
+                    }
+                    Some(list)
+                }
+                Some(_) => return Err("token skills must be an array".to_string()),
+            },
         };
         token.validate()?;
         Ok(token)
@@ -205,6 +262,31 @@ mod tests {
         assert_eq!(verify(&key, &encoded, now_ms()).unwrap(), token);
         assert!(token.has_tool("fs.read"));
         assert!(!token.has_tool("bash"));
+    }
+
+    #[test]
+    fn skill_allowlist_defaults_all_and_filters_explicit_lists() {
+        let base = CapabilityToken::new("a-test", 1, now_ms() + 60_000, caps()).unwrap();
+        assert!(base.allows_skill("anything"));
+        let restricted = base
+            .clone()
+            .with_skills(Some(vec!["harnessos-basics".to_string()]))
+            .unwrap();
+        assert!(restricted.allows_skill("harnessos-basics"));
+        assert!(!restricted.allows_skill("harnessos-app-manager"));
+        let all = base
+            .clone()
+            .with_skills(Some(vec!["*".to_string()]))
+            .unwrap();
+        assert!(all.allows_skill("anything"));
+        let none = base.clone().with_skills(Some(Vec::new())).unwrap();
+        assert!(!none.allows_skill("anything"));
+        let key = [7u8; 32];
+        let encoded = mint(&key, &restricted).unwrap();
+        assert_eq!(verify(&key, &encoded, now_ms()).unwrap(), restricted);
+        assert!(base
+            .with_skills(Some(vec!["bad/skill".to_string()]))
+            .is_err());
     }
 
     #[test]
