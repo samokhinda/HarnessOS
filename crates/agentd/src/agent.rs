@@ -130,6 +130,9 @@ impl AccessMode {
 const EXEC_TOOLS: &[&str] = &[
     "bash",
     "pkg.install",
+    "dev.install",
+    "dev.build",
+    "pkg.sign",
     "agent.define",
     "agent.promote",
     "app.pack",
@@ -6629,6 +6632,32 @@ impl Agent {
                     "agent_token": token
                 }),
             ),
+            "pkg.sign" => (
+                "pkg.sign",
+                json!({
+                    "kind": arguments.get("kind"),
+                    "path": arguments.get("path"),
+                    "agent_token": token
+                }),
+            ),
+            "dev.install" => (
+                "dev.install",
+                json!({
+                    "path": arguments.get("path"),
+                    "agent_token": token
+                }),
+            ),
+            "dev.build" => (
+                "dev.build",
+                json!({
+                    "source_dir": arguments.get("source_dir"),
+                    "kind": arguments.get("kind"),
+                    "name": arguments.get("name"),
+                    "version": arguments.get("version"),
+                    "command": arguments.get("command"),
+                    "agent_token": token
+                }),
+            ),
             "web.search" => (
                 "web.search",
                 json!({
@@ -6880,6 +6909,9 @@ impl Agent {
             name,
             "pkg.list"
                 | "pkg.install"
+                | "pkg.sign"
+                | "dev.build"
+                | "dev.install"
                 | "security.freeze"
                 | "security.resume"
                 | "security.revoke"

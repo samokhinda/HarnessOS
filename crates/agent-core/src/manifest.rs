@@ -23,8 +23,8 @@ pub const MANIFEST_API_VERSION: &str = "harness/v2";
 /// Development signing key. Production builds replace this with an offline
 /// Ed25519 key; the digest/signature admission path is identical.
 const DEV_PUBLIC_KEY: [u8; 32] = [
-    0xa4, 0x4d, 0xfe, 0x5c, 0x26, 0x46, 0xe1, 0xda, 0x13, 0xeb, 0x9d, 0x80, 0x5f, 0x90, 0x41, 0x34,
-    0x87, 0xa6, 0xfa, 0xc4, 0xce, 0x4d, 0x8d, 0xe8, 0xb3, 0x1c, 0xe7, 0xcb, 0x6b, 0x0c, 0x4d, 0x12,
+    0xea, 0x4a, 0x6c, 0x63, 0xe2, 0x9c, 0x52, 0x0a, 0xbe, 0xf5, 0x50, 0x7b, 0x13, 0x2e, 0xc5, 0xf9,
+    0x95, 0x47, 0x76, 0xae, 0xbe, 0xbe, 0x7b, 0x92, 0x42, 0x1e, 0xea, 0x69, 0x14, 0x46, 0xd2, 0x2c,
 ];
 
 /// Local provisioning key written by `harnessd` on first boot. It only signs
@@ -34,9 +34,9 @@ const LOCAL_PUBLIC_KEY_ENV: &str = "HARNESSOS_LOCAL_AGENT_PUB";
 
 // Built-in signatures are produced offline by the manifest signer, not at
 // runtime; the private key does not ship in the OS image.
-const WORKER_SIGNATURE: &str = "6fdcac34a62ab16eb09ecb14b11cd9d0c3ac6322a177edac195feef89273157c479a5460b621921b4b89ad53b48241c3e65721d4ee58b445a0a44ab23169de02";
-const APP_MANAGER_SIGNATURE: &str = "b5162d139ef9b18e1fe3f8909ec0a395e46b81fd10aa330748c6bebe0af9d2deea0b24e8aa6ec8d7a56c045c72adcbb4a11310127b6939026655eb3ab5fbb809";
-const ASSISTANT_SIGNATURE: &str = "2d8e25c591450f26ead7230a6ff61c95c04dc75e5a14eaa51219020b844ddf02bcbef8dc533b938e0e0b046dcbcd0efc885ed75ca3e24deae0297cee24e6e100";
+const WORKER_SIGNATURE: &str = "671df4f2c2ea298f8d682f09bfcb666a4bdcaf4400c06984117626d67999e81c0f162006adb1fc60dfad344dfbd4657068fd1e0a5bab60af13702261eb3cd905";
+const APP_MANAGER_SIGNATURE: &str = "431dd19e15092d499f43f436a20bbd6c87a521d8e22de9ac6fdda89fc7aeb957028aca03032c27238be4e6849202c84e27b76d40f24761ba74361117ac5dc00e";
+const ASSISTANT_SIGNATURE: &str = "28da448d82869ffeae6db15b2bc75f03a1a506ecabe1daee6ea5b9ffaee08a370562c143e880b1a49f43d3f0bb60dfef1e3bbca6652fbef9c813f313b1fdea0c";
 /// Where a manifest's signature comes from.
 ///
 /// `Package` manifests are signed offline by the release key that ships in
@@ -1266,6 +1266,9 @@ pub const ALL_TOOLS: &[&str] = &[
     "net.ping",
     "pkg.list",
     "pkg.install",
+    "pkg.sign",
+    "dev.build",
+    "dev.install",
     "agent.list",
     "agent.wait",
     "agent.interrupt",

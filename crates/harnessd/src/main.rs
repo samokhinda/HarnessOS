@@ -40,6 +40,7 @@ mod agent_forge;
 mod agent_manager;
 mod app_services;
 mod control;
+mod developer;
 mod ipc;
 mod runtime;
 mod schedule;

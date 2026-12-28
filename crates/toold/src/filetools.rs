@@ -65,13 +65,13 @@ pub fn descriptors() -> Vec<Value> {
         json!({
             "name": "skill.list",
             "description": "List available skills by name and description",
-            "permissions": { "read": ["/usr/share/harness/skills", "/work/.harness/skills"], "write": [], "net": false },
+            "permissions": { "read": ["/usr/share/harness/skills", "/var/lib/harness/skills", "/work/.harness/skills"], "write": [], "net": false },
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
             "name": "skill",
             "description": "Load the full instructions of a skill by name",
-            "permissions": { "read": ["/usr/share/harness/skills", "/work/.harness/skills"], "write": [], "net": false },
+            "permissions": { "read": ["/usr/share/harness/skills", "/var/lib/harness/skills", "/work/.harness/skills"], "write": [], "net": false },
             "inputSchema": {
                 "type": "object",
                 "properties": { "name": { "type": "string" } },
@@ -1123,7 +1123,11 @@ fn team_write(arguments: &Value) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-const SKILL_ROOTS: [&str; 2] = ["/usr/share/harness/skills", "/work/.harness/skills"];
+const SKILL_ROOTS: [&str; 3] = [
+    "/usr/share/harness/skills",
+    "/var/lib/harness/skills",
+    "/work/.harness/skills",
+];
 
 fn skill_name(raw: &str) -> Result<&str, String> {
     if raw.is_empty()

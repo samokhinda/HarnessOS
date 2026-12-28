@@ -4114,6 +4114,8 @@ function setSystemTab(name){
   const memory=$('sysMemoryPane'); if(memory)memory.hidden=name!=='memory';
   if(name==='memory')loadMemory();
   const packages=$('sysPackagesPane'); if(packages)packages.hidden=name!=='packages';
+  const skills=$('sysSkillsPane'); if(skills)skills.hidden=name!=='skills';
+  if(name==='skills'&&window.loadSystemSkills)window.loadSystemSkills();
   const schedules=$('sysSchedulesPane'); if(schedules)schedules.hidden=name!=='schedules';
   const diagnostics=$('sysDiagnosticsPane'); if(diagnostics)diagnostics.hidden=name!=='diagnostics';
   if(name==='packages'&&window.stage4LoadPackages)window.stage4LoadPackages();
@@ -5783,6 +5785,7 @@ async function openAgentEdit(id){
     fillAgentEditTools(manifest,data,toolsEditable,!localEditable&&toolsEditable);
     loadAgentNetwork(id);
     loadAgentSkills(id);
+    loadAgentPolicy(id);
   }catch(e){
     $('agentEditMeta').textContent=I18N.t('Не удалось загрузить настройки: ')+e;
   }
@@ -6617,6 +6620,54 @@ if($('agentEditNetwork'))$('agentEditNetwork').addEventListener('input',()=>{
 });
 if($('agentEditNetworkSave'))$('agentEditNetworkSave').addEventListener('click',saveAgentNetwork);
 
+// ---------- developer operator policy ----------
+let agentPolicyLoadedId='';
+async function loadAgentPolicy(id){
+  const status=$('agentPolicyStatus'); if(!status)return;
+  agentPolicyLoadedId=id; status.textContent=I18N.t('загрузка…');
+  try{
+    const r=await fetch('/api/agents/policy?id='+encodeURIComponent(id),{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    if(agentPolicyLoadedId!==id)return;
+    const p=data.policy||{};
+    const set=(id,v)=>{const e=$(id); if(e)e.checked=!!v;};
+    set('agentPolicyDeveloper',p.developer); set('agentPolicyBuild',p.build); set('agentPolicyServices',p.app_services);
+    const has=(list,k)=>Array.isArray(list)&&list.includes(k);
+    set('agentPolicyInstallAgent',has(p.package_install,'agent')); set('agentPolicyInstallTool',has(p.package_install,'tool')); set('agentPolicyInstallRuntime',has(p.package_install,'runtime'));
+    set('agentPolicySignAgent',has(p.package_sign,'agent')); set('agentPolicySignTool',has(p.package_sign,'tool')); set('agentPolicySignRuntime',has(p.package_sign,'runtime'));
+    if($('agentPolicyMcp'))$('agentPolicyMcp').value=(Array.isArray(p.mcp_servers)?p.mcp_servers:[]).join(', ');
+    status.textContent=I18N.t('операторская политика');
+  }catch(e){
+    status.textContent=I18N.t('Не удалось загрузить политику: ')+String(e&&e.message||e);
+  }
+}
+async function saveAgentPolicy(){
+  const id=currentAgentEditId; if(!id)return;
+  const status=$('agentPolicyStatus'), save=$('agentPolicySave');
+  const checked=id=>!!($(id)&&$(id).checked);
+  const install=['agent','tool','runtime'].filter(k=>checked('agentPolicyInstall'+k[0].toUpperCase()+k.slice(1)));
+  const sign=['agent','tool','runtime'].filter(k=>checked('agentPolicySign'+k[0].toUpperCase()+k.slice(1)));
+  const policy={
+    developer:checked('agentPolicyDeveloper'), build:checked('agentPolicyBuild'),
+    app_services:checked('agentPolicyServices'),
+    package_install:install, package_sign:sign,
+    mcp_servers:($('agentPolicyMcp')?.value||'').split(/[\s,]+/).map(v=>v.trim()).filter(Boolean),
+    app_network:[], app_tools:[], app_runtimes:[]
+  };
+  status.textContent=I18N.t('сохранение…'); if(save)save.disabled=true;
+  try{
+    const r=await fetch('/api/agents/policy',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({id,policy})});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    await loadAgentPolicy(id);
+    status.textContent=I18N.t('Политика сохранена.');
+  }catch(e){
+    status.textContent=I18N.t('Ошибка политики: ')+String(e&&e.message||e);
+  }finally{if(save)save.disabled=false;}
+}
+if($('agentPolicySave'))$('agentPolicySave').addEventListener('click',saveAgentPolicy);
+
 // ---------- per-agent skill allowlist ----------
 let agentSkillsLoadedId='';
 function agentSkillError(e){return String(e&&e.message||e);}
@@ -6687,6 +6738,64 @@ async function saveAgentSkills(){
 }
 if($('agentSkillsAll'))$('agentSkillsAll').addEventListener('change',ev=>agentSkillsRenderAll(!!ev.target.checked));
 if($('agentSkillsSave'))$('agentSkillsSave').addEventListener('click',saveAgentSkills);
+
+// ---------- system/user-managed skills ----------
+async function loadSystemSkills(){
+  const list=$('skillsList'), status=$('skillsStatus');
+  if(!list)return;
+  if(status)status.textContent=I18N.t('загрузка…');
+  try{
+    const r=await fetch('/api/skills',{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    const items=Array.isArray(data.skills)?data.skills:[];
+    list.replaceChildren();
+    if(!items.length){list.append(el('div','muted small',I18N.t('Навыки не найдены.')));}
+    items.forEach(skill=>{
+      const row=el('div','filters');
+      row.append(el('span','',String(skill.name||'')),el('span','muted small',String(skill.description||'')));
+      if(skill.editable){
+        const edit=el('button','mini',I18N.t('редактировать')); edit.type='button';
+        edit.addEventListener('click',()=>{
+          $('skillName').value=String(skill.name||''); $('skillDescription').value=String(skill.description||'');
+          $('skillContent').value=''; $('skillContent').focus();
+        });
+        const del=el('button','mini',I18N.t('удалить')); del.type='button';
+        del.addEventListener('click',()=>deleteSystemSkill(String(skill.name||'')));
+        row.append(edit,del);
+      }
+      list.append(row);
+    });
+    if(status)status.textContent=I18N.t('источник: ')+(items.length?I18N.t('каталог навыков'):I18N.t('нет навыков'));
+  }catch(e){
+    list.replaceChildren(el('div','err',I18N.t('Не удалось загрузить навыки: ')+String(e&&e.message||e)));
+  }
+}
+async function saveSystemSkill(){
+  const status=$('skillsStatus');
+  const name=($('skillName')?.value||'').trim(), description=($('skillDescription')?.value||'').trim(), content=($('skillContent')?.value||'').trim();
+  if(!name||!content){if(status)status.textContent=I18N.t('нужны имя и содержимое'); return;}
+  if(status)status.textContent=I18N.t('сохранение…');
+  try{
+    const r=await fetch('/api/skills',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({name,description,content})});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    if(status)status.textContent=I18N.t('Навык сохранён.');
+    await loadSystemSkills();
+  }catch(e){if(status)status.textContent=I18N.t('Ошибка навыка: ')+String(e&&e.message||e);}
+}
+async function deleteSystemSkill(name){
+  const status=$('skillsStatus'); if(status)status.textContent=I18N.t('удаление…');
+  try{
+    const r=await fetch('/api/skills',{method:'DELETE',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({name})});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    await loadSystemSkills();
+  }catch(e){if(status)status.textContent=I18N.t('Ошибка навыка: ')+String(e&&e.message||e);}
+}
+if($('skillsRefresh'))$('skillsRefresh').addEventListener('click',loadSystemSkills);
+if($('skillSave'))$('skillSave').addEventListener('click',saveSystemSkill);
+window.loadSystemSkills=loadSystemSkills;
 
 /* ================= Stage 4: login, chat parity, admin views ================= */
 (function(){

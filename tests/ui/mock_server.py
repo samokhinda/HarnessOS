@@ -48,6 +48,8 @@ SERVICES = [
 ]
 AGENT_NETWORK = {}
 AGENT_SKILLS = {}
+AGENT_POLICIES = {}
+USER_SKILLS = {}
 AVAILABLE_SKILLS = [
     {"name": "harnessos-basics", "description": "How to inspect and edit files safely."},
     {"name": "harnessos-app-manager", "description": "Build and install application agents."},
@@ -525,6 +527,28 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "restart": item["state"] = "running"
             self._json(200, {"api_version": 1, "result": "ok", "name": name, "state": item.get("state") if item else "unknown"})
             return
+        if self.path.startswith("/api/skills"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            name = str(body.get("name") or "").strip()
+            if not name:
+                self._json(400, {"code": "invalid_request", "message": "нужно имя", "hint": "укажите name"})
+                return
+            USER_SKILLS[name] = {"name": name, "description": str(body.get("description") or ""), "editable": True,
+                                 "content": str(body.get("content") or "")}
+            self._json(200, {"api_version": 1, "name": name, "editable": True})
+            return
+        if self.path.startswith("/api/agents/policy"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            agent_id = str(body.get("id") or "")
+            policy = body.get("policy")
+            if not agent_id or not isinstance(policy, dict):
+                self._json(400, {"code": "invalid_request", "message": "нужен id и policy", "hint": "передайте политику"})
+                return
+            AGENT_POLICIES[agent_id] = policy
+            self._json(200, {"api_version": 1, "id": agent_id, "policy": policy})
+            return
         if self.path.startswith("/api/agents/skills"):
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length) or b"{}")
@@ -690,6 +714,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(404)
         self.end_headers()
+
+    def do_DELETE(self):
+        if self.path.startswith("/api/skills"):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            name = str(body.get("name") or "").strip()
+            if name in USER_SKILLS:
+                USER_SKILLS.pop(name, None)
+                self._json(200, {"api_version": 1, "name": name, "deleted": True})
+            else:
+                self._json(404, {"code": "not_found", "message": "навык не найден", "hint": "обновите список"})
+            return
+        self._json(404, {"code": "not_found", "message": "unknown route", "hint": "POST/GET only"})
 
     def do_GET(self):
         if AUTH_TOKEN and self.path.startswith("/api/") and not self.path.startswith("/api/healthz"):
@@ -1125,6 +1162,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if self.path.startswith("/api/skills"):
+            rows = [{"name": "harnessos-basics", "description": "How to inspect and edit files safely.", "editable": False},
+                    {"name": "harnessos-app-manager", "description": "Build and install application agents.", "editable": False}]
+            rows.extend({"name": v["name"], "description": v["description"], "editable": True} for v in USER_SKILLS.values())
+            self._json(200, {"api_version": 1, "skills": rows})
+            return
+        if self.path.startswith("/api/agents/policy"):
+            from urllib.parse import parse_qs, urlparse
+            query = parse_qs(urlparse(self.path).query)
+            agent_id = (query.get("id") or [""])[0]
+            default_policy = {"developer": False, "build": False, "package_install": [], "package_sign": [], "mcp_servers": [], "app_network": [], "app_tools": [], "app_runtimes": [], "app_services": False}
+            self._json(200, {"api_version": 1, "id": agent_id, "policy": AGENT_POLICIES.get(agent_id, default_policy)})
             return
         if self.path.startswith("/api/agents/skills"):
             from urllib.parse import parse_qs, urlparse

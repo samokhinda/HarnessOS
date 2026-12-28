@@ -578,7 +578,7 @@ fn shell_runtime_path(runtime_dirs: &[PathBuf]) -> Option<String> {
     Some(parts.join(":"))
 }
 
-fn runtime_bin_dirs() -> Vec<PathBuf> {
+fn runtime_version_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for root in ["/usr/lib/harness/runtimes", "/var/lib/harness/runtimes"] {
         let Ok(names) = std::fs::read_dir(root) else {
@@ -592,21 +592,25 @@ fn runtime_bin_dirs() -> Vec<PathBuf> {
                 continue;
             };
             for version in versions.flatten() {
-                if !version
+                if version
                     .file_type()
                     .map(|kind| kind.is_dir())
                     .unwrap_or(false)
                 {
-                    continue;
-                }
-                let bin = version.path().join("bin");
-                if bin.is_dir() {
-                    dirs.push(bin);
+                    dirs.push(version.path());
                 }
             }
         }
     }
     dirs
+}
+
+fn runtime_bin_dirs() -> Vec<PathBuf> {
+    runtime_version_dirs()
+        .into_iter()
+        .map(|version| version.join("bin"))
+        .filter(|bin| bin.is_dir())
+        .collect()
 }
 
 /// Apply the sandbox in `apply_sandbox` order and `exec()` the tool.
@@ -633,10 +637,18 @@ pub fn exec_child() -> ! {
 
     if !env_flag("TOOLD_ALLOW_UNSANDBOXED") {
         let dir = env_path("TOOLD_CHILD_DIR").unwrap_or_else(|| PathBuf::from("/"));
-        let read = env_paths("TOOLD_CHILD_READ");
+        let mut read = env_paths("TOOLD_CHILD_READ");
+        if shell_mode {
+            for runtime in runtime_version_dirs() {
+                if !read.contains(&runtime) {
+                    read.push(runtime);
+                }
+            }
+        }
         let write = env_paths("TOOLD_CHILD_WRITE");
         let allow_network = env_flag("TOOLD_CHILD_NET");
-        if allow_network {
+        let net_full = env_flag("TOOLD_CHILD_NET_FULL");
+        if allow_network && !net_full {
             // Network tools get an empty netns and reach the allowlist via the
             // toold HTTP proxy over a Unix socket (no direct route/DNS).
             let rc = unsafe { libc::unshare(libc::CLONE_NEWNET) };
@@ -673,9 +685,14 @@ pub fn exec_child() -> ! {
                 }
             }
         }
-        if let Err(err) =
-            apply_landlock(&exec_paths, &dir, &read, &write, allow_network, &net_ports)
-        {
+        if let Err(err) = apply_landlock(
+            &exec_paths,
+            &dir,
+            &read,
+            &write,
+            allow_network && !net_full,
+            &net_ports,
+        ) {
             eprintln!("toold: sandbox: landlock: {err}");
             std::process::exit(111);
         }

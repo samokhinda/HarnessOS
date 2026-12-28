@@ -510,6 +510,66 @@ fn handle_line(line: &str) -> String {
             }
             Err(err) => error(id, -32000, err),
         },
+        "skills.catalog" => match control_params(
+            "skills.catalog",
+            request.get("params").cloned().unwrap_or_else(|| json!({})),
+            std::time::Duration::from_secs(15),
+        ) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "skills.save" | "skills.delete" => {
+            let method = if request.get("method").and_then(Value::as_str) == Some("skills.delete") {
+                "skills.delete"
+            } else {
+                "skills.save"
+            };
+            match control_params(
+                method,
+                request.get("params").cloned().unwrap_or_else(|| json!({})),
+                std::time::Duration::from_secs(15),
+            ) {
+                Ok(value) => {
+                    if let Ok(audit) = harnessos_audit::AuditLog::open(Path::new(AUDIT_LOG)) {
+                        let _ = audit.append(
+                            "ui",
+                            method,
+                            json!({"name": value.get("name").cloned().unwrap_or(Value::Null)}),
+                        );
+                    }
+                    ok(id, value)
+                }
+                Err(err) => error(id, -32000, err),
+            }
+        }
+        "agent.policy.get" => match control_params(
+            "agent.policy.get",
+            request.get("params").cloned().unwrap_or_else(|| json!({})),
+            std::time::Duration::from_secs(15),
+        ) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
+        "agent.policy.set" => match control_params(
+            "agent.policy.set",
+            request.get("params").cloned().unwrap_or_else(|| json!({})),
+            std::time::Duration::from_secs(30),
+        ) {
+            Ok(value) => {
+                if let Ok(audit) = harnessos_audit::AuditLog::open(Path::new(AUDIT_LOG)) {
+                    let _ = audit.append(
+                        "ui",
+                        "ui.agent_policy",
+                        json!({
+                            "id": value.get("id").cloned().unwrap_or(Value::Null),
+                            "policy": value.get("policy").cloned().unwrap_or(Value::Null),
+                        }),
+                    );
+                }
+                ok(id, value)
+            }
+            Err(err) => error(id, -32000, err),
+        },
         "agent.skills.get" => match control_params(
             "agent.skills.get",
             request.get("params").cloned().unwrap_or_else(|| json!({})),

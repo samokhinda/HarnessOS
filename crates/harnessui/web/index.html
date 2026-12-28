@@ -186,6 +186,7 @@
                   <button type="button" class="sys-tab" id="sysTabSysAgents" role="tab" aria-selected="false" aria-controls="sysSysAgentsPane" data-sys-tab="sysagents" tabindex="-1">Системные агенты</button>
                   <button type="button" class="sys-tab" id="sysTabCatalog" role="tab" aria-selected="false" aria-controls="sysCatalogPane" data-sys-tab="catalog" tabindex="-1">Каталог</button>
                   <button type="button" class="sys-tab" id="sysTabPackages" role="tab" aria-selected="false" aria-controls="sysPackagesPane" data-sys-tab="packages" tabindex="-1">Пакеты</button>
+                  <button type="button" class="sys-tab" id="sysTabSkills" role="tab" aria-selected="false" aria-controls="sysSkillsPane" data-sys-tab="skills" tabindex="-1">Навыки</button>
                   <button type="button" class="sys-tab" id="sysTabSchedules" role="tab" aria-selected="false" aria-controls="sysSchedulesPane" data-sys-tab="schedules" tabindex="-1">Расписания</button>
                   <button type="button" class="sys-tab" id="sysTabDiagnostics" role="tab" aria-selected="false" aria-controls="sysDiagnosticsPane" data-sys-tab="diagnostics" tabindex="-1">Диагностика</button>
                   <button type="button" class="sys-tab" id="sysTabDebug" role="tab" aria-selected="false" aria-controls="sysDebugPane" data-sys-tab="debug" tabindex="-1">Отладка</button>
@@ -258,6 +259,16 @@
                 <div id="packages" class="sys-scroll"><div class="muted">loading…</div></div>
                 <div id="packagesTrust" class="muted small"></div>
                 <div id="packagesStatus" class="muted small" role="status"></div>
+              </div>
+              <div id="sysSkillsPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabSkills" hidden>
+                <div class="filters"><span class="muted small">пользовательские навыки в /var/lib/harness/skills</span><span class="top-spacer"></span><button type="button" id="skillsRefresh" class="mini">обновить</button></div>
+                <div class="filters">
+                  <input id="skillName" maxlength="64" placeholder="имя навыка" aria-label="Имя навыка">
+                  <input id="skillDescription" maxlength="512" placeholder="описание" aria-label="Описание навыка">
+                </div>
+                <textarea id="skillContent" rows="6" maxlength="65536" placeholder="инструкции навыка (Markdown)" aria-label="Содержимое навыка"></textarea>
+                <div class="filters"><button type="button" id="skillSave" class="mini primary">сохранить навык</button><span id="skillsStatus" class="muted small" role="status"></span></div>
+                <div id="skillsList" class="sys-scroll"><div class="muted">loading…</div></div>
               </div>
               <div id="sysSchedulesPane" class="sys-pane" role="tabpanel" aria-labelledby="sysTabSchedules" hidden>
                 <div class="filters"><span class="muted small">расписания работают без открытого UI</span><span class="top-spacer"></span><button type="button" id="schedulesRefresh" class="mini">обновить</button></div>
@@ -528,6 +539,31 @@
       <button type="button" id="agentSkillsSave" class="mini primary">применить навыки</button>
     </div>
     <div id="agentSkillsStatus" class="muted small" role="status"></div>
+  </section>
+  <section class="settings-section" aria-labelledby="agentPolicyTitle">
+    <h3 id="agentPolicyTitle">Разработка</h3>
+    <p class="muted small">Явная операторская политика. Полный доступ снимает подтверждения, но не выдаёт эти права автоматически.</p>
+    <div class="filters">
+      <label class="check"><input type="checkbox" id="agentPolicyDeveloper"> developer</label>
+      <label class="check"><input type="checkbox" id="agentPolicyBuild"> сборка (build)</label>
+      <label class="check"><input type="checkbox" id="agentPolicyServices"> сервисы приложений</label>
+    </div>
+    <div class="filters">
+      <span class="muted small">установка:</span>
+      <label class="check"><input type="checkbox" id="agentPolicyInstallAgent"> agent</label>
+      <label class="check"><input type="checkbox" id="agentPolicyInstallTool"> tool</label>
+      <label class="check"><input type="checkbox" id="agentPolicyInstallRuntime"> runtime</label>
+    </div>
+    <div class="filters">
+      <span class="muted small">подпись:</span>
+      <label class="check"><input type="checkbox" id="agentPolicySignAgent"> agent</label>
+      <label class="check"><input type="checkbox" id="agentPolicySignTool"> tool</label>
+      <label class="check"><input type="checkbox" id="agentPolicySignRuntime"> runtime</label>
+    </div>
+    <label class="small" for="agentPolicyMcp">MCP-серверы (через запятую, пусто = каталог запрещён)</label>
+    <input type="text" id="agentPolicyMcp" placeholder="mcp-demo, mcp-weather">
+    <div class="filters"><button type="button" id="agentPolicySave" class="mini primary">применить политику</button></div>
+    <div id="agentPolicyStatus" class="muted small" role="status"></div>
   </section>
   <form id="agentEditForm" class="model-form">
     <div class="model-grid">

@@ -142,6 +142,16 @@ const assert = (condition, message) => { if (!condition) fail(message); };
 
   // System views: packages + trust, schedules create/toggle, services, diagnostics.
   await page.click('[data-view-target="system"]');
+  await page.click('#sysTabSkills');
+  await page.waitForSelector('#skillsList', { timeout: 3000 });
+  await page.fill('#skillName', 'ui-test-skill');
+  await page.fill('#skillDescription', 'UI test skill');
+  await page.fill('#skillContent', 'Use this skill only in the UI test.');
+  await page.click('#skillSave');
+  await page.waitForFunction(() => {
+    const l = document.querySelector('#skillsList');
+    return l && /ui-test-skill/.test(l.textContent || '');
+  }, null, { timeout: 5000 });
   await page.click('#sysTabPackages');
   await page.waitForSelector('#sysPackagesPane:not([hidden]) .package-card', { timeout: 5000 });
   await page.screenshot({ path: require('path').join(__dirname, 'screenshots/stage4-packages-1440x900.png'), fullPage: false });
@@ -220,6 +230,18 @@ const assert = (condition, message) => { if (!condition) fail(message); };
     return s && /Навыки сохранены|Skills saved/.test(s.textContent || '');
   }, null, { timeout: 5000 });
   assert((await page.locator('#agentSkillsStatus').innerText()).includes('harnessos-basics'), 'saved skill missing');
+  // Developer policy is explicit operator state, not implied by Full Access.
+  await page.waitForSelector('#agentPolicyDeveloper', { timeout: 5000 });
+  await page.check('#agentPolicyDeveloper');
+  await page.check('#agentPolicyBuild');
+  await page.check('#agentPolicyInstallTool');
+  await page.check('#agentPolicySignTool');
+  await page.fill('#agentPolicyMcp', 'mcp-demo');
+  await page.click('#agentPolicySave');
+  await page.waitForFunction(() => {
+    const s = document.querySelector('#agentPolicyStatus');
+    return s && /Политика сохранена|Policy saved/.test(s.textContent || '');
+  }, null, { timeout: 5000 });
   // A manifest without an explicit window block must not be saved as
   // chat=false/sidebar=false: that made the Assistant window empty.
   assert(await page.locator('#agentEditChat').isChecked(), 'assistant chat window must default to on');
