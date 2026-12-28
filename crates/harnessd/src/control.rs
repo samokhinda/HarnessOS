@@ -1137,13 +1137,21 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
             }
             let path = dir.join("SKILL.md");
             let tmp = dir.join(".SKILL.md.tmp");
-            if let Err(err) = std::fs::write(&tmp, document) {
+            if let Err(err) = (|| -> std::io::Result<()> {
+                let mut file = std::fs::File::create(&tmp)?;
+                std::io::Write::write_all(&mut file, document.as_bytes())?;
+                file.sync_all()?;
+                std::fs::set_permissions(
+                    &tmp,
+                    std::os::unix::fs::PermissionsExt::from_mode(0o644),
+                )?;
+                std::fs::rename(&tmp, &path)?;
+                if let Ok(dir) = std::fs::File::open(&dir) {
+                    let _ = dir.sync_all();
+                }
+                Ok(())
+            })() {
                 return reply(error(id, -32000, format!("write skill: {err}")));
-            }
-            let _ =
-                std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o644));
-            if let Err(err) = std::fs::rename(&tmp, &path) {
-                return reply(error(id, -32000, format!("rename skill: {err}")));
             }
             audit_package(
                 state,

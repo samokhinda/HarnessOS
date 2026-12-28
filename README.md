@@ -238,3 +238,11 @@ MIT — see [LICENSE](LICENSE).
 - RU/EN catalogs are checked by `scripts/check-i18n.py`; Playwright gate: `make ui-stage4-test`; guest API contract gate: `tests/arm64/run_gate.sh tests/release/ui_api.py` (or `make arm64-ui-api-test` / `make docker-ui-api-test`).
 - Agent settings expose a per-agent network allowlist (`host:port` entries or `*` for all hosts/ports), applied through a root-owned override and a fresh capability token; `a-assistant` and `a-app-manager` default to `*` when no override is set; bash stays offline.
 - Signed package/built-in agents keep their verified manifest as the trust base; operator edits (goal, limits, paths, access, window, model/tools) are stored as root-owned, audited overrides in the state partition (`agent-overrides`, `agent-network`) and applied on restart.
+
+## Stage 5 — Developer apps and skills
+- Per-agent skill allowlist (`/var/lib/harness/agent-skills/<agent>.json`, API/UI `/api/agents/skills`) filters `skill.list`/`skill` through the capability token; `[]` hides all skills, `*` allows all.
+- Operator-managed skills live in `/var/lib/harness/skills` (API `/api/skills`, System → Skills UI); skills are instructions only and never grant capabilities.
+- Explicit developer policy (`/var/lib/harness/agent-policy/<agent>.json`, `/api/agents/policy`) enables `dev.build`, `pkg.sign` and `dev.install`; Full Access removes approval prompts but never grants these rights.
+- `dev.build` runs in a toold sandbox with full network, UID 60042, Landlock, limits and read-only runtime trees; `pkg.sign` uses a root-owned scoped key (`tool-<agent>`/`runtime-<agent>`/`agent-<agent>`) registered in the trust store; `dev.install` installs signed tool/runtime/agent packages only under `/var/lib/harness`.
+- `mcp_servers` in developer policy is an explicit operator catalog (empty by default) for MCP grants to independent applications; native `.deb`/`.rpm`/`.apk` import and `apt`/`dpkg` remain out of scope.
+- Runtime templates are installed under `/usr/share/harness/templates/developer`; `scripts/package-runtime.sh` signs a prepared runtime payload. Guest developer gate: `tests/release/skills_api.py`.

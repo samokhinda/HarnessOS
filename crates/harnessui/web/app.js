@@ -6637,7 +6637,7 @@ async function loadAgentPolicy(id){
     set('agentPolicyInstallAgent',has(p.package_install,'agent')); set('agentPolicyInstallTool',has(p.package_install,'tool')); set('agentPolicyInstallRuntime',has(p.package_install,'runtime'));
     set('agentPolicySignAgent',has(p.package_sign,'agent')); set('agentPolicySignTool',has(p.package_sign,'tool')); set('agentPolicySignRuntime',has(p.package_sign,'runtime'));
     if($('agentPolicyMcp'))$('agentPolicyMcp').value=(Array.isArray(p.mcp_servers)?p.mcp_servers:[]).join(', ');
-    status.textContent=I18N.t('операторская политика');
+    status.textContent=p.developer?I18N.t('Full Access · Developer'):I18N.t('операторская политика');
   }catch(e){
     status.textContent=I18N.t('Не удалось загрузить политику: ')+String(e&&e.message||e);
   }

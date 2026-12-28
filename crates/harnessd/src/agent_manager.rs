@@ -4803,6 +4803,9 @@ fn read_network_override(state_root: &Path, id: &str) -> Result<Option<Vec<Capab
     }
     let text =
         fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
     let value: Value =
         serde_json::from_str(&text).map_err(|err| format!("parse {}: {err}", path.display()))?;
     let entries = value
@@ -4940,10 +4943,20 @@ fn write_skills_policy(state_root: &Path, id: &str, skills: &[String]) -> Result
     let path = dir.join(format!("{id}.json"));
     let tmp = dir.join(format!(".{id}.json.tmp"));
     let body = json!({"skills": skills}).to_string();
-    fs::write(&tmp, body).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+    {
+        let mut file =
+            fs::File::create(&tmp).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        std::io::Write::write_all(&mut file, body.as_bytes())
+            .map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|err| format!("sync {}: {err}", tmp.display()))?;
+    }
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
         .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|err| format!("rename {}: {err}", path.display()))?;
+    if let Ok(dir) = fs::File::open(&dir) {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 

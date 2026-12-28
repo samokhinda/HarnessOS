@@ -2123,10 +2123,78 @@ fn memory_command(args: &[String]) -> ExitCode {
 fn agent_command(args: &[String]) -> ExitCode {
     let Some(command) = args.first().map(String::as_str) else {
         eprintln!(
-            "harnessctl: usage: harnessctl agent list|catalog|package|install|update|rollback|use|spawn|inspect|pin|freeze|resume|stop|restart"
+            "harnessctl: usage: harnessctl agent list|catalog|package|install|update|rollback|use|spawn|inspect|pin|freeze|resume|stop|restart|ipc"
         );
         return ExitCode::from(2);
     };
+    if command == "ipc" {
+        let (Some(agent), Some(method)) = (
+            args.get(1).map(String::as_str),
+            args.get(2).map(String::as_str),
+        ) else {
+            eprintln!("harnessctl: usage: harnessctl agent ipc <agent-id> <method> [json-params]");
+            return ExitCode::from(2);
+        };
+        let token_path = format!("/var/lib/harness/agents/{agent}/agent.token");
+        let token = match fs::read_to_string(&token_path) {
+            Ok(token) => token.trim().to_string(),
+            Err(err) => return fail(&format!("read {token_path}: {err}")),
+        };
+        let mut params: serde_json::Value = match args.get(3) {
+            Some(raw) => match serde_json::from_str(raw) {
+                Ok(value) => value,
+                Err(err) => return fail(&format!("params json: {err}")),
+            },
+            None => serde_json::json!({}),
+        };
+        let Some(object) = params.as_object_mut() else {
+            return fail("IPC params must be a JSON object");
+        };
+        object.insert("agent_token".to_string(), serde_json::json!(token));
+        let socket = std::env::var("HARNESSOS_IPC_SOCKET")
+            .unwrap_or_else(|_| "/run/harness/ipc.sock".to_string());
+        let mut stream = match UnixStream::connect(&socket) {
+            Ok(stream) => stream,
+            Err(err) => return fail(&format!("IPC socket {socket}: {err}")),
+        };
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        });
+        if let Err(err) = stream
+            .write_all(request.to_string().as_bytes())
+            .and_then(|_| stream.write_all(b"\n"))
+            .and_then(|_| stream.flush())
+        {
+            return fail(&format!("IPC write: {err}"));
+        }
+        let mut line = String::new();
+        if let Err(err) = BufReader::new(stream).read_line(&mut line) {
+            return fail(&format!("IPC read: {err}"));
+        }
+        if line.trim().is_empty() {
+            return fail("IPC returned an empty response");
+        }
+        let value: serde_json::Value = match serde_json::from_str(line.trim()) {
+            Ok(value) => value,
+            Err(err) => return fail(&format!("IPC response json: {err}")),
+        };
+        if let Some(error) = value.get("error") {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string())
+            );
+            return fail(&format!("IPC error: {error}"));
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(value.get("result").unwrap_or(&value))
+                .unwrap_or_else(|_| value.to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
     if command == "builtin-manifests" {
         let Some(dir) = args.get(1) else {
             eprintln!("harnessctl: agent builtin-manifests <dir> --seed <32-byte-hex>");

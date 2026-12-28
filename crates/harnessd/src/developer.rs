@@ -118,6 +118,9 @@ pub fn read_policy(state_root: &Path, id: &str) -> Result<DeveloperPolicy, Strin
         return Ok(DeveloperPolicy::default());
     }
     let bytes = fs::read(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    if bytes.is_empty() {
+        return Ok(DeveloperPolicy::default());
+    }
     let value: Value =
         serde_json::from_slice(&bytes).map_err(|err| format!("parse {}: {err}", path.display()))?;
     DeveloperPolicy::from_json(&value)
@@ -128,11 +131,20 @@ pub fn write_policy(state_root: &Path, id: &str, policy: &DeveloperPolicy) -> Re
     fs::create_dir_all(&dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
     let path = dir.join(format!("{id}.json"));
     let tmp = dir.join(format!(".{id}.json.tmp"));
-    fs::write(&tmp, policy.to_json().to_string())
-        .map_err(|err| format!("write {}: {err}", tmp.display()))?;
+    {
+        let mut file =
+            fs::File::create(&tmp).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        std::io::Write::write_all(&mut file, policy.to_json().to_string().as_bytes())
+            .map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|err| format!("sync {}: {err}", tmp.display()))?;
+    }
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
         .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|err| format!("rename {}: {err}", path.display()))?;
+    if let Ok(dir) = fs::File::open(&dir) {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 
@@ -167,19 +179,32 @@ fn load_or_create_seed(dir: &Path, key_id: &str) -> Result<[u8; 32], String> {
     if path.exists() {
         let text =
             fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
-        let bytes = harnessos_packages::seed_from_hex(text.trim())
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-        return Ok(bytes);
+        if !text.trim().is_empty() {
+            return harnessos_packages::seed_from_hex(text.trim())
+                .map_err(|err| format!("{}: {err}", path.display()));
+        }
+        // An empty sidecar can remain after an interrupted atomic write; a
+        // fresh scoped key is recreated and its public half re-registered.
     }
     let mut seed = [0u8; 32];
     fs::File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut seed))
         .map_err(|err| format!("random seed: {err}"))?;
     let tmp = dir.join(format!(".{key_id}.seed.tmp"));
-    fs::write(&tmp, hex_lower(&seed)).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+    {
+        let mut file =
+            fs::File::create(&tmp).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        std::io::Write::write_all(&mut file, hex_lower(&seed).as_bytes())
+            .map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|err| format!("sync {}: {err}", tmp.display()))?;
+    }
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
         .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|err| format!("rename {}: {err}", path.display()))?;
+    if let Ok(dir) = fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
     Ok(seed)
 }
 
@@ -219,10 +244,17 @@ pub fn sign_artifact_at(
     let key_id = scoped_key_id(caller, kind);
     let seed = load_or_create_seed(signing, &key_id)?;
     let public = hex_lower(&public_key_from_seed(&seed));
-    if !trust.key_path(&key_id).is_file() {
+    let registered = trust.key_path(&key_id).is_file()
+        && fs::read_to_string(trust.key_path(&key_id))
+            .map(|text| text.trim().eq_ignore_ascii_case(&public))
+            .unwrap_or(false);
+    if !registered {
         trust
             .add_key(&key_id, &public)
             .map_err(|err| err.to_string())?;
+        if let Ok(dir) = fs::File::open(trust.root()) {
+            let _ = dir.sync_all();
+        }
     }
     let signature = sign_package(kind, &package, &key_id, &seed).map_err(|err| err.to_string())?;
     Ok(json!({

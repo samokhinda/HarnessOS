@@ -103,3 +103,8 @@ disk) are not guaranteed byte-identical because ext4/VFAT UUIDs, filesystem
 timestamps and native kernel/llama.cpp build metadata vary. Release builds pin
 source/version inputs and record artifact digests in the SBOM; full OS-image
 reproducibility needs a separate deterministic-build project.
+
+## Stage 5 developer build
+- [ ] `tests/release/skills_api.py` on x86_64 and ARM64: skills/policy, `dev.build -> pkg.sign -> dev.install`.
+- [ ] `tests/ui/stage4_check.js` (agent skills/policy and System -> Skills UI).
+- [ ] `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `scripts/check-i18n.py`.

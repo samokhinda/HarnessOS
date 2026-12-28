@@ -780,7 +780,8 @@
   "удаление…": "deleting…",
   "Имя навыка": "Skill name",
   "Описание навыка": "Skill description",
-  "Содержимое навыка": "Skill content"
+  "Содержимое навыка": "Skill content",
+  "Full Access · Developer": "Full Access · Developer"
 
 };
 

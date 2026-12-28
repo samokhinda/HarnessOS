@@ -307,8 +307,12 @@ if [ -n "$AGENT_SIGNING_SEED" ]; then
 elif ! cmp -s "$TRUST_DIR/agent.pub" "$REPO_ROOT/image/agents/agent.pub"; then
     die "non-dev agent.pub requires HARNESSOS_AGENT_SIGNING_SEED"
 fi
-mkdir -p "$ROOTFS/usr/share/harness/skills" "$ROOTFS/usr/share/harness/templates"
+mkdir -p "$ROOTFS/usr/share/harness/skills" "$ROOTFS/usr/share/harness/templates" "$ROOTFS/usr/share/harness/templates/developer"
 cp -R "$REPO_ROOT/skills/." "$ROOTFS/usr/share/harness/skills/"
+if [ -d "$REPO_ROOT/templates/developer" ]; then
+    cp -R "$REPO_ROOT/templates/developer/." "$ROOTFS/usr/share/harness/templates/developer/"
+    chmod +x "$ROOTFS"/usr/share/harness/templates/developer/*/build.sh 2>/dev/null || true
+fi
 install -m 0644 "$REPO_ROOT/image/templates/agent.v2.json" "$ROOTFS/usr/share/harness/templates/agent.v2.json"
 [ -f "$REPO_ROOT/tests/agent/fixtures/demo-user.json" ] && \
     install -m 0644 "$REPO_ROOT/tests/agent/fixtures/demo-user.json" "$ROOTFS/usr/share/harness/demo-user.json"
