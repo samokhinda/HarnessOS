@@ -325,15 +325,10 @@ fn reject_escaping_symlinks(root: &Path) -> Result<(), String> {
                     .unwrap_or(0);
                 let mut up = 0usize;
                 for component in target.components() {
-                    match component {
-                        std::path::Component::ParentDir => up += 1,
-                        std::path::Component::Normal(_) => {
-                            if up == 0 {
-                                // escapes from the tool's own directory are
-                                // checked against the whole staging tree.
-                            }
-                        }
-                        _ => {}
+                    // Escapes from the tool's own directory are checked against
+                    // the whole staging tree; only ParentDir raises the counter.
+                    if matches!(component, std::path::Component::ParentDir) {
+                        up += 1;
                     }
                 }
                 if up > depth {

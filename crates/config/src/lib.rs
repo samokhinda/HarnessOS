@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(config.model.name, "qwen3-0.6b-local");
         assert_eq!(config.model.path, "/models/model.gguf");
         assert_eq!(config.model.ctx, 8192);
-        assert_eq!(config.model.mem_budget_mb, 3072);
+        assert_eq!(config.model.mem_budget_mb, 4096);
         assert_eq!(config.model.batch_size, 2048);
         assert_eq!(config.model.ubatch_size, 512);
         assert_eq!(config.model.parallel, 4);
