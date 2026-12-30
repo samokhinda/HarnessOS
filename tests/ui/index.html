@@ -2,19 +2,23 @@
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <script>try{var q=new URLSearchParams(location.search).get('lang');var st=q||localStorage.getItem('harnessui.lang');var n=(navigator.language||'ru').slice(0,2);document.documentElement.lang=(st==='en'||st==='ru')?st:(n==='en'?'en':'ru');}catch(e){}</script>
+<script>try{var fs=Number(localStorage.getItem('harnessui.fontScale')||'110');if(!(fs>=90&&fs<=150))fs=110;document.documentElement.style.setProperty('--ui-font-scale',String(fs/100));}catch(e){}</script>
 <title>HarnessOS · Mission Control</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/styles.css"></head><body data-view="desktop" data-context="off" data-boot="loading">
 <section id="loginView" class="login-view" hidden role="dialog" aria-modal="true" aria-labelledby="loginTitle">
   <div class="login-card">
+    <button type="button" id="loginLangToggle" class="mini login-lang">EN</button>
     <img class="login-logo" src="/logo-spin-frame.png" alt="HarnessOS" width="72" height="72">
     <div class="login-wordmark"><span>Harness</span><span class="boot-os">OS</span></div>
     <h1 id="loginTitle">Вход в HarnessOS</h1>
     <p class="muted">Введите токен доступа, чтобы открыть Mission Control.</p>
     <form id="loginForm" class="login-form" autocomplete="off">
       <label for="loginToken">Токен доступа</label>
-      <input id="loginToken" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required maxlength="512" placeholder="токен из /run/harness/ui.token">
-      <div class="login-actions"><button type="submit" id="loginSubmit" class="btn primary">Войти</button><button type="button" id="loginLangToggle" class="mini">EN</button></div>
+      <div class="login-token-row">
+        <input id="loginToken" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required maxlength="512" placeholder="токен из /run/harness/ui.token">
+        <button type="submit" id="loginSubmit" class="btn primary">Войти</button>
+      </div>
     </form>
     <div id="loginError" class="login-error" role="alert" hidden></div>
     <p class="muted small">Где взять токен: в гостевой консоли выполните <code>cat /run/harness/ui.token</code> или откройте ссылку <code>/?token=…</code>.</p>
@@ -46,8 +50,13 @@
   <div id="badge" class="badge">model: —</div>
   <div id="agent" class="agent-label">agent: —</div>
   <button type="button" id="langToggle" class="topbtn lang-toggle" title="Переключить на английский" aria-label="EN — Переключить на английский">EN</button>
-  <button type="button" id="settingsOpen" class="topbtn" aria-haspopup="dialog" title="Настройки моделей">⚙</button>
+  <button type="button" id="settingsOpen" class="topbtn" aria-haspopup="menu" aria-expanded="false" title="Настройки" aria-label="Настройки"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-gear" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.754a3.246 3.246 0 1 0 0 6.492 3.246 3.246 0 0 0 0-6.492M5.754 8a2.246 2.246 0 1 1 4.492 0 2.246 2.246 0 0 1-4.492 0"/><path d="M9.796 1.343c-.527-1.79-3.065-1.79-3.592 0l-.094.319a.873.873 0 0 1-1.255.52l-.292-.16c-1.64-.892-3.433.902-2.54 2.541l.159.292a.873.873 0 0 1-.52 1.255l-.319.094c-1.79.527-1.79 3.065 0 3.592l.319.094a.873.873 0 0 1 .52 1.255l-.16.292c-.892 1.64.901 3.434 2.541 2.54l.292-.159a.873.873 0 0 1 1.255.52l.094.319c.527 1.79 3.065 1.79 3.592 0l.094-.319a.873.873 0 0 1 1.255-.52l.292.16c1.64.893 3.434-.902 2.54-2.541l-.159-.292a.873.873 0 0 1 .52-1.255l.319-.094c1.79-.527 1.79-3.065 0-3.592l-.319-.094a.873.873 0 0 1-.52-1.255l.16-.292c.893-1.64-.902-3.433-2.541-2.54l-.292.159a.873.873 0 0 1-1.255-.52zm-2.633.283c.246-.835 1.428-.835 1.674 0l.094.319a1.873 1.873 0 0 0 2.693 1.115l.291-.16c.764-.415 1.6.42 1.184 1.185l-.159.292a1.873 1.873 0 0 0 1.116 2.692l.318.094c.835.246.835 1.428 0 1.674l-.319.094a1.873 1.873 0 0 0-1.115 2.693l.16.291c.415.764-.42 1.6-1.185 1.184l-.291-.159a1.873 1.873 0 0 0-2.693 1.116l-.094.318c-.246.835-1.428.835-1.674 0l-.094-.319a1.873 1.873 0 0 0-2.692-1.115l-.292.16c-.764.415-1.6-.42-1.184-1.185l.159-.291A1.873 1.873 0 0 0 1.945 8.93l-.319-.094c-.835-.246-.835-1.428 0-1.674l.319-.094A1.873 1.873 0 0 0 3.06 4.377l-.16-.292c-.415-.764.42-1.6 1.185-1.184l.292.159a1.873 1.873 0 0 0 2.692-1.115z"/></svg></button>
 </header>
+
+<div id="settingsMenu" class="access-menu topbar-menu" role="menu" aria-label="Настройки" hidden>
+  <button type="button" class="access-item" role="menuitem" data-settings-menu-action="settings"><span class="access-item-label">Настройки</span></button>
+  <button type="button" class="access-item" role="menuitem" data-settings-menu-action="logout"><span class="access-item-label">Выход</span></button>
+</div>
 
 <div id="navOverlay" class="nav-overlay" hidden></div>
 
@@ -145,7 +154,7 @@
         <div id="composerMenu" class="composer-menu" role="menu" hidden>
           <button type="button" role="menuitem" data-composer-action="new">Новый диалог</button>
           <button type="button" role="menuitem" data-composer-action="system">Система</button>
-          <button type="button" role="menuitem" data-composer-action="settings">Настройки моделей</button>
+          <button type="button" role="menuitem" data-composer-action="settings">Настройки</button>
           <button type="button" role="menuitem" data-composer-action="tools">Инструменты</button>
           <button type="button" role="menuitem" data-composer-action="goal">Цель сессии</button>
         </div>
@@ -159,16 +168,6 @@
       <div class="system-layout">
         <div class="system-center">
           <div class="system-split">
-            <section class="card terminal-card" aria-label="Bash-консоль">
-              <div class="card-head"><h2>bash · /work</h2><span class="pill">sandbox</span><button type="button" id="terminalClear" class="mini">очистить</button></div>
-              <pre id="terminalOutput" class="terminal-output" aria-live="polite">HarnessOS bash · /work · sandboxed (no network)
-</pre>
-              <form id="terminalForm" class="terminal-form" autocomplete="off">
-                <span class="terminal-prompt" aria-hidden="true">$</span>
-                <input id="terminalInput" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="ls -la /work" aria-label="Команда bash">
-                <button type="submit" class="mini">↵</button>
-              </form>
-            </section>
             <section class="card log-panel" aria-label="Панели системы">
               <div class="card-head">
                 <div class="sys-tabs" role="tablist" aria-label="Панели системы">
@@ -333,7 +332,7 @@
 
 <div id="modelAddOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="modelAddTitle">
-<div class="dialog-head"><h2 id="modelAddTitle">Добавить модель</h2><button type="button" id="modelAddClose" class="mini">закрыть</button></div>
+<div class="dialog-head"><h2 id="modelAddTitle">Добавить модель</h2><button type="button" id="modelAddClose" class="dialog-close" title="Закрыть окно" aria-label="Закрыть окно"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button></div>
 <div class="dialog-body">
   <div class="model-tabs" role="tablist" aria-label="Тип модели">
     <button type="button" role="tab" data-model-kind="local" class="is-active" aria-selected="true">Локальная из /models</button>
@@ -373,7 +372,7 @@
 
 <div id="modelEditOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="modelEditTitle">
-<div class="dialog-head"><h2 id="modelEditTitle">Настроить модель</h2><button type="button" id="modelEditClose" class="mini">закрыть</button></div>
+<div class="dialog-head"><h2 id="modelEditTitle">Настроить модель</h2><button type="button" id="modelEditClose" class="dialog-close" title="Закрыть окно" aria-label="Закрыть окно"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button></div>
 <div class="dialog-body">
   <p id="modelEditMeta" class="muted small"></p>
   <form id="modelEditForm" class="model-form">
@@ -424,19 +423,45 @@
 
 <div id="settingsOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-<div class="dialog-head"><h2 id="settingsTitle">Настройки моделей</h2><button type="button" id="settingsClose" class="mini">закрыть</button></div>
+<div class="dialog-head"><h2 id="settingsTitle">Настройки</h2><button type="button" id="settingsClose" class="dialog-close" title="Закрыть окно" aria-label="Закрыть окно"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button></div>
 <div class="dialog-body">
-<section class="settings-section"><h3>Системная модель</h3><div id="systemModels"><div class="muted">loading…</div></div><p class="muted small">Модель для первичной привязки предустановленных агентов при первом запуске и для новых установок. Смена не меняет уже настроенных агентов и их открытые сессии.</p></section>
-<section class="settings-section"><h3>Агенты</h3><div id="agentModels"><div class="muted">loading…</div></div><p class="muted small">Модель по умолчанию хранится в <code>/var/lib/harness/agent-model/&lt;id&gt;</code> и подставляется в новые чаты. Выбор модели в чате хранится в сессии и не меняет паспорт агента. Смена по умолчанию не перезапускает агента и не меняет уже открытые сессии. Уровень thinking задаётся в подписанном манифесте и здесь только отображается.</p></section>
-<section class="settings-section"><h3>Язык и доступность</h3><div class="settings-row"><span class="muted small">Язык интерфейса</span><button type="button" id="settingsLang" class="mini">RU / EN</button><button type="button" id="settingsLogout" class="mini">Выйти</button><span class="muted small">Тема: тёмная; контраст и уменьшение движения следуют системным настройкам.</span></div></section>
-<section class="settings-section"><h3>SSH</h3><div id="settingsSsh" class="muted small">loading…</div></section>
-<section class="settings-section"><h3>Сеть и egress</h3><div id="settingsEgress" class="muted small">loading…</div></section>
-<section class="settings-section"><h3>Доверие и подписи</h3><div id="settingsTrust" class="muted small">loading…</div></section>
-<section class="settings-section"><h3>Системная информация</h3><div id="settingsSystem" class="muted small">loading…</div></section>
+<div class="settings-tabs" role="tablist" aria-label="Настройки">
+  <button type="button" class="settings-tab is-active" id="settingsTabGeneral" role="tab" aria-selected="true" aria-controls="settingsPaneGeneral" data-settings-tab="general">Язык и доступность</button>
+  <button type="button" class="settings-tab" id="settingsTabSsh" role="tab" aria-selected="false" aria-controls="settingsPaneSsh" data-settings-tab="ssh" tabindex="-1">SSH</button>
+  <button type="button" class="settings-tab" id="settingsTabEgress" role="tab" aria-selected="false" aria-controls="settingsPaneEgress" data-settings-tab="egress" tabindex="-1">Сеть и egress</button>
+  <button type="button" class="settings-tab" id="settingsTabTrust" role="tab" aria-selected="false" aria-controls="settingsPaneTrust" data-settings-tab="trust" tabindex="-1">Доверие и подписи</button>
+  <button type="button" class="settings-tab" id="settingsTabSystem" role="tab" aria-selected="false" aria-controls="settingsPaneSystem" data-settings-tab="system" tabindex="-1">Системная информация</button>
+</div>
+<div id="settingsPaneGeneral" class="settings-pane" role="tabpanel" aria-labelledby="settingsTabGeneral">
+  <section class="settings-section">
+    <div class="settings-row"><span class="muted small">Язык интерфейса</span><button type="button" id="settingsLang" class="mini">RU / EN</button></div>
+    <div class="settings-row"><span class="muted small"><label for="settingsFontScale">Размер системного шрифта</label></span><select id="settingsFontScale" aria-label="Размер системного шрифта"><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="125">125%</option><option value="150">150%</option></select></div>
+    <div class="settings-row"><span class="muted small">Тема: тёмная; контраст и уменьшение движения следуют системным настройкам.</span></div>
+  </section>
+</div>
+<div id="settingsPaneSsh" class="settings-pane" role="tabpanel" aria-labelledby="settingsTabSsh" hidden>
+  <section class="settings-section"><div id="settingsSsh" class="muted small">loading…</div></section>
+</div>
+<div id="settingsPaneEgress" class="settings-pane" role="tabpanel" aria-labelledby="settingsTabEgress" hidden>
+  <section class="settings-section"><div id="settingsEgress" class="muted small">loading…</div></section>
+</div>
+<div id="settingsPaneTrust" class="settings-pane" role="tabpanel" aria-labelledby="settingsTabTrust" hidden>
+  <section class="settings-section"><div id="settingsTrust" class="muted small">loading…</div></section>
+</div>
+<div id="settingsPaneSystem" class="settings-pane" role="tabpanel" aria-labelledby="settingsTabSystem" hidden>
+  <section class="settings-section"><div id="settingsSystem" class="muted small">loading…</div></section>
+</div>
+</div></div></div>
+<div id="logoutOverlay" class="overlay" hidden>
+<div class="dialog confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="logoutTitle">
+<div class="dialog-head"><h2 id="logoutTitle">Выйти из HarnessOS?</h2><button type="button" id="logoutClose" class="dialog-close" title="Закрыть окно" aria-label="Закрыть окно"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button></div>
+<div class="dialog-body">
+  <p class="muted">Сеанс будет завершён. Для входа снова понадобится токен доступа.</p>
+  <div class="filters"><button type="button" id="logoutConfirm" class="btn primary">Выйти</button><button type="button" id="logoutCancel" class="btn ghost">Отмена</button></div>
 </div></div></div>
 <div id="agentCreateOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="agentCreateTitle">
-<div class="dialog-head"><h2 id="agentCreateTitle">Создать агента</h2><button type="button" id="agentCreateClose" class="mini">закрыть</button></div>
+<div class="dialog-head"><h2 id="agentCreateTitle">Создать агента</h2><button type="button" id="agentCreateClose" class="dialog-close" title="Закрыть окно" aria-label="Закрыть окно"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button></div>
 <div class="dialog-body">
   <form id="agentCreateForm" class="model-form">
     <div class="model-grid">
@@ -463,7 +488,7 @@
 </div></div></div>
 <div id="appBuilderOverlay" class="overlay" hidden>
 <div class="dialog builder-dialog" role="dialog" aria-modal="true" aria-labelledby="appBuilderTitle">
-<div class="dialog-head"><h2 id="appBuilderTitle">Конструктор приложения</h2><button type="button" id="appBuilderClose" class="mini">закрыть</button></div>
+<div class="dialog-head"><h2 id="appBuilderTitle">Конструктор приложения</h2><button type="button" id="appBuilderClose" class="dialog-close" title="Закрыть окно" aria-label="Закрыть окно"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button></div>
 <div class="dialog-body model-form">
   <div class="model-grid builder-meta">
     <label>Приложение<select id="appBuilderApp"><option value="">Новое приложение</option></select></label>
@@ -522,7 +547,7 @@
 </div></div></div>
 <div id="agentEditOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="agentEditTitle">
-<div class="dialog-head"><h2 id="agentEditTitle">Настроить агента</h2><button type="button" id="agentEditClose" class="mini">закрыть</button></div>
+<div class="dialog-head"><h2 id="agentEditTitle">Настроить агента</h2><button type="button" id="agentEditClose" class="dialog-close" title="Закрыть окно" aria-label="Закрыть окно"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button></div>
 <div class="dialog-body">
   <p id="agentEditMeta" class="muted small"></p>
   <p id="agentEditReadonly" class="muted small" hidden>Встроенный или пакетный агент подписан release-ключом. Поля манифеста (цель, пути, лимиты, окно и т.д.) доступны только для чтения. Можно менять модель по умолчанию, обычные инструменты, pinned и сеть агента.</p>
@@ -651,7 +676,7 @@
 </div></div></div>
 <div id="mcpCatalogOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mcpCatalogTitle">
-<div class="dialog-head"><h2 id="mcpCatalogTitle">Каталог MCP-серверов</h2><button type="button" id="mcpCatalogClose" class="mini">закрыть</button></div>
+<div class="dialog-head"><h2 id="mcpCatalogTitle">Каталог MCP-серверов</h2><button type="button" id="mcpCatalogClose" class="dialog-close" title="Закрыть окно" aria-label="Закрыть окно"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button></div>
 <div class="dialog-body">
   <p class="muted small">Установленные в системе MCP-серверы и их инструменты, доступные агентам-приложениям ОС.</p>
   <div class="filters">
@@ -664,7 +689,7 @@
 </div>
 <div id="agentJournalOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="agentJournalTitle">
-<div class="dialog-head"><h2 id="agentJournalTitle">Журнал агента</h2><button type="button" id="agentJournalClose" class="mini">закрыть</button></div>
+<div class="dialog-head"><h2 id="agentJournalTitle">Журнал агента</h2><button type="button" id="agentJournalClose" class="dialog-close" title="Закрыть окно" aria-label="Закрыть окно"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button></div>
 <div class="dialog-body">
   <div class="filters"><span id="agentJournalMeta" class="muted small" data-no-i18n="1"></span><span class="top-spacer"></span><button type="button" id="agentJournalRefresh" class="mini">обновить</button></div>
   <div id="agentJournalList" class="journal-list"><div class="muted small">loading…</div></div>
@@ -674,7 +699,7 @@
 </div>
 <div id="fullAccessOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="fullAccessTitle">
-<div class="dialog-head"><h2 id="fullAccessTitle">Полный доступ</h2><button type="button" id="fullAccessClose" class="mini" aria-label="Закрыть">закрыть</button></div>
+<div class="dialog-head"><h2 id="fullAccessTitle">Полный доступ</h2><button type="button" id="fullAccessClose" class="dialog-close" title="Закрыть окно" aria-label="Закрыть окно"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg></button></div>
 <div class="dialog-body">
   <p><strong>Что изменится:</strong> агент сможет выполнять инструменты, изменяющие файлы и запускающие команды, без отдельного подтверждения. Sandbox, пути и политика egress на сервере сохраняются.</p>
   <p class="muted small">Действие применяется к текущей сессии. Подтверждение записывается в audit. Вы сможете вернуть «Только чтение» или «Рабочая область» в любой момент.</p>

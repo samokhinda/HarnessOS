@@ -171,6 +171,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(401, {"code": "invalid_token", "message": "токен неверный или устарел",
                                  "hint": "возьмите токен в гостевой консоли: cat /run/harness/ui.token"})
             return
+        if self.path.startswith("/api/logout"):
+            self._json(200, {"ok": True}, {"Set-Cookie": "harnessui_token=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"})
+            return
         if AUTH_TOKEN and not self.path.startswith("/api/healthz"):
             if not self._authorized():
                 self._json(401, {"code": "unauthorized", "message": "требуется вход", "hint": "откройте / и введите токен"})
@@ -216,6 +219,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/agents/update"):
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length) or b"{}")
+            settings_body = body.get("settings") or {}
+            profile = (settings_body.get("model") or {}).get("profile")
+            if body.get("id") and profile:
+                AGENT_MODELS[str(body["id"])] = profile
             data = json.dumps({"id": body.get("id", ""), "digest": "sha256:" + "b" * 64,
                                "restarted": True}).encode()
             self.send_response(200)

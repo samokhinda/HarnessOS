@@ -104,12 +104,13 @@ const assert = (cond, message) => { if (!cond) throw new Error(message); };
   assert((await manager.locator('.agent-window-chat-empty').textContent()).includes('Менеджер приложений готов'), 'app-manager greeting missing');
   assert((await manager.locator('.agent-window-chat-empty').textContent()).includes('Создай приложение для заметок'), 'app-manager starter hints missing');
   assert(await assistant.locator('.agent-window-pin').isVisible(), 'assistant window needs a pin button');
-  // Lifecycle group sits immediately before pin: stop enabled, start disabled
-  // while the agent is running.
+  // Lifecycle group sits immediately before the journal button, which sits
+  // immediately before pin: stop enabled, start disabled while running.
   assert(await assistant.locator('.agent-window-lifecycle').isVisible(), 'window lifecycle group missing');
   assert(await assistant.locator('.agent-window-lifecycle-stop svg.bi-pause').count() === 1, 'stop icon missing');
   assert(await assistant.locator('.agent-window-lifecycle-start svg.bi-play').count() === 1, 'start icon missing');
-  assert(await assistant.locator('.agent-window-pin').evaluate((node) => !!(node.previousElementSibling && node.previousElementSibling.classList.contains('agent-window-lifecycle'))), 'lifecycle group must precede the pin button');
+  assert(await assistant.locator('.agent-window-journal').evaluate((node) => !!(node.previousElementSibling && node.previousElementSibling.classList.contains('agent-window-lifecycle'))), 'lifecycle group must precede the journal button');
+  assert(await assistant.locator('.agent-window-pin').evaluate((node) => !!(node.previousElementSibling && node.previousElementSibling.classList.contains('agent-window-journal'))), 'journal button must precede the pin button');
   assert(await assistant.locator('.agent-window-lifecycle-stop').isEnabled(), 'stop must be enabled for a running agent');
   assert(await assistant.locator('.agent-window-lifecycle-start').isDisabled(), 'start must be disabled for a running agent');
   // Settings gear sits immediately after pin and opens the agent edit modal.
@@ -180,7 +181,7 @@ const assert = (cond, message) => { if (!cond) throw new Error(message); };
   const popup = page.locator('.agent-window-popup');
   assert(await popup.isVisible(), 'window + menu did not open');
   const popupText = await popup.innerText();
-  assert(popupText.includes('Новый диалог') && popupText.includes('Система') && popupText.includes('Настройки моделей'), 'window + menu items missing: ' + popupText);
+  assert(popupText.includes('Новый диалог') && popupText.includes('Система') && popupText.includes('Настройки'), 'window + menu items missing: ' + popupText);
   await page.keyboard.press('Escape');
   assert(await popup.count() === 0, 'window + menu did not close');
   await assistant.locator('.agent-window-mode').click();

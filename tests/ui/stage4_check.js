@@ -21,6 +21,16 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   // Login screen is served without a cookie; invalid token gives a human hint.
   await page.goto(base + '/?lang=ru', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#loginView:not([hidden])', { timeout: 8000 });
+  {
+    const tokenBox = await page.locator('#loginToken').boundingBox();
+    const submitBox = await page.locator('#loginSubmit').boundingBox();
+    assert(tokenBox && submitBox && Math.abs((tokenBox.y + tokenBox.height / 2) - (submitBox.y + submitBox.height / 2)) < 4,
+      'login button must sit on the token input row: ' + JSON.stringify({ tokenBox, submitBox }));
+    const cardBox = await page.locator('.login-card').boundingBox();
+    const langBox = await page.locator('#loginLangToggle').boundingBox();
+    assert(cardBox && langBox && cardBox.x + cardBox.width - (langBox.x + langBox.width) < 40 && langBox.y - cardBox.y < 40,
+      'login language toggle must sit in the top-right corner: ' + JSON.stringify({ cardBox, langBox }));
+  }
   await page.screenshot({ path: require('path').join(__dirname, 'screenshots/stage4-login-1440x900.png'), fullPage: false });
   {const title=await page.locator('#loginTitle').innerText(); assert(title === 'Вход в HarnessOS', 'login title missing: '+JSON.stringify(title)+' url='+page.url()+' lang='+await page.evaluate(()=>document.documentElement.lang)+' boot='+await page.evaluate(()=>document.body.dataset.boot));}
   await page.fill('#loginToken', 'wrong-token');
@@ -200,12 +210,56 @@ const assert = (condition, message) => { if (!condition) fail(message); };
     return b && /OK/.test(b.textContent || '');
   }, null, { timeout: 5000 });
 
-  // Settings contain SSH, egress, trust and system info sections.
+  // Settings contain SSH, egress, trust and system info sections; the topbar
+  // uses the same gear icon as the agent window and the dialog is "Настройки".
+  assert(await page.locator('#settingsOpen svg.bi-gear').count() === 1, 'settings gear icon missing');
   await page.click('#settingsOpen');
+  await page.waitForSelector('#settingsMenu:not([hidden])', { timeout: 3000 });
+  const menuText = await page.locator('#settingsMenu').innerText();
+  assert(menuText.includes('Настройки') && menuText.includes('Выход'), 'settings menu items missing: ' + menuText);
+  await page.click('#settingsMenu [data-settings-menu-action="settings"]');
   await page.waitForSelector('#settingsOverlay:not([hidden])', { timeout: 3000 });
+  assert((await page.locator('#settingsTitle').innerText()) === 'Настройки', 'settings title missing');
+  assert(await page.locator('#systemModels, #agentModels').count() === 0, 'model sections must be removed from settings');
+  assert(await page.locator('#settingsLogout').count() === 0, 'sign-out must be in the gear menu, not settings');
+  assert(await page.locator('#settingsClose svg.bi-x-lg').count() === 1, 'modal close button must use the X icon');
   const settingsText = await page.locator('#settingsOverlay').textContent();
   assert(settingsText.includes('SSH') && (settingsText.includes('Доверие') || settingsText.includes('Trust')), 'settings sections missing: '+settingsText.slice(0,600));
+  // Every settings section lives in its own tab; only the active pane is visible.
+  assert(await page.locator('[data-settings-tab]').count() === 5, 'settings must have five section tabs');
+  assert(await page.locator('#settingsPaneGeneral').isVisible(), 'language tab must be active first');
+  await page.click('#settingsTabSsh');
+  assert(await page.locator('#settingsPaneSsh').isVisible() && await page.locator('#settingsPaneGeneral').isHidden(), 'SSH tab did not switch');
+  await page.click('#settingsTabEgress');
+  assert(await page.locator('#settingsPaneEgress').isVisible(), 'egress tab did not switch');
+  await page.click('#settingsTabTrust');
+  assert(await page.locator('#settingsPaneTrust').isVisible(), 'trust tab did not switch');
+  await page.click('#settingsTabSystem');
+  assert(await page.locator('#settingsPaneSystem').isVisible(), 'system tab did not switch');
+  await page.waitForFunction(() => ['settingsSsh', 'settingsEgress', 'settingsTrust', 'settingsSystem'].every((id) => {
+    const node = document.querySelector('#' + id);
+    return node && node.textContent && !/loading|загрузка/i.test(node.textContent);
+  }), null, { timeout: 5000 });
+  await page.click('#settingsTabGeneral');
+  await page.waitForSelector('#settingsPaneGeneral:not([hidden])', { timeout: 3000 });
+  // System font size scales text immediately and persists the preference.
+  assert((await page.locator('#settingsFontScale').inputValue()) === '110', 'default font scale is not 110%');
+  const titleSize = await page.locator('#settingsTitle').evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
+  await page.selectOption('#settingsFontScale', '125');
+  const scaledTitleSize = await page.locator('#settingsTitle').evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
+  assert(Math.abs(scaledTitleSize / titleSize - 125 / 110) < 0.02, 'font scale did not resize text: ' + titleSize + ' -> ' + scaledTitleSize);
+  assert((await page.evaluate(() => localStorage.getItem('harnessui.fontScale'))) === '125', 'font scale was not persisted');
+  await page.selectOption('#settingsFontScale', '110');
+  // Sign-out lives in the gear menu and asks for confirmation; cancel keeps the session.
   await page.click('#settingsClose');
+  await page.click('#settingsOpen');
+  await page.waitForSelector('#settingsMenu:not([hidden])', { timeout: 3000 });
+  await page.click('#settingsMenu [data-settings-menu-action="logout"]');
+  await page.waitForSelector('#logoutOverlay:not([hidden])', { timeout: 3000 });
+  assert((await page.locator('#logoutTitle').innerText()).includes('HarnessOS'), 'logout dialog title missing');
+  await page.click('#logoutCancel');
+  await page.waitForSelector('#logoutOverlay', { state: 'hidden', timeout: 3000 });
+  assert(await page.locator('#settingsOverlay').isHidden(), 'settings must stay closed after menu logout');
 
   // Agent settings network override: specific host:port or wildcard *.
   await page.click('[data-view-target="desktop"]');
@@ -277,6 +331,21 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   // Secrets/tokens must not be exposed in localStorage.
   const stored = await page.evaluate(() => JSON.stringify(localStorage));
   assert(!stored.includes('demo-token'), 'token leaked into localStorage');
+
+  // Confirming sign-out clears the session and returns to the login view.
+  await page.click('#settingsOpen');
+  await page.waitForSelector('#settingsMenu:not([hidden])', { timeout: 3000 });
+  await page.click('#settingsMenu [data-settings-menu-action="logout"]');
+  await page.waitForSelector('#logoutOverlay:not([hidden])', { timeout: 3000 });
+  await page.click('#logoutConfirm');
+  await page.waitForSelector('#loginView:not([hidden])', { timeout: 8000 });
+  // The login language toggle reflects the active language and switches back.
+  assert(await page.evaluate(() => document.documentElement.lang) === 'en', 'login view must keep the chosen language');
+  assert((await page.locator('#loginLangToggle').innerText()) === 'RU', 'login language toggle must show the other language');
+  await page.click('#loginLangToggle');
+  await page.waitForFunction(() => document.documentElement.lang === 'ru', null, { timeout: 8000 });
+  await page.waitForSelector('#loginView:not([hidden])', { timeout: 8000 });
+  assert((await page.locator('#loginLangToggle').innerText()) === 'EN', 'login language toggle did not update after switching');
 
   assert(errors.length === 0, 'page errors: ' + errors.join('; '));
   console.log('stage4: PASS (login, onboarding, chat parity, cancel, full access, packages, trust, schedules, services, diagnostics, settings, i18n)');
