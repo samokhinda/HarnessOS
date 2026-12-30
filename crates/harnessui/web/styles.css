@@ -71,11 +71,10 @@ body[data-boot="loading"] .app{visibility:hidden}
   font:800 calc(13px * var(--ui-font-scale,1))/1 var(--mono);clip-path:polygon(50% 0%,93% 25%,93% 75%,50% 100%,7% 75%,7% 25%)}
 .brand-name{font-weight:800;font-size:calc(15px * var(--ui-font-scale,1));letter-spacing:.06em}
 .brand-sub{color:var(--dim);font-size:calc(9px * var(--ui-font-scale,1));letter-spacing:.12em;text-transform:uppercase;margin-left:2px}
-.view-switch{display:inline-flex;gap:2px;padding:3px;background:var(--surface);border:1px solid var(--border);border-radius:9px}
-.view-tab{position:relative;padding:5px 11px;border-radius:6px;color:var(--muted);font-size:calc(11px * var(--ui-font-scale,1));font-weight:600}
-.view-tab:hover{color:var(--text)}
-.view-tab.is-active{background:var(--raised);color:var(--text)}
-.view-tab.is-active::after,
+.view-switch{display:inline-flex;align-items:center;gap:4px}
+.view-tab{border:1px solid transparent;border-radius:7px;background:none;color:var(--muted);font-size:calc(11px * var(--ui-font-scale,1));font-weight:700;padding:6px 10px;cursor:pointer}
+.view-tab:hover{color:var(--accent)}
+.view-tab.is-active{color:var(--accent);border-color:var(--border-strong);background:var(--surface)}
 .model-tabs button.is-active::after{content:"";position:absolute;left:10%;bottom:1px;width:80%;height:2px;border-radius:2px;background:var(--accent)}
 .badge{border:1px solid var(--border);border-radius:var(--r-pill);padding:4px 9px;font-size:calc(10px * var(--ui-font-scale,1));font-weight:700;letter-spacing:.03em;white-space:nowrap}
 .badge.local{color:var(--ok);border-color:#214c3c;background:#0c1712}
@@ -673,7 +672,6 @@ button.agent-window-session:hover{border-color:var(--border);background:var(--ra
   .brand-name{font-size:calc(13px * var(--ui-font-scale,1))}
   .badge{font-size:calc(9px * var(--ui-font-scale,1));padding:3px 7px;max-width:140px;overflow:hidden;text-overflow:ellipsis}
   .view-tab{padding:4px 8px;font-size:calc(10px * var(--ui-font-scale,1))}
-  .view-switch{padding:2px}
   .chat-view{padding:12px 10px 0}
   .task-head h1{font-size:calc(19px * var(--ui-font-scale,1))}
   .task-head p{font-size:calc(11px * var(--ui-font-scale,1))}
