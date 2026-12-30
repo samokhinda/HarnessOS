@@ -838,6 +838,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 time.sleep(1)
             return
+        if self.path.startswith("/api/sessions/active"):
+            from urllib.parse import parse_qs, urlparse
+            query = parse_qs(urlparse(self.path).query)
+            session = (query.get("session") or [""])[0]
+            self._json(200, {"api_version": 1, "active": False, "session": session})
+            return
         if self.path.startswith("/api/sessions/events"):
             from urllib.parse import parse_qs, urlparse
             query = parse_qs(urlparse(self.path).query)

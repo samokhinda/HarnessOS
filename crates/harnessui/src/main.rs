@@ -1380,6 +1380,21 @@ fn handle_connection(mut stream: TcpStream, token: &str, broker: &str, state: &A
         respond_rpc(&mut stream, reply);
         return;
     }
+    if path == "/api/sessions/active" && method == "GET" {
+        let agent = query_value(query, "id").unwrap_or("a-assistant");
+        let session = query_value(query, "session").unwrap_or("");
+        let reply = rpc_params(
+            broker,
+            "session.active",
+            json!({"agent": agent, "session": session}),
+        );
+        respond_api_rpc(
+            &mut stream,
+            reply,
+            "check the agent id and session id, then retry",
+        );
+        return;
+    }
     if path == "/api/sessions/events" && method == "GET" {
         let agent = query_value(query, "id").unwrap_or("a-assistant");
         let session = query_value(query, "session").unwrap_or("");

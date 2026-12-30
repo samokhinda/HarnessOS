@@ -739,6 +739,27 @@ fn handle_line(line: &str, agent: &Agent, peer_uid: Option<u32>) -> String {
             let tool = params.get("tool").and_then(Value::as_str);
             ok(id, agent.revoke_grant(session, tool))
         }
+        "session.active" | "session.running" => {
+            let Some(session) = params.get("session").and_then(Value::as_str) else {
+                return error(
+                    id,
+                    -32602,
+                    "session.active requires params.session".to_string(),
+                );
+            };
+            if let Err(err) = harnessos_llm_config::validate_session_id(session) {
+                return error(id, -32602, err);
+            }
+            let active = agent.session_active(session);
+            ok(
+                id,
+                json!({
+                    "active": active,
+                    "session": session,
+                    "api_version": 1,
+                }),
+            )
+        }
         "session.cancel" | "cancel" => {
             let Some(session) = params.get("session").and_then(Value::as_str) else {
                 return error(

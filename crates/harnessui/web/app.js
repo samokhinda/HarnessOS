@@ -2471,12 +2471,44 @@ async function openWindowSession(entry,session){
     if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
     windowChatScroll(entry);
     renderWindowSessions(entry);
+    refreshWindowActive(entry);
   }catch(err){
     windowChatEmpty(entry);
     updateWindowChatStatus(entry,'');
     windowChatNotice(entry,'err',I18N.t('Не удалось открыть ')+session+': '+err);
   }
 }
+async function refreshWindowActive(entry){
+  const c=entry&&entry.chat;
+  if(!c||!c.thread||c.activeChecking)return;
+  const session=c.thread;
+  c.activeChecking=true;
+  try{
+    const r=await fetch('/api/sessions/active?id='+encodeURIComponent(entry.agent.id)+'&session='+encodeURIComponent(session),{cache:'no-store'});
+    if(!r.ok)return;
+    const data=await r.json();
+    if(c.thread!==session)return;
+    if(data.active&&!c.busy){
+      c.busy=true;
+      updateWindowChatBusy(entry);
+      if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
+    }else if(!data.active&&c.busy&&!c.controller){
+      c.busy=false;
+      updateWindowChatBusy(entry);
+      updateWindowChatStatus(entry,'');
+      if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
+    }
+  }catch(_){/* status polling is best-effort */}
+  finally{c.activeChecking=false;}
+}
+setInterval(()=>{
+  if(document.hidden)return;
+  for(const entry of desktopWindows.values()){
+    const c=entry&&entry.chat;
+    if(c&&c.thread)refreshWindowActive(entry);
+  }
+},2500);
+
 function defaultAssistantId(){
   const da=lastStatus&&lastStatus.default_agent;
   return (da&&!da.error&&da.id)||'a-assistant';

@@ -859,6 +859,10 @@ fn handle_line(line: &str) -> String {
         },
         // Server-side run cancellation. The broker resolves the per-agent
         // socket and asks agentd to flip the active run flag.
+        "session.active" | "session.running" => match session_active(request.get("params")) {
+            Ok(value) => ok(id, value),
+            Err(err) => error(id, -32000, err),
+        },
         "agui.cancel" | "agent.cancel" | "session.cancel" => {
             match agui_cancel(request.get("params")) {
                 Ok(value) => ok(id, value),
@@ -2845,6 +2849,49 @@ fn agent_access(params: Option<&Value>) -> Result<Value, String> {
         }),
     );
     Ok(result)
+}
+
+fn session_active(params: Option<&Value>) -> Result<Value, String> {
+    let params = params.ok_or_else(|| "session.active requires params".to_string())?;
+    let session = params
+        .get("session")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "session.active requires params.session".to_string())?;
+    if !valid_session(session) {
+        return Err(format!("invalid session id '{session}'"));
+    }
+    let agent = params
+        .get("agent")
+        .or_else(|| params.get("id"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .or_else(default_agent_id)
+        .unwrap_or_else(|| "a-assistant".to_string());
+    if !valid_id(&agent) {
+        return Err(format!("invalid agent id '{agent}'"));
+    }
+    let socket = agent_chat_socket(Some(&agent))?;
+    let result = agent_rpc_socket(
+        &socket,
+        "session.active",
+        json!({"session": session}),
+        std::time::Duration::from_secs(5),
+    );
+    match result {
+        Ok(value) => Ok(json!({
+            "api_version": 1,
+            "agent": agent,
+            "session": session,
+            "active": value.get("active").and_then(Value::as_bool).unwrap_or(false),
+        })),
+        Err(err) if err.contains("agent unavailable") => Ok(json!({
+            "api_version": 1,
+            "agent": agent,
+            "session": session,
+            "active": false,
+        })),
+        Err(err) => Err(err),
+    }
 }
 
 fn agui_cancel(params: Option<&Value>) -> Result<Value, String> {

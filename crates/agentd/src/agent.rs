@@ -1183,6 +1183,14 @@ impl Agent {
             .is_some_and(|flag| flag.load(Ordering::SeqCst))
     }
 
+    /// Whether a run is currently registered for this session.
+    pub fn session_active(&self, session: &str) -> bool {
+        self.active_runs
+            .lock()
+            .map(|runs| runs.contains_key(session))
+            .unwrap_or(false)
+    }
+
     /// Flip the active run flag for one session. Returns false when nothing is
     /// running for that session (an idempotent operator action).
     pub fn cancel_session(&self, session: &str) -> bool {
