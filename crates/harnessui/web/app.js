@@ -3805,6 +3805,19 @@ async function setSystemProfile(profile){
 }
 function settingsOpen(){const o=$('settingsOverlay');return !!o&&!o.hidden}
 function logoutOpen(){const o=$('logoutOverlay');return !!o&&!o.hidden}
+function setSettingsTab(name){
+  const tabs=[...document.querySelectorAll('[data-settings-tab]')];
+  if(!tabs.length)return;
+  const activeTab=tabs.find(tab=>tab.dataset.settingsTab===name)||tabs[0];
+  tabs.forEach(tab=>{
+    const active=tab===activeTab;
+    tab.classList.toggle('is-active',active);
+    tab.setAttribute('aria-selected',active?'true':'false');
+    tab.tabIndex=active?0:-1;
+    const pane=$(tab.getAttribute('aria-controls'));
+    if(pane)pane.hidden=!active;
+  });
+}
 function settingsMenuOpen(){const m=$('settingsMenu');return !!m&&!m.hidden}
 function closeSettingsMenu(){
   const m=$('settingsMenu'); if(!m||m.hidden)return;
@@ -3870,6 +3883,21 @@ function bindSettings(){
   });
   if(close)close.addEventListener('click',closeSettings);
   if(overlay)overlay.addEventListener('click',ev=>{if(ev.target===overlay)closeSettings()});
+  const settingsTabs=[...document.querySelectorAll('[data-settings-tab]')];
+  settingsTabs.forEach((tab,index)=>{
+    tab.addEventListener('click',()=>setSettingsTab(tab.dataset.settingsTab));
+    tab.addEventListener('keydown',ev=>{
+      if(ev.key!=='ArrowRight'&&ev.key!=='ArrowLeft'&&ev.key!=='Home'&&ev.key!=='End')return;
+      ev.preventDefault();
+      let next;
+      if(ev.key==='Home')next=settingsTabs[0];
+      else if(ev.key==='End')next=settingsTabs[settingsTabs.length-1];
+      else next=settingsTabs[(index+(ev.key==='ArrowRight'?1:-1)+settingsTabs.length)%settingsTabs.length];
+      setSettingsTab(next.dataset.settingsTab);
+      next.focus();
+    });
+  });
+  setSettingsTab(settingsTabs.length?settingsTabs.find(tab=>tab.classList.contains('is-active'))?.dataset.settingsTab:'general');
   const menu=$('settingsMenu');
   if(menu)menu.addEventListener('click',ev=>{
     const item=ev.target.closest('[data-settings-menu-action]'); if(!item)return;

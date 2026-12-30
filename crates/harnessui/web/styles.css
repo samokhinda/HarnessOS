@@ -627,6 +627,12 @@ button.agent-window-session:hover{border-color:var(--border);background:var(--ra
 .dialog-close svg{width:14px;height:14px;display:block}
 .dialog-body{padding:14px 15px;overflow:auto;display:flex;flex-direction:column;gap:18px}
 .dialog-body h3{margin:0 0 8px;font-size:calc(10px * var(--ui-font-scale,1));letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.settings-tabs{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--border)}
+.settings-tab{border:1px solid transparent;border-radius:7px;background:none;color:var(--muted);font-size:calc(11px * var(--ui-font-scale,1));font-weight:700;padding:6px 10px;cursor:pointer}
+.settings-tab:hover{color:var(--accent)}
+.settings-tab.is-active{color:var(--accent);border-color:var(--border-strong);background:var(--surface)}
+.settings-pane{display:flex;flex-direction:column;gap:18px;min-height:180px}
+.settings-pane[hidden]{display:none}
 .dialog-body p{margin:8px 0 0;line-height:1.5}
 .dialog-body code{font:calc(10.5px * var(--ui-font-scale,1)) var(--mono);color:var(--info)}
 .settings-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid #162235;font-size:calc(12px * var(--ui-font-scale,1))}

@@ -225,10 +225,23 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   assert(await page.locator('#settingsClose svg.bi-x-lg').count() === 1, 'modal close button must use the X icon');
   const settingsText = await page.locator('#settingsOverlay').textContent();
   assert(settingsText.includes('SSH') && (settingsText.includes('Доверие') || settingsText.includes('Trust')), 'settings sections missing: '+settingsText.slice(0,600));
+  // Every settings section lives in its own tab; only the active pane is visible.
+  assert(await page.locator('[data-settings-tab]').count() === 5, 'settings must have five section tabs');
+  assert(await page.locator('#settingsPaneGeneral').isVisible(), 'language tab must be active first');
+  await page.click('#settingsTabSsh');
+  assert(await page.locator('#settingsPaneSsh').isVisible() && await page.locator('#settingsPaneGeneral').isHidden(), 'SSH tab did not switch');
+  await page.click('#settingsTabEgress');
+  assert(await page.locator('#settingsPaneEgress').isVisible(), 'egress tab did not switch');
+  await page.click('#settingsTabTrust');
+  assert(await page.locator('#settingsPaneTrust').isVisible(), 'trust tab did not switch');
+  await page.click('#settingsTabSystem');
+  assert(await page.locator('#settingsPaneSystem').isVisible(), 'system tab did not switch');
   await page.waitForFunction(() => ['settingsSsh', 'settingsEgress', 'settingsTrust', 'settingsSystem'].every((id) => {
     const node = document.querySelector('#' + id);
     return node && node.textContent && !/loading|загрузка/i.test(node.textContent);
   }), null, { timeout: 5000 });
+  await page.click('#settingsTabGeneral');
+  await page.waitForSelector('#settingsPaneGeneral:not([hidden])', { timeout: 3000 });
   // System font size scales text immediately and persists the preference.
   assert((await page.locator('#settingsFontScale').inputValue()) === '110', 'default font scale is not 110%');
   const titleSize = await page.locator('#settingsTitle').evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
