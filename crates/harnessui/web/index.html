@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/styles.css"></head><body data-view="desktop" data-context="off" data-boot="loading">
 <section id="loginView" class="login-view" hidden role="dialog" aria-modal="true" aria-labelledby="loginTitle">
   <div class="login-card">
+    <button type="button" id="loginLangToggle" class="mini login-lang">EN</button>
     <img class="login-logo" src="/logo-spin-frame.png" alt="HarnessOS" width="72" height="72">
     <div class="login-wordmark"><span>Harness</span><span class="boot-os">OS</span></div>
     <h1 id="loginTitle">Вход в HarnessOS</h1>
@@ -18,7 +19,6 @@
         <input id="loginToken" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required maxlength="512" placeholder="токен из /run/harness/ui.token">
         <button type="submit" id="loginSubmit" class="btn primary">Войти</button>
       </div>
-      <div class="login-actions"><button type="button" id="loginLangToggle" class="mini">EN</button></div>
     </form>
     <div id="loginError" class="login-error" role="alert" hidden></div>
     <p class="muted small">Где взять токен: в гостевой консоли выполните <code>cat /run/harness/ui.token</code> или откройте ссылку <code>/?token=…</code>.</p>

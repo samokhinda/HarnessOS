@@ -26,6 +26,10 @@ const assert = (condition, message) => { if (!condition) fail(message); };
     const submitBox = await page.locator('#loginSubmit').boundingBox();
     assert(tokenBox && submitBox && Math.abs((tokenBox.y + tokenBox.height / 2) - (submitBox.y + submitBox.height / 2)) < 4,
       'login button must sit on the token input row: ' + JSON.stringify({ tokenBox, submitBox }));
+    const cardBox = await page.locator('.login-card').boundingBox();
+    const langBox = await page.locator('#loginLangToggle').boundingBox();
+    assert(cardBox && langBox && cardBox.x + cardBox.width - (langBox.x + langBox.width) < 40 && langBox.y - cardBox.y < 40,
+      'login language toggle must sit in the top-right corner: ' + JSON.stringify({ cardBox, langBox }));
   }
   await page.screenshot({ path: require('path').join(__dirname, 'screenshots/stage4-login-1440x900.png'), fullPage: false });
   {const title=await page.locator('#loginTitle').innerText(); assert(title === 'Вход в HarnessOS', 'login title missing: '+JSON.stringify(title)+' url='+page.url()+' lang='+await page.evaluate(()=>document.documentElement.lang)+' boot='+await page.evaluate(()=>document.body.dataset.boot));}
