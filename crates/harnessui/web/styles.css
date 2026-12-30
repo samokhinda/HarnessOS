@@ -632,6 +632,9 @@ button.agent-window-session:hover{border-color:var(--border);background:var(--ra
 .dialog.confirm-dialog{width:min(460px,100%)}
 .dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 15px;border-bottom:1px solid var(--border)}
 .dialog-head h2{margin:0;font-size:calc(13px * var(--ui-font-scale,1));color:var(--text)}
+.dialog-close{display:grid;place-items:center;width:24px;height:24px;flex:0 0 auto;padding:0;border:1px solid transparent;border-radius:6px;color:var(--muted);background:transparent}
+.dialog-close:hover{border-color:var(--err);color:var(--err);background:rgba(251,113,133,.08)}
+.dialog-close svg{width:14px;height:14px;display:block}
 .dialog-body{padding:14px 15px;overflow:auto;display:flex;flex-direction:column;gap:18px}
 .dialog-body h3{margin:0 0 8px;font-size:calc(10px * var(--ui-font-scale,1));letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
 .dialog-body p{margin:8px 0 0;line-height:1.5}

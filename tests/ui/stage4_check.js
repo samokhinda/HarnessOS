@@ -222,6 +222,7 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   assert((await page.locator('#settingsTitle').innerText()) === 'Настройки', 'settings title missing');
   assert(await page.locator('#systemModels, #agentModels').count() === 0, 'model sections must be removed from settings');
   assert(await page.locator('#settingsLogout').count() === 0, 'sign-out must be in the gear menu, not settings');
+  assert(await page.locator('#settingsClose svg.bi-x-lg').count() === 1, 'modal close button must use the X icon');
   const settingsText = await page.locator('#settingsOverlay').textContent();
   assert(settingsText.includes('SSH') && (settingsText.includes('Доверие') || settingsText.includes('Trust')), 'settings sections missing: '+settingsText.slice(0,600));
   await page.waitForFunction(() => ['settingsSsh', 'settingsEgress', 'settingsTrust', 'settingsSystem'].every((id) => {

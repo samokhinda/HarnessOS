@@ -7264,7 +7264,6 @@ window.loadSystemSkills=loadSystemSkills;
     o.hidden=false;
     const ack=$('fullAccessAck'); if(ack)ack.checked=false;
     const confirm=$('fullAccessConfirm'); if(confirm)confirm.disabled=true;
-    const closeBtn=$('fullAccessClose'); if(closeBtn)closeBtn.textContent=I18N.t('закрыть');
     const cancel=$('fullAccessCancel'); if(cancel)cancel.textContent=I18N.t('Отмена');
     const title=$('fullAccessTitle'); if(title)title.textContent=I18N.t('Полный доступ');
     if(ack){ack.focus();}
