@@ -14,8 +14,11 @@
     <p class="muted">Введите токен доступа, чтобы открыть Mission Control.</p>
     <form id="loginForm" class="login-form" autocomplete="off">
       <label for="loginToken">Токен доступа</label>
-      <input id="loginToken" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required maxlength="512" placeholder="токен из /run/harness/ui.token">
-      <div class="login-actions"><button type="submit" id="loginSubmit" class="btn primary">Войти</button><button type="button" id="loginLangToggle" class="mini">EN</button></div>
+      <div class="login-token-row">
+        <input id="loginToken" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" required maxlength="512" placeholder="токен из /run/harness/ui.token">
+        <button type="submit" id="loginSubmit" class="btn primary">Войти</button>
+      </div>
+      <div class="login-actions"><button type="button" id="loginLangToggle" class="mini">EN</button></div>
     </form>
     <div id="loginError" class="login-error" role="alert" hidden></div>
     <p class="muted small">Где взять токен: в гостевой консоли выполните <code>cat /run/harness/ui.token</code> или откройте ссылку <code>/?token=…</code>.</p>

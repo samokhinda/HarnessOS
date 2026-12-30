@@ -843,6 +843,9 @@ button.agent-window-session:hover{border-color:var(--border);background:var(--ra
 .login-card h1{font-size:calc(22px * var(--ui-font-scale,1));margin:0 0 6px}
 .login-form{display:grid;gap:8px;margin:18px 0}
 .login-form input{width:100%;background:#0b0f13;color:#f4efe6;border:1px solid #3d4b5a;border-radius:10px;padding:11px 12px;font:inherit}
+.login-token-row{display:flex;align-items:stretch;gap:10px;width:100%}
+.login-token-row input{flex:1 1 auto;width:auto;min-width:0}
+.login-token-row .btn{flex:0 0 auto;min-height:0;padding:0 18px;white-space:nowrap}
 .login-actions{display:flex;gap:10px;align-items:center;justify-content:center}
 .login-error{background:#4a1d1d;border:1px solid #b84a4a;color:#ffd9d9;border-radius:10px;padding:10px 12px;margin:8px 0}
 .login-card code{background:#0b0f13;border:1px solid #303a45;border-radius:5px;padding:1px 5px;color:#f2d29b}

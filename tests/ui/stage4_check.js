@@ -21,6 +21,12 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   // Login screen is served without a cookie; invalid token gives a human hint.
   await page.goto(base + '/?lang=ru', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#loginView:not([hidden])', { timeout: 8000 });
+  {
+    const tokenBox = await page.locator('#loginToken').boundingBox();
+    const submitBox = await page.locator('#loginSubmit').boundingBox();
+    assert(tokenBox && submitBox && Math.abs((tokenBox.y + tokenBox.height / 2) - (submitBox.y + submitBox.height / 2)) < 4,
+      'login button must sit on the token input row: ' + JSON.stringify({ tokenBox, submitBox }));
+  }
   await page.screenshot({ path: require('path').join(__dirname, 'screenshots/stage4-login-1440x900.png'), fullPage: false });
   {const title=await page.locator('#loginTitle').innerText(); assert(title === 'Вход в HarnessOS', 'login title missing: '+JSON.stringify(title)+' url='+page.url()+' lang='+await page.evaluate(()=>document.documentElement.lang)+' boot='+await page.evaluate(()=>document.body.dataset.boot));}
   await page.fill('#loginToken', 'wrong-token');
