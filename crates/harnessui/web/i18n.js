@@ -786,7 +786,11 @@
   "Событий сборки пока нет.": "No build events yet.",
   "ok": "ok",
   "события разработки": "developer events",
-  "Журнал разработки недоступен: ": "Developer log unavailable: "
+  "Журнал разработки недоступен: ": "Developer log unavailable: ",
+  "Журнал агента": "Agent journal",
+  "Журнал агента пуст.": "Agent journal is empty.",
+  "событий: ": "events: ",
+  "Журнал агента недоступен: ": "Agent journal unavailable: "
 
 };
 

@@ -7,6 +7,7 @@ const FULLSCREEN_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height=
 const FULLSCREEN_EXIT_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-fullscreen-exit" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 0a.5.5 0 0 1 .5.5v4A1.5 1.5 0 0 1 4.5 6h-4a.5.5 0 0 1 0-1h4a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 1 .5-.5m5 0a.5.5 0 0 1 .5.5v4a.5.5 0 0 0 .5.5h4a.5.5 0 0 1 0 1h-4A1.5 1.5 0 0 1 10 4.5v-4a.5.5 0 0 1 .5-.5M0 10.5a.5.5 0 0 1 .5-.5h4A1.5 1.5 0 0 1 6 11.5v4a.5.5 0 0 1-1 0v-4a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 1-.5-.5m10 1a1.5 1.5 0 0 1 1.5-1.5h4a.5.5 0 0 1 0 1h-4a.5.5 0 0 0-.5.5v4a.5.5 0 0 1-1 0z"/></svg>';
 const CLOSE_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg>';
 
+const JOURNAL_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-clipboard" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1z"/><path d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0z"/></svg>';
 const STOP_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-stop-fill" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>';
 const MCP_FOLDER_ID='mcp-catalog';
 const MCP_FOLDER_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-folder" viewBox="0 0 16 16"><path d="M.54 3.87.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.826a2 2 0 0 1-1.991-1.819l-.637-7a2 2 0 0 1 .342-1.31zM2.19 4a1 1 0 0 0-.996 1.09l.637 7a1 1 0 0 0 .995.91h10.348a1 1 0 0 0 .995-.91l.637-7A1 1 0 0 0 13.81 4zm4.69-1.707A1 1 0 0 0 6.172 2H2.5a1 1 0 0 0-1 .981l.006.139q.323-.119.684-.12h5.396z"/></svg>';
@@ -3048,6 +3049,63 @@ document.addEventListener('click',ev=>{
 });
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape')closeWindowPopups();});
 
+let agentJournalAgent='';
+function openAgentJournal(agent,entry){
+  const overlay=$('agentJournalOverlay'); if(!overlay)return;
+  agentJournalAgent=String(agent&&agent.id||'');
+  const meta=$('agentJournalMeta');
+  if(meta){
+    const session=entry&&entry.chat&&entry.chat.thread?(' · session '+entry.chat.thread):'';
+    meta.textContent=agentJournalAgent+(agent&&agent.name?' ('+agent.name+')':'')+session;
+  }
+  overlay.hidden=false;
+  loadAgentJournal();
+  const close=$('agentJournalClose'); if(close)close.focus();
+}
+function closeAgentJournal(){
+  const overlay=$('agentJournalOverlay'); if(overlay)overlay.hidden=true;
+}
+async function loadAgentJournal(){
+  const list=$('agentJournalList'), status=$('agentJournalStatus');
+  if(!list)return;
+  list.replaceChildren(el('div','muted small',I18N.t('загрузка…')));
+  if(status)status.textContent='';
+  try{
+    const r=await fetch('/api/audit?lines=1000',{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    const rows=(Array.isArray(data.tail)?data.tail:[]).filter(ev=>{
+      const d=ev&&ev.detail||{}; const id=String(agentJournalAgent);
+      return d.agent===id||d.id===id;
+    });
+    list.replaceChildren();
+    if(!rows.length){list.append(el('div','muted small',I18N.t('Журнал агента пуст.')));}
+    const ordered=rows.slice(-300).reverse();
+    ordered.forEach(ev=>{
+      const d=ev.detail||{};
+      const type=String(ev.event||ev.type||'event');
+      const entry=el('div','journal-entry');
+      const head=el('div','journal-head');
+      head.append(el('strong','','#'+String(ev.seq==null?'':ev.seq)+' · '+type),
+        el('span','muted small',new Date(Number(ev.ts||ev.timestamp||0)).toLocaleString()));
+      const body=el('pre','journal-body');
+      let detail=JSON.stringify(d,null,2);
+      if(detail.length>4000)detail=detail.slice(0,4000)+'…';
+      body.textContent=detail;
+      entry.append(head,body);
+      if(['error','failed','denied'].includes(type)||d.ok===false||d.result==='error')entry.classList.add('is-error');
+      list.append(entry);
+    });
+    if(status)status.textContent=I18N.t('событий: ')+rows.length;
+  }catch(e){
+    list.replaceChildren(el('div','err',I18N.t('Журнал агента недоступен: ')+String(e&&e.message||e)));
+  }
+}
+if($('agentJournalClose'))$('agentJournalClose').addEventListener('click',closeAgentJournal);
+if($('agentJournalRefresh'))$('agentJournalRefresh').addEventListener('click',loadAgentJournal);
+if($('agentJournalOverlay'))$('agentJournalOverlay').addEventListener('click',ev=>{if(ev.target===$('agentJournalOverlay'))closeAgentJournal()});
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&$('agentJournalOverlay')&&!$('agentJournalOverlay').hidden)closeAgentJournal();});
+
 function createDesktopWindow(agent,index){
   const host=$('desktopWindows');
   const area=host.getBoundingClientRect();
@@ -3093,6 +3151,12 @@ function createDesktopWindow(agent,index){
   start.setAttribute('aria-label',start.title);
   start.addEventListener('click',ev=>{ev.stopPropagation();startDesktopAgent(agent.id);});
   power.append(stop,start);
+  const journal=el('button','agent-window-journal');
+  journal.type='button';
+  journal.innerHTML=JOURNAL_SVG;
+  journal.title=I18N.t('Журнал агента');
+  journal.setAttribute('aria-label',journal.title);
+  journal.addEventListener('click',ev=>{ev.stopPropagation();openAgentJournal(agent,entry);});
   const pin=el('button','agent-window-pin');
   pin.type='button';
   pin.hidden=true;
@@ -3123,7 +3187,7 @@ function createDesktopWindow(agent,index){
   hide.title=I18N.t('Закрыть окно');
   hide.setAttribute('aria-label',hide.title);
   hide.addEventListener('click',ev=>{ev.stopPropagation();closeDesktopApplication(agent.id);});
-  bar.append(dot,title,spacer,power,pin,gear,max,min,hide);
+  bar.append(dot,title,spacer,power,journal,pin,gear,max,min,hide);
 
   const body=el('div','agent-window-body');
   let windowApps=null;

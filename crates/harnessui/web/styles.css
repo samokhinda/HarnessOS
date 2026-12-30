@@ -495,13 +495,13 @@ pre{white-space:pre-wrap;word-break:break-word;font:10px/1.45 var(--mono);color:
 .agent-window-badges .pill{padding:1px 6px;font-size:8px}
 .agent-window-bar .top-spacer{flex:1 1 auto;min-width:6px}
 .agent-window-lifecycle{display:flex;align-items:center;gap:2px;flex:0 0 auto}
-.agent-window-pin,.agent-window-gear,.agent-window-lifecycle-stop,.agent-window-lifecycle-start{display:grid;place-items:center;width:24px;height:24px;flex:0 0 auto;padding:0;border:1px solid transparent;border-radius:6px;
+.agent-window-journal,.agent-window-pin,.agent-window-gear,.agent-window-lifecycle-stop,.agent-window-lifecycle-start{display:grid;place-items:center;width:24px;height:24px;flex:0 0 auto;padding:0;border:1px solid transparent;border-radius:6px;
   color:var(--muted);font-size:11px;line-height:1}
-.agent-window-pin:hover,.agent-window-gear:hover,.agent-window-lifecycle-stop:hover:not(:disabled),.agent-window-lifecycle-start:hover:not(:disabled){border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.agent-window-journal:hover,.agent-window-pin:hover,.agent-window-gear:hover,.agent-window-lifecycle-stop:hover:not(:disabled),.agent-window-lifecycle-start:hover:not(:disabled){border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
 .agent-window-pin[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
 .agent-window-lifecycle-stop:disabled,.agent-window-lifecycle-start:disabled{opacity:.35;cursor:default}
 .agent-window-lifecycle-stop.is-busy,.agent-window-lifecycle-start.is-busy{opacity:.5;cursor:wait}
-.agent-window-pin svg,.agent-window-gear svg,.agent-window-lifecycle-stop svg,.agent-window-lifecycle-start svg,.pin-btn svg,.agent-window-max svg,.agent-window-min svg,.agent-window-hide svg,.agent-window-close svg{width:14px;height:14px;display:block}
+.agent-window-journal svg,.agent-window-pin svg,.agent-window-gear svg,.agent-window-lifecycle-stop svg,.agent-window-lifecycle-start svg,.pin-btn svg,.agent-window-max svg,.agent-window-min svg,.agent-window-hide svg,.agent-window-close svg{width:14px;height:14px;display:block}
 .agent-window-max,.agent-window-min,.agent-window-hide{display:grid;place-items:center;width:24px;height:24px;flex:0 0 auto;padding:0;border:1px solid transparent;border-radius:6px;
   color:var(--muted);font-size:14px;line-height:1}
 .agent-window-max:hover,.agent-window-min:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
@@ -875,3 +875,10 @@ body[data-boot="login"] .app,body[data-boot="login"] .statusbar{display:none}
 .overlay .dialog{max-height:92vh;overflow:auto}
 :focus-visible{outline:2px solid #f2b45e;outline-offset:2px}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}}
+
+/* agent journal dialog */
+.journal-list{display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow:auto}
+.journal-entry{border:1px solid var(--border);border-radius:6px;padding:7px 9px;background:var(--raised)}
+.journal-entry.is-error{border-color:var(--err)}
+.journal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;font-size:11px}
+.journal-body{margin:0;white-space:pre-wrap;word-break:break-word;font:10.5px var(--mono);color:var(--muted);max-height:220px;overflow:auto}

@@ -662,6 +662,16 @@
 </div>
 </div>
 </div>
+<div id="agentJournalOverlay" class="overlay" hidden>
+<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="agentJournalTitle">
+<div class="dialog-head"><h2 id="agentJournalTitle">Журнал агента</h2><button type="button" id="agentJournalClose" class="mini">закрыть</button></div>
+<div class="dialog-body">
+  <div class="filters"><span id="agentJournalMeta" class="muted small" data-no-i18n="1"></span><span class="top-spacer"></span><button type="button" id="agentJournalRefresh" class="mini">обновить</button></div>
+  <div id="agentJournalList" class="journal-list"><div class="muted small">loading…</div></div>
+  <div id="agentJournalStatus" class="muted small" role="status"></div>
+</div>
+</div>
+</div>
 <div id="fullAccessOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="fullAccessTitle">
 <div class="dialog-head"><h2 id="fullAccessTitle">Полный доступ</h2><button type="button" id="fullAccessClose" class="mini" aria-label="Закрыть">закрыть</button></div>
