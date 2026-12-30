@@ -691,6 +691,7 @@
   "Ключи не настроены.": "No keys configured.",
   "Публичный ключ передаётся при установке (--ssh-key-file); приватные ключи не показываются.": "The public key is supplied during installation (--ssh-key-file); private keys are never shown.",
   "Выйти": "Sign out",
+  "Выход": "Sign out",
   "Выйти из HarnessOS?": "Sign out of HarnessOS?",
   "Сеанс будет завершён. Для входа снова понадобится токен доступа.": "The session will end. You will need the access token to sign in again.",
   "Размер системного шрифта": "System font size",

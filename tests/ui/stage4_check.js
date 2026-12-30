@@ -204,9 +204,14 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   // uses the same gear icon as the agent window and the dialog is "Настройки".
   assert(await page.locator('#settingsOpen svg.bi-gear').count() === 1, 'settings gear icon missing');
   await page.click('#settingsOpen');
+  await page.waitForSelector('#settingsMenu:not([hidden])', { timeout: 3000 });
+  const menuText = await page.locator('#settingsMenu').innerText();
+  assert(menuText.includes('Настройки') && menuText.includes('Выход'), 'settings menu items missing: ' + menuText);
+  await page.click('#settingsMenu [data-settings-menu-action="settings"]');
   await page.waitForSelector('#settingsOverlay:not([hidden])', { timeout: 3000 });
   assert((await page.locator('#settingsTitle').innerText()) === 'Настройки', 'settings title missing');
   assert(await page.locator('#systemModels, #agentModels').count() === 0, 'model sections must be removed from settings');
+  assert(await page.locator('#settingsLogout').count() === 0, 'sign-out must be in the gear menu, not settings');
   const settingsText = await page.locator('#settingsOverlay').textContent();
   assert(settingsText.includes('SSH') && (settingsText.includes('Доверие') || settingsText.includes('Trust')), 'settings sections missing: '+settingsText.slice(0,600));
   await page.waitForFunction(() => ['settingsSsh', 'settingsEgress', 'settingsTrust', 'settingsSystem'].every((id) => {
@@ -221,14 +226,16 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   assert(Math.abs(scaledTitleSize / titleSize - 125 / 110) < 0.02, 'font scale did not resize text: ' + titleSize + ' -> ' + scaledTitleSize);
   assert((await page.evaluate(() => localStorage.getItem('harnessui.fontScale'))) === '125', 'font scale was not persisted');
   await page.selectOption('#settingsFontScale', '110');
-  // Sign-out asks for confirmation and cancel keeps the session.
-  await page.click('#settingsLogout');
+  // Sign-out lives in the gear menu and asks for confirmation; cancel keeps the session.
+  await page.click('#settingsClose');
+  await page.click('#settingsOpen');
+  await page.waitForSelector('#settingsMenu:not([hidden])', { timeout: 3000 });
+  await page.click('#settingsMenu [data-settings-menu-action="logout"]');
   await page.waitForSelector('#logoutOverlay:not([hidden])', { timeout: 3000 });
   assert((await page.locator('#logoutTitle').innerText()).includes('HarnessOS'), 'logout dialog title missing');
   await page.click('#logoutCancel');
   await page.waitForSelector('#logoutOverlay', { state: 'hidden', timeout: 3000 });
-  assert(await page.locator('#settingsOverlay').isVisible(), 'cancel closed settings');
-  await page.click('#settingsClose');
+  assert(await page.locator('#settingsOverlay').isHidden(), 'settings must stay closed after menu logout');
 
   // Agent settings network override: specific host:port or wildcard *.
   await page.click('[data-view-target="desktop"]');
@@ -303,8 +310,8 @@ const assert = (condition, message) => { if (!condition) fail(message); };
 
   // Confirming sign-out clears the session and returns to the login view.
   await page.click('#settingsOpen');
-  await page.waitForSelector('#settingsOverlay:not([hidden])', { timeout: 3000 });
-  await page.click('#settingsLogout');
+  await page.waitForSelector('#settingsMenu:not([hidden])', { timeout: 3000 });
+  await page.click('#settingsMenu [data-settings-menu-action="logout"]');
   await page.waitForSelector('#logoutOverlay:not([hidden])', { timeout: 3000 });
   await page.click('#logoutConfirm');
   await page.waitForSelector('#loginView:not([hidden])', { timeout: 8000 });

@@ -3805,6 +3805,23 @@ async function setSystemProfile(profile){
 }
 function settingsOpen(){const o=$('settingsOverlay');return !!o&&!o.hidden}
 function logoutOpen(){const o=$('logoutOverlay');return !!o&&!o.hidden}
+function settingsMenuOpen(){const m=$('settingsMenu');return !!m&&!m.hidden}
+function closeSettingsMenu(){
+  const m=$('settingsMenu'); if(!m||m.hidden)return;
+  m.hidden=true;
+  const gear=$('settingsOpen'); if(gear)gear.setAttribute('aria-expanded','false');
+}
+function openSettingsMenu(){
+  const m=$('settingsMenu'), gear=$('settingsOpen'); if(!m||!gear)return;
+  if(typeof closeWindowPopups==='function')closeWindowPopups();
+  m.hidden=false;
+  gear.setAttribute('aria-expanded','true');
+  const rect=gear.getBoundingClientRect();
+  const width=m.offsetWidth;
+  m.style.left=Math.max(8,Math.min(rect.right-width,window.innerWidth-width-8))+'px';
+  m.style.top=(rect.bottom+6)+'px';
+  const first=m.querySelector('button'); if(first)first.focus();
+}
 function openSettings(){
   const o=$('settingsOverlay'); if(!o)return;
   o.hidden=false;
@@ -3825,7 +3842,7 @@ function openLogout(){
 function closeLogout(){
   const o=$('logoutOverlay'); if(!o)return;
   o.hidden=true;
-  const btn=$('settingsLogout'); if(btn)btn.focus();
+  const btn=$('settingsOpen'); if(btn)btn.focus();
 }
 async function confirmLogout(){
   const btn=$('logoutConfirm'); if(btn)btn.disabled=true;
@@ -3846,12 +3863,23 @@ async function applyAgentModel(id,profile){
 }
 function bindSettings(){
   const open=$('settingsOpen'), close=$('settingsClose'), overlay=$('settingsOverlay');
-  if(open)open.addEventListener('click',openSettings);
+  if(open)open.addEventListener('click',ev=>{
+    ev.stopPropagation();
+    if(settingsMenuOpen()){closeSettingsMenu();open.focus();}
+    else openSettingsMenu();
+  });
   if(close)close.addEventListener('click',closeSettings);
   if(overlay)overlay.addEventListener('click',ev=>{if(ev.target===overlay)closeSettings()});
-  const logout=$('settingsLogout'), logoutOverlay=$('logoutOverlay');
+  const menu=$('settingsMenu');
+  if(menu)menu.addEventListener('click',ev=>{
+    const item=ev.target.closest('[data-settings-menu-action]'); if(!item)return;
+    const action=item.dataset.settingsMenuAction;
+    closeSettingsMenu();
+    if(action==='settings')openSettings();
+    else if(action==='logout')openLogout();
+  });
+  const logoutOverlay=$('logoutOverlay');
   const logoutClose=$('logoutClose'), logoutCancel=$('logoutCancel'), logoutConfirm=$('logoutConfirm');
-  if(logout)logout.addEventListener('click',openLogout);
   if(logoutClose)logoutClose.addEventListener('click',closeLogout);
   if(logoutCancel)logoutCancel.addEventListener('click',closeLogout);
   if(logoutOverlay)logoutOverlay.addEventListener('click',ev=>{if(ev.target===logoutOverlay)closeLogout()});
@@ -3864,9 +3892,15 @@ function bindSettings(){
       try{localStorage.setItem(FONT_SCALE_KEY,String(value));}catch(_){/* storage disabled */}
     });
   }
+  document.addEventListener('click',ev=>{
+    if(settingsMenuOpen()&&!ev.target.closest('#settingsMenu')&&!ev.target.closest('#settingsOpen'))closeSettingsMenu();
+  });
+  window.addEventListener('resize',closeSettingsMenu);
+  document.addEventListener('scroll',()=>{if(settingsMenuOpen())closeSettingsMenu();},true);
   document.addEventListener('keydown',ev=>{
     if(ev.key!=='Escape')return;
     if(logoutOpen()){closeLogout();ev.preventDefault();}
+    else if(settingsMenuOpen()){closeSettingsMenu();const gear=$('settingsOpen');if(gear)gear.focus();ev.preventDefault();}
     else if(settingsOpen()){closeSettings();ev.preventDefault();}
   });
 }
