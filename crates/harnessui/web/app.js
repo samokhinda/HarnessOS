@@ -6579,53 +6579,6 @@ if(composerModel)composerModel.addEventListener('change',()=>{
 });
 setView('desktop');
 loadGrants();
-const terminalHistory=[]; let terminalHistoryIndex=0; let terminalBusy=false;
-function terminalAppend(text){
-  const out=$('terminalOutput'); if(!out)return;
-  out.textContent+=text; out.scrollTop=out.scrollHeight;
-}
-function terminalClear(){
-  const out=$('terminalOutput'); if(out)out.textContent='';
-}
-async function runTerminalCommand(command){
-  if(terminalBusy)return;
-  terminalBusy=true; $('terminalInput').disabled=true;
-  terminalAppend('$ '+command+'\n');
-  try{
-    const r=await fetch('/api/shell',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({command})});
-    const text=await r.text();
-    if(!r.ok)throw new Error(text);
-    let data={}; try{data=JSON.parse(text)}catch(_){}
-    terminalAppend((data.output||'')+'\n');
-  }catch(e){
-    terminalAppend('error: '+e+'\n');
-  }finally{
-    terminalBusy=false; const input=$('terminalInput'); if(input){input.disabled=false;input.focus();}
-  }
-}
-const terminalForm=$('terminalForm');
-if(terminalForm)terminalForm.addEventListener('submit',ev=>{
-  ev.preventDefault();
-  const input=$('terminalInput'); const command=input.value.trim();
-  if(!command)return;
-  if(command==='clear'){ terminalClear(); input.value=''; return; }
-  terminalHistory.push(command); terminalHistoryIndex=terminalHistory.length;
-  input.value=''; runTerminalCommand(command);
-});
-const terminalInput=$('terminalInput');
-if(terminalInput)terminalInput.addEventListener('keydown',ev=>{
-  if(ev.key==='ArrowUp'){
-    if(!terminalHistory.length)return;
-    terminalHistoryIndex=Math.max(0,terminalHistoryIndex-1);
-    terminalInput.value=terminalHistory[terminalHistoryIndex]||''; ev.preventDefault();
-  }else if(ev.key==='ArrowDown'){
-    if(!terminalHistory.length)return;
-    terminalHistoryIndex=Math.min(terminalHistory.length,terminalHistoryIndex+1);
-    terminalInput.value=terminalHistory[terminalHistoryIndex]||''; ev.preventDefault();
-  }else if(ev.key==='l'&&(ev.ctrlKey||ev.metaKey)){ terminalClear(); ev.preventDefault(); }
-});
-const terminalClearButton=$('terminalClear');
-if(terminalClearButton)terminalClearButton.addEventListener('click',()=>terminalClear());
 if (window.EventSource) {
   const es = new EventSource('/api/events');
   es.addEventListener('status', ev => { try { scheduleRender(JSON.parse(ev.data)); } catch (e) { $('health').textContent='health: error'; } });
