@@ -42,6 +42,9 @@ const DENIED_PATH_PREFIXES: &[&str] = &[
 /// them to a new agent.
 const DENIED_TOOLS: &[&str] = &[
     "pkg.install",
+    "pkg.sign",
+    "dev.build",
+    "dev.install",
     "pkg.list",
     "agent.define",
     "agent.catalog",

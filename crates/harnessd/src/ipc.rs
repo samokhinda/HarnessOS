@@ -6,6 +6,7 @@
 //! called/stopped by their registered parent.
 
 use crate::control::ControlState;
+use crate::developer;
 use harnessos_agent_core::AgentId;
 use harnessos_cap_token::CapabilityToken;
 use serde_json::{json, Value};
@@ -396,6 +397,292 @@ fn handle_line(line: &str, peer_uid: Option<u32>, state: &ControlState) -> Strin
                 return error(id, -32000, "agent manager lock poisoned".to_string());
             };
             ok(id, json!({"packages": manager.catalog_json()}))
+        }
+        "dev.build" => {
+            if !caps_has_tool(&payload, "dev.build") {
+                return error(id, -32003, "caller lacks dev.build capability".to_string());
+            }
+            let state_root = match state.assistant.lock() {
+                Ok(manager) => manager.state_root().to_path_buf(),
+                Err(_) => return error(id, -32000, "agent manager lock poisoned".to_string()),
+            };
+            let policy = match developer::read_policy(&state_root, caller.as_str()) {
+                Ok(policy) => policy,
+                Err(err) => return error(id, -32000, err),
+            };
+            if !policy.can_build() {
+                return error(
+                    id,
+                    -32003,
+                    "developer build is not enabled for this agent; ask the operator to set agent policy".to_string(),
+                );
+            }
+            match developer::run_build(caller.as_str(), &params) {
+                Ok(value) => {
+                    if let Ok(manager) = state.assistant.lock() {
+                        let _ = manager.audit_event(
+                            "agent",
+                            "dev.build",
+                            json!({
+                                "agent": caller.as_str(),
+                                "source_dir": params.get("source_dir"),
+                                "kind": params.get("kind"),
+                                "name": params.get("name"),
+                                "version": params.get("version"),
+                                "ok": value.get("ok"),
+                                "out": value.get("out"),
+                            }),
+                        );
+                    }
+                    ok(id, value)
+                }
+                Err(err) => error(id, -32000, err),
+            }
+        }
+        "pkg.sign" => {
+            if !caps_has_tool(&payload, "pkg.sign") {
+                return error(id, -32003, "caller lacks pkg.sign capability".to_string());
+            }
+            let Some(kind_text) = params.get("kind").and_then(Value::as_str) else {
+                return error(id, -32602, "pkg.sign requires params.kind".to_string());
+            };
+            let Some(path) = params.get("path").and_then(Value::as_str) else {
+                return error(id, -32602, "pkg.sign requires params.path".to_string());
+            };
+            let state_root = match state.assistant.lock() {
+                Ok(manager) => manager.state_root().to_path_buf(),
+                Err(_) => return error(id, -32000, "agent manager lock poisoned".to_string()),
+            };
+            let policy = match developer::read_policy(&state_root, caller.as_str()) {
+                Ok(policy) => policy,
+                Err(err) => return error(id, -32000, err),
+            };
+            if !policy.can_sign(kind_text) {
+                return error(
+                    id,
+                    -32003,
+                    format!("signing kind '{kind_text}' is not enabled for this agent"),
+                );
+            }
+            match developer::sign_artifact(caller.as_str(), kind_text, path) {
+                Ok(value) => {
+                    if let Ok(manager) = state.assistant.lock() {
+                        let _ = manager.audit_event(
+                            "package",
+                            "package.sign",
+                            json!({
+                                "agent": caller.as_str(),
+                                "kind": kind_text,
+                                "path": path,
+                                "key_id": value.get("key_id"),
+                                "result": "ok",
+                            }),
+                        );
+                    }
+                    ok(id, value)
+                }
+                Err(err) => error(id, -32000, err),
+            }
+        }
+        "dev.install" => {
+            if !caps_has_tool(&payload, "dev.install") {
+                return error(
+                    id,
+                    -32003,
+                    "caller lacks dev.install capability".to_string(),
+                );
+            }
+            let action = params
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("install");
+            if action == "rollback" {
+                let Some(kind) = params.get("kind").and_then(Value::as_str) else {
+                    return error(
+                        id,
+                        -32602,
+                        "dev.install rollback requires params.kind".to_string(),
+                    );
+                };
+                let Some(name) = params.get("name").and_then(Value::as_str) else {
+                    return error(
+                        id,
+                        -32602,
+                        "dev.install rollback requires params.name".to_string(),
+                    );
+                };
+                if !matches!(kind, "tool" | "runtime") {
+                    return error(
+                        id,
+                        -32602,
+                        "dev.install rollback supports tool or runtime".to_string(),
+                    );
+                }
+                let state_root = match state.assistant.lock() {
+                    Ok(manager) => manager.state_root().to_path_buf(),
+                    Err(_) => return error(id, -32000, "agent manager lock poisoned".to_string()),
+                };
+                let policy = match developer::read_policy(&state_root, caller.as_str()) {
+                    Ok(policy) => policy,
+                    Err(err) => return error(id, -32000, err),
+                };
+                if !policy.can_install(kind) {
+                    return error(
+                        id,
+                        -32003,
+                        format!("installing kind '{kind}' is not enabled for this agent"),
+                    );
+                }
+                let result = if kind == "tool" {
+                    let binary = std::env::var("HARNESSOS_TOOLD_BIN")
+                        .unwrap_or_else(|_| "/usr/lib/harness/toold".to_string());
+                    match std::process::Command::new(&binary)
+                        .arg("rollback")
+                        .arg(name)
+                        .output()
+                    {
+                        Ok(output) if output.status.success() => Ok(json!({
+                            "kind": "tool",
+                            "name": name,
+                            "action": "rollback",
+                            "result": "ok",
+                            "output": String::from_utf8_lossy(&output.stdout).trim(),
+                        })),
+                        Ok(output) => Err(format!(
+                            "tool rollback failed: {}{}",
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        )),
+                        Err(err) => Err(format!("cannot run toold: {err}")),
+                    }
+                } else {
+                    match state.runtime.lock() {
+                        Ok(mut runtime) => runtime.rollback(name),
+                        Err(_) => Err("runtime manager lock poisoned".to_string()),
+                    }
+                    .map(|value| {
+                        json!({
+                            "kind": "runtime",
+                            "name": name,
+                            "action": "rollback",
+                            "result": value,
+                        })
+                    })
+                };
+                return match result {
+                    Ok(value) => {
+                        if let Ok(manager) = state.assistant.lock() {
+                            let _ = manager.audit_event(
+                                "package",
+                                "package.rollback",
+                                json!({
+                                    "agent": caller.as_str(),
+                                    "kind": kind,
+                                    "name": name,
+                                    "result": "ok",
+                                }),
+                            );
+                        }
+                        ok(id, value)
+                    }
+                    Err(err) => error(id, -32000, err),
+                };
+            }
+            let Some(path) = params.get("path").and_then(Value::as_str) else {
+                return error(id, -32602, "dev.install requires params.path".to_string());
+            };
+            let canonical_work = std::fs::canonicalize("/work")
+                .unwrap_or_else(|_| std::path::PathBuf::from("/work"));
+            let canonical = match std::fs::canonicalize(path) {
+                Ok(path) => path,
+                Err(err) => return error(id, -32000, format!("path {path}: {err}")),
+            };
+            if !canonical.starts_with(&canonical_work) {
+                return error(
+                    id,
+                    -32003,
+                    "dev.install artifact must be under /work".to_string(),
+                );
+            }
+            let kernel = path;
+            let kind = if kernel.ends_with(".tool") || kernel.ends_with(".tool.sig") {
+                "tool"
+            } else if kernel.ends_with(".runtime")
+                || kernel.ends_with(".tar.gz")
+                || kernel.ends_with(".tgz")
+                || kernel.ends_with(".tar.zst")
+            {
+                "runtime"
+            } else {
+                "agent"
+            };
+            let state_root = match state.assistant.lock() {
+                Ok(manager) => manager.state_root().to_path_buf(),
+                Err(_) => return error(id, -32000, "agent manager lock poisoned".to_string()),
+            };
+            let policy = match developer::read_policy(&state_root, caller.as_str()) {
+                Ok(policy) => policy,
+                Err(err) => return error(id, -32000, err),
+            };
+            if !policy.can_install(kind) {
+                return error(
+                    id,
+                    -32003,
+                    format!("installing kind '{kind}' is not enabled for this agent"),
+                );
+            }
+            let result = match kind {
+                "tool" => {
+                    let binary = std::env::var("HARNESSOS_TOOLD_BIN")
+                        .unwrap_or_else(|_| "/usr/lib/harness/toold".to_string());
+                    let output = std::process::Command::new(&binary)
+                        .arg("install")
+                        .arg(kernel)
+                        .output();
+                    match output {
+                        Ok(output) if output.status.success() => Ok(json!({
+                            "kind": "tool",
+                            "path": kernel,
+                            "result": "installed",
+                            "output": String::from_utf8_lossy(&output.stdout).trim(),
+                        })),
+                        Ok(output) => Err(format!(
+                            "tool install failed: {}{}",
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        )),
+                        Err(err) => Err(format!("cannot run toold: {err}")),
+                    }
+                }
+                "runtime" => match state.runtime.lock() {
+                    Ok(mut runtime) => runtime.install_package(std::path::Path::new(kernel)),
+                    Err(_) => Err("runtime manager lock poisoned".to_string()),
+                }
+                .map(|value| json!({"kind": "runtime", "result": value})),
+                _ => match state.assistant.lock() {
+                    Ok(mut manager) => manager.install_app(kernel, false),
+                    Err(_) => Err("agent manager lock poisoned".to_string()),
+                }
+                .map(|value| json!({"kind": "agent", "result": value})),
+            };
+            match result {
+                Ok(value) => {
+                    if let Ok(manager) = state.assistant.lock() {
+                        let _ = manager.audit_event(
+                            "package",
+                            "package.install",
+                            json!({
+                                "agent": caller.as_str(),
+                                "kind": kind,
+                                "path": kernel,
+                                "result": "installed",
+                            }),
+                        );
+                    }
+                    ok(id, value)
+                }
+                Err(err) => error(id, -32000, err),
+            }
         }
         "pkg.install" => {
             if !payload

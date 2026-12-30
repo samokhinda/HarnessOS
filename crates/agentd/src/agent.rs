@@ -130,6 +130,9 @@ impl AccessMode {
 const EXEC_TOOLS: &[&str] = &[
     "bash",
     "pkg.install",
+    "dev.install",
+    "dev.build",
+    "pkg.sign",
     "agent.define",
     "agent.promote",
     "app.pack",
@@ -1178,6 +1181,14 @@ impl Agent {
             .ok()
             .and_then(|runs| runs.get(session).cloned())
             .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    }
+
+    /// Whether a run is currently registered for this session.
+    pub fn session_active(&self, session: &str) -> bool {
+        self.active_runs
+            .lock()
+            .map(|runs| runs.contains_key(session))
+            .unwrap_or(false)
     }
 
     /// Flip the active run flag for one session. Returns false when nothing is
@@ -6629,6 +6640,35 @@ impl Agent {
                     "agent_token": token
                 }),
             ),
+            "pkg.sign" => (
+                "pkg.sign",
+                json!({
+                    "kind": arguments.get("kind"),
+                    "path": arguments.get("path"),
+                    "agent_token": token
+                }),
+            ),
+            "dev.install" => (
+                "dev.install",
+                json!({
+                    "path": arguments.get("path"),
+                    "action": arguments.get("action"),
+                    "kind": arguments.get("kind"),
+                    "name": arguments.get("name"),
+                    "agent_token": token
+                }),
+            ),
+            "dev.build" => (
+                "dev.build",
+                json!({
+                    "source_dir": arguments.get("source_dir"),
+                    "kind": arguments.get("kind"),
+                    "name": arguments.get("name"),
+                    "version": arguments.get("version"),
+                    "command": arguments.get("command"),
+                    "agent_token": token
+                }),
+            ),
             "web.search" => (
                 "web.search",
                 json!({
@@ -6880,6 +6920,9 @@ impl Agent {
             name,
             "pkg.list"
                 | "pkg.install"
+                | "pkg.sign"
+                | "dev.build"
+                | "dev.install"
                 | "security.freeze"
                 | "security.resume"
                 | "security.revoke"

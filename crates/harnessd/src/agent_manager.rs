@@ -1336,11 +1336,20 @@ impl AgentManager {
             .map(|process| process.manifest.clone())
             .or(self.manifest_for(caller)?)
             .ok_or_else(|| format!("caller {caller} manifest is not available"))?;
+        let effective_caps = caps_with_developer_grants(
+            &self.state_dir,
+            caller.as_str(),
+            &caps_with_effective_network(
+                &self.state_dir,
+                caller.as_str(),
+                &parent.spec.capabilities,
+            )?,
+        )?;
         let compiled = crate::agent_forge::compile(
             draft,
             &crate::agent_forge::Principal::Agent {
                 id: caller,
-                caps: &parent.spec.capabilities,
+                caps: &effective_caps,
             },
             Some(&parent),
             &gateway_model_catalog(),
@@ -1415,6 +1424,11 @@ impl AgentManager {
 
     /// Full manifest view for the operator settings dialog. Built-in and
     /// package agents are returned for reading but marked not editable.
+    /// Root state directory, used by Stage 5 operator policy/signing helpers.
+    pub fn state_root(&self) -> &Path {
+        &self.state_dir
+    }
+
     /// Restart a running agent after a root-owned policy override changed so
     /// the freshly minted capability token carries the new grants.
     fn restart_after_policy_change(
@@ -1806,10 +1820,14 @@ impl AgentManager {
                 .registry
                 .get(parent)
                 .ok_or_else(|| format!("parent {parent} is not registered"))?;
-            let parent_caps = caps_with_effective_network(
+            let parent_caps = caps_with_developer_grants(
                 &self.state_dir,
                 parent.as_str(),
-                &parent_record.acb.caps,
+                &caps_with_effective_network(
+                    &self.state_dir,
+                    parent.as_str(),
+                    &parent_record.acb.caps,
+                )?,
             )?;
             if !updated.spec.capabilities.is_subset_of(&parent_caps) {
                 return Err("updated capabilities exceed the parent agent capabilities".to_string());
@@ -1984,11 +2002,20 @@ impl AgentManager {
             .map(|process| process.manifest.clone())
             .or(self.manifest_for(caller)?)
             .ok_or_else(|| format!("caller {caller} manifest is not available"))?;
+        let effective_caps = caps_with_developer_grants(
+            &self.state_dir,
+            caller.as_str(),
+            &caps_with_effective_network(
+                &self.state_dir,
+                caller.as_str(),
+                &parent.spec.capabilities,
+            )?,
+        )?;
         let compiled = crate::agent_forge::compile(
             draft,
             &crate::agent_forge::Principal::Agent {
                 id: caller,
-                caps: &parent.spec.capabilities,
+                caps: &effective_caps,
             },
             Some(&parent),
             &gateway_model_catalog(),
@@ -3396,8 +3423,15 @@ impl AgentManager {
             .get(&parent)
             .cloned()
             .ok_or_else(|| format!("parent {parent} is not registered"))?;
-        let parent_caps =
-            caps_with_effective_network(&self.state_dir, parent.as_str(), &parent_record.acb.caps)?;
+        let parent_caps = caps_with_developer_grants(
+            &self.state_dir,
+            parent.as_str(),
+            &caps_with_effective_network(
+                &self.state_dir,
+                parent.as_str(),
+                &parent_record.acb.caps,
+            )?,
+        )?;
         if !manifest.spec.capabilities.is_subset_of(&parent_caps) {
             return Err("child caps are not a subset of parent caps".to_string());
         }
@@ -4769,6 +4803,9 @@ fn read_network_override(state_root: &Path, id: &str) -> Result<Option<Vec<Capab
     }
     let text =
         fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
     let value: Value =
         serde_json::from_str(&text).map_err(|err| format!("parse {}: {err}", path.display()))?;
     let entries = value
@@ -4906,10 +4943,20 @@ fn write_skills_policy(state_root: &Path, id: &str, skills: &[String]) -> Result
     let path = dir.join(format!("{id}.json"));
     let tmp = dir.join(format!(".{id}.json.tmp"));
     let body = json!({"skills": skills}).to_string();
-    fs::write(&tmp, body).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+    {
+        let mut file =
+            fs::File::create(&tmp).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        std::io::Write::write_all(&mut file, body.as_bytes())
+            .map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        file.sync_all()
+            .map_err(|err| format!("sync {}: {err}", tmp.display()))?;
+    }
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
         .map_err(|err| format!("chmod {}: {err}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|err| format!("rename {}: {err}", path.display()))?;
+    if let Ok(dir) = fs::File::open(&dir) {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 
@@ -4932,9 +4979,13 @@ fn skill_description(text: &str) -> String {
     String::new()
 }
 
-fn available_skills() -> Vec<Value> {
+pub(crate) fn available_skills() -> Vec<Value> {
     let mut names: Vec<(String, String)> = Vec::new();
-    for root in ["/usr/share/harness/skills", "/work/.harness/skills"] {
+    for root in [
+        "/usr/share/harness/skills",
+        "/var/lib/harness/skills",
+        "/work/.harness/skills",
+    ] {
         let Ok(entries) = fs::read_dir(root) else {
             continue;
         };
@@ -4960,6 +5011,43 @@ fn available_skills() -> Vec<Value> {
         .into_iter()
         .map(|(name, description)| json!({"name": name, "description": description}))
         .collect()
+}
+
+/// Operator developer policy is an allowlist for independent applications:
+/// MCP servers explicitly catalogued for this builder, plus optional tool or
+/// network grants. It supplements the builder's manifest capabilities for the
+/// attenuation check; it never modifies the signed manifest itself.
+fn caps_with_developer_grants(
+    state_root: &Path,
+    id: &str,
+    caps: &CapabilitySet,
+) -> Result<CapabilitySet, String> {
+    let policy = crate::developer::read_policy(state_root, id)?;
+    if !policy.developer {
+        return Ok(caps.clone());
+    }
+    let mut items = caps.as_slice().to_vec();
+    let mut add = |cap: Capability| {
+        if !items.iter().any(|existing| existing == &cap) {
+            items.push(cap);
+        }
+    };
+    for server in &policy.mcp_servers {
+        add(Capability::Tool {
+            name: format!("mcp.{server}.*"),
+        });
+    }
+    for tool in &policy.app_tools {
+        add(Capability::Tool { name: tool.clone() });
+    }
+    for entry in &policy.app_network {
+        if let Ok(net) = crate::agent_forge::parse_network_grant(&json!(entry)) {
+            if matches!(net, Capability::Net { .. }) {
+                add(net);
+            }
+        }
+    }
+    Ok(CapabilitySet::new(items))
 }
 
 fn replace_network_caps(caps: &CapabilitySet, network: &[Capability]) -> CapabilitySet {
@@ -6280,6 +6368,31 @@ mod tests {
         );
         assert_eq!(validate_skill_list(&["*".to_string()]).unwrap(), vec!["*"]);
         assert!(validate_skill_list(&["bad/skill".to_string()]).is_err());
+
+        // Developer policy MCP catalog is the only source of MCP grants for
+        // independent applications; unrelated servers stay denied.
+        crate::developer::write_policy(
+            &base,
+            "a-app-manager",
+            &crate::developer::DeveloperPolicy {
+                developer: true,
+                mcp_servers: vec!["mcp-demo".to_string()],
+                ..crate::developer::DeveloperPolicy::default()
+            },
+        )
+        .unwrap();
+        let parent = CapabilitySet::new(vec![Capability::Tool {
+            name: "http.fetch".to_string(),
+        }]);
+        let with_mcp = caps_with_developer_grants(&base, "a-app-manager", &parent).unwrap();
+        let allowed = CapabilitySet::new(vec![Capability::Tool {
+            name: "mcp.mcp-demo.weather".to_string(),
+        }]);
+        assert!(allowed.is_subset_of(&with_mcp));
+        let denied = CapabilitySet::new(vec![Capability::Tool {
+            name: "mcp.other.tool".to_string(),
+        }]);
+        assert!(!denied.is_subset_of(&with_mcp));
         let _ = fs::remove_dir_all(&base);
     }
 

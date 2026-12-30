@@ -358,8 +358,12 @@ mkdir -p "$ROOTFS/usr/share/harness"
 install -m 0644 "$REPO_ROOT/tests/agent/fixtures/demo-user.json" "$ROOTFS/usr/share/harness/demo-user.json"
 # Agent manifest template and the agent-forge skill are discoverable by the
 # assistant and by humans on the console.
-mkdir -p "$ROOTFS/usr/share/harness/templates"
+mkdir -p "$ROOTFS/usr/share/harness/templates" "$ROOTFS/usr/share/harness/templates/developer"
 install -m 0644 "$REPO_ROOT/image/templates/agent.v2.json" "$ROOTFS/usr/share/harness/templates/agent.v2.json"
+if [ -d "$REPO_ROOT/templates/developer" ]; then
+    cp -R "$REPO_ROOT/templates/developer/." "$ROOTFS/usr/share/harness/templates/developer/"
+    chmod +x "$ROOTFS"/usr/share/harness/templates/developer/*/build.sh 2>/dev/null || true
+fi
 ln -sf /usr/lib/harness/agentd "$ROOTFS/usr/bin/agentd"
 ln -sf /usr/lib/harness/harnessui "$ROOTFS/usr/bin/harnessui"
 ln -sf /usr/lib/harness/harnessui-broker "$ROOTFS/usr/bin/harnessui-broker"

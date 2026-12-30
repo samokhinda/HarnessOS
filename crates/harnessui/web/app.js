@@ -7,6 +7,7 @@ const FULLSCREEN_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height=
 const FULLSCREEN_EXIT_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-fullscreen-exit" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 0a.5.5 0 0 1 .5.5v4A1.5 1.5 0 0 1 4.5 6h-4a.5.5 0 0 1 0-1h4a.5.5 0 0 0 .5-.5v-4a.5.5 0 0 1 .5-.5m5 0a.5.5 0 0 1 .5.5v4a.5.5 0 0 0 .5.5h4a.5.5 0 0 1 0 1h-4A1.5 1.5 0 0 1 10 4.5v-4a.5.5 0 0 1 .5-.5M0 10.5a.5.5 0 0 1 .5-.5h4A1.5 1.5 0 0 1 6 11.5v4a.5.5 0 0 1-1 0v-4a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 1-.5-.5m10 1a1.5 1.5 0 0 1 1.5-1.5h4a.5.5 0 0 1 0 1h-4a.5.5 0 0 0-.5.5v4a.5.5 0 0 1-1 0z"/></svg>';
 const CLOSE_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-x-lg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/></svg>';
 
+const JOURNAL_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-clipboard" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1z"/><path d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0z"/></svg>';
 const STOP_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="bi bi-stop-fill" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>';
 const MCP_FOLDER_ID='mcp-catalog';
 const MCP_FOLDER_SVG='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-folder" viewBox="0 0 16 16"><path d="M.54 3.87.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.826a2 2 0 0 1-1.991-1.819l-.637-7a2 2 0 0 1 .342-1.31zM2.19 4a1 1 0 0 0-.996 1.09l.637 7a1 1 0 0 0 .995.91h10.348a1 1 0 0 0 .995-.91l.637-7A1 1 0 0 0 13.81 4zm4.69-1.707A1 1 0 0 0 6.172 2H2.5a1 1 0 0 0-1 .981l.006.139q.323-.119.684-.12h5.396z"/></svg>';
@@ -2471,12 +2472,44 @@ async function openWindowSession(entry,session){
     if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
     windowChatScroll(entry);
     renderWindowSessions(entry);
+    refreshWindowActive(entry);
   }catch(err){
     windowChatEmpty(entry);
     updateWindowChatStatus(entry,'');
     windowChatNotice(entry,'err',I18N.t('Не удалось открыть ')+session+': '+err);
   }
 }
+async function refreshWindowActive(entry){
+  const c=entry&&entry.chat;
+  if(!c||!c.thread||c.activeChecking)return;
+  const session=c.thread;
+  c.activeChecking=true;
+  try{
+    const r=await fetch('/api/sessions/active?id='+encodeURIComponent(entry.agent.id)+'&session='+encodeURIComponent(session),{cache:'no-store'});
+    if(!r.ok)return;
+    const data=await r.json();
+    if(c.thread!==session)return;
+    if(data.active&&!c.busy){
+      c.busy=true;
+      updateWindowChatBusy(entry);
+      if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
+    }else if(!data.active&&c.busy&&!c.controller){
+      c.busy=false;
+      updateWindowChatBusy(entry);
+      updateWindowChatStatus(entry,'');
+      if(window.stage4RefreshWindowSession)window.stage4RefreshWindowSession(entry);
+    }
+  }catch(_){/* status polling is best-effort */}
+  finally{c.activeChecking=false;}
+}
+setInterval(()=>{
+  if(document.hidden)return;
+  for(const entry of desktopWindows.values()){
+    const c=entry&&entry.chat;
+    if(c&&c.thread)refreshWindowActive(entry);
+  }
+},2500);
+
 function defaultAssistantId(){
   const da=lastStatus&&lastStatus.default_agent;
   return (da&&!da.error&&da.id)||'a-assistant';
@@ -3016,6 +3049,63 @@ document.addEventListener('click',ev=>{
 });
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape')closeWindowPopups();});
 
+let agentJournalAgent='';
+function openAgentJournal(agent,entry){
+  const overlay=$('agentJournalOverlay'); if(!overlay)return;
+  agentJournalAgent=String(agent&&agent.id||'');
+  const meta=$('agentJournalMeta');
+  if(meta){
+    const session=entry&&entry.chat&&entry.chat.thread?(' · session '+entry.chat.thread):'';
+    meta.textContent=agentJournalAgent+(agent&&agent.name?' ('+agent.name+')':'')+session;
+  }
+  overlay.hidden=false;
+  loadAgentJournal();
+  const close=$('agentJournalClose'); if(close)close.focus();
+}
+function closeAgentJournal(){
+  const overlay=$('agentJournalOverlay'); if(overlay)overlay.hidden=true;
+}
+async function loadAgentJournal(){
+  const list=$('agentJournalList'), status=$('agentJournalStatus');
+  if(!list)return;
+  list.replaceChildren(el('div','muted small',I18N.t('загрузка…')));
+  if(status)status.textContent='';
+  try{
+    const r=await fetch('/api/audit?lines=1000',{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    const rows=(Array.isArray(data.tail)?data.tail:[]).filter(ev=>{
+      const d=ev&&ev.detail||{}; const id=String(agentJournalAgent);
+      return d.agent===id||d.id===id;
+    });
+    list.replaceChildren();
+    if(!rows.length){list.append(el('div','muted small',I18N.t('Журнал агента пуст.')));}
+    const ordered=rows.slice(-300).reverse();
+    ordered.forEach(ev=>{
+      const d=ev.detail||{};
+      const type=String(ev.event||ev.type||'event');
+      const entry=el('div','journal-entry');
+      const head=el('div','journal-head');
+      head.append(el('strong','','#'+String(ev.seq==null?'':ev.seq)+' · '+type),
+        el('span','muted small',new Date(Number(ev.ts||ev.timestamp||0)).toLocaleString()));
+      const body=el('pre','journal-body');
+      let detail=JSON.stringify(d,null,2);
+      if(detail.length>4000)detail=detail.slice(0,4000)+'…';
+      body.textContent=detail;
+      entry.append(head,body);
+      if(['error','failed','denied'].includes(type)||d.ok===false||d.result==='error')entry.classList.add('is-error');
+      list.append(entry);
+    });
+    if(status)status.textContent=I18N.t('событий: ')+rows.length;
+  }catch(e){
+    list.replaceChildren(el('div','err',I18N.t('Журнал агента недоступен: ')+String(e&&e.message||e)));
+  }
+}
+if($('agentJournalClose'))$('agentJournalClose').addEventListener('click',closeAgentJournal);
+if($('agentJournalRefresh'))$('agentJournalRefresh').addEventListener('click',loadAgentJournal);
+if($('agentJournalOverlay'))$('agentJournalOverlay').addEventListener('click',ev=>{if(ev.target===$('agentJournalOverlay'))closeAgentJournal()});
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&$('agentJournalOverlay')&&!$('agentJournalOverlay').hidden)closeAgentJournal();});
+
 function createDesktopWindow(agent,index){
   const host=$('desktopWindows');
   const area=host.getBoundingClientRect();
@@ -3061,6 +3151,12 @@ function createDesktopWindow(agent,index){
   start.setAttribute('aria-label',start.title);
   start.addEventListener('click',ev=>{ev.stopPropagation();startDesktopAgent(agent.id);});
   power.append(stop,start);
+  const journal=el('button','agent-window-journal');
+  journal.type='button';
+  journal.innerHTML=JOURNAL_SVG;
+  journal.title=I18N.t('Журнал агента');
+  journal.setAttribute('aria-label',journal.title);
+  journal.addEventListener('click',ev=>{ev.stopPropagation();openAgentJournal(agent,entry);});
   const pin=el('button','agent-window-pin');
   pin.type='button';
   pin.hidden=true;
@@ -3091,7 +3187,7 @@ function createDesktopWindow(agent,index){
   hide.title=I18N.t('Закрыть окно');
   hide.setAttribute('aria-label',hide.title);
   hide.addEventListener('click',ev=>{ev.stopPropagation();closeDesktopApplication(agent.id);});
-  bar.append(dot,title,spacer,power,pin,gear,max,min,hide);
+  bar.append(dot,title,spacer,power,journal,pin,gear,max,min,hide);
 
   const body=el('div','agent-window-body');
   let windowApps=null;
@@ -4114,6 +4210,10 @@ function setSystemTab(name){
   const memory=$('sysMemoryPane'); if(memory)memory.hidden=name!=='memory';
   if(name==='memory')loadMemory();
   const packages=$('sysPackagesPane'); if(packages)packages.hidden=name!=='packages';
+  const dev=$('sysDevPane'); if(dev)dev.hidden=name!=='dev';
+  if(name==='dev'&&window.loadDevBuilds)window.loadDevBuilds();
+  const skills=$('sysSkillsPane'); if(skills)skills.hidden=name!=='skills';
+  if(name==='skills'&&window.loadSystemSkills)window.loadSystemSkills();
   const schedules=$('sysSchedulesPane'); if(schedules)schedules.hidden=name!=='schedules';
   const diagnostics=$('sysDiagnosticsPane'); if(diagnostics)diagnostics.hidden=name!=='diagnostics';
   if(name==='packages'&&window.stage4LoadPackages)window.stage4LoadPackages();
@@ -5783,6 +5883,7 @@ async function openAgentEdit(id){
     fillAgentEditTools(manifest,data,toolsEditable,!localEditable&&toolsEditable);
     loadAgentNetwork(id);
     loadAgentSkills(id);
+    loadAgentPolicy(id);
   }catch(e){
     $('agentEditMeta').textContent=I18N.t('Не удалось загрузить настройки: ')+e;
   }
@@ -6617,6 +6718,54 @@ if($('agentEditNetwork'))$('agentEditNetwork').addEventListener('input',()=>{
 });
 if($('agentEditNetworkSave'))$('agentEditNetworkSave').addEventListener('click',saveAgentNetwork);
 
+// ---------- developer operator policy ----------
+let agentPolicyLoadedId='';
+async function loadAgentPolicy(id){
+  const status=$('agentPolicyStatus'); if(!status)return;
+  agentPolicyLoadedId=id; status.textContent=I18N.t('загрузка…');
+  try{
+    const r=await fetch('/api/agents/policy?id='+encodeURIComponent(id),{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    if(agentPolicyLoadedId!==id)return;
+    const p=data.policy||{};
+    const set=(id,v)=>{const e=$(id); if(e)e.checked=!!v;};
+    set('agentPolicyDeveloper',p.developer); set('agentPolicyBuild',p.build); set('agentPolicyServices',p.app_services);
+    const has=(list,k)=>Array.isArray(list)&&list.includes(k);
+    set('agentPolicyInstallAgent',has(p.package_install,'agent')); set('agentPolicyInstallTool',has(p.package_install,'tool')); set('agentPolicyInstallRuntime',has(p.package_install,'runtime'));
+    set('agentPolicySignAgent',has(p.package_sign,'agent')); set('agentPolicySignTool',has(p.package_sign,'tool')); set('agentPolicySignRuntime',has(p.package_sign,'runtime'));
+    if($('agentPolicyMcp'))$('agentPolicyMcp').value=(Array.isArray(p.mcp_servers)?p.mcp_servers:[]).join(', ');
+    status.textContent=p.developer?I18N.t('Full Access · Developer'):I18N.t('операторская политика');
+  }catch(e){
+    status.textContent=I18N.t('Не удалось загрузить политику: ')+String(e&&e.message||e);
+  }
+}
+async function saveAgentPolicy(){
+  const id=currentAgentEditId; if(!id)return;
+  const status=$('agentPolicyStatus'), save=$('agentPolicySave');
+  const checked=id=>!!($(id)&&$(id).checked);
+  const install=['agent','tool','runtime'].filter(k=>checked('agentPolicyInstall'+k[0].toUpperCase()+k.slice(1)));
+  const sign=['agent','tool','runtime'].filter(k=>checked('agentPolicySign'+k[0].toUpperCase()+k.slice(1)));
+  const policy={
+    developer:checked('agentPolicyDeveloper'), build:checked('agentPolicyBuild'),
+    app_services:checked('agentPolicyServices'),
+    package_install:install, package_sign:sign,
+    mcp_servers:($('agentPolicyMcp')?.value||'').split(/[\s,]+/).map(v=>v.trim()).filter(Boolean),
+    app_network:[], app_tools:[], app_runtimes:[]
+  };
+  status.textContent=I18N.t('сохранение…'); if(save)save.disabled=true;
+  try{
+    const r=await fetch('/api/agents/policy',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({id,policy})});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    await loadAgentPolicy(id);
+    status.textContent=I18N.t('Политика сохранена.');
+  }catch(e){
+    status.textContent=I18N.t('Ошибка политики: ')+String(e&&e.message||e);
+  }finally{if(save)save.disabled=false;}
+}
+if($('agentPolicySave'))$('agentPolicySave').addEventListener('click',saveAgentPolicy);
+
 // ---------- per-agent skill allowlist ----------
 let agentSkillsLoadedId='';
 function agentSkillError(e){return String(e&&e.message||e);}
@@ -6687,6 +6836,94 @@ async function saveAgentSkills(){
 }
 if($('agentSkillsAll'))$('agentSkillsAll').addEventListener('change',ev=>agentSkillsRenderAll(!!ev.target.checked));
 if($('agentSkillsSave'))$('agentSkillsSave').addEventListener('click',saveAgentSkills);
+
+// ---------- developer build/sign/install status (audit) ----------
+async function loadDevBuilds(){
+  const box=$('devBuilds'), status=$('devStatus'); if(!box)return;
+  if(status)status.textContent=I18N.t('загрузка…');
+  try{
+    const r=await fetch('/api/audit?lines=200',{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    const rows=(Array.isArray(data.tail)?data.tail:[]).filter(ev=>{
+      const e=String(ev&&ev.event||ev&&ev.kind||''); const d=JSON.stringify(ev&&ev.detail||ev||{});
+      return /dev\.build|package\.sign|package\.install|agent\.policy/.test(e+' '+d);
+    }).slice(-40).reverse();
+    box.replaceChildren();
+    if(!rows.length){box.append(el('div','muted small',I18N.t('Событий сборки пока нет.')));}
+    rows.forEach(ev=>{
+      const d=ev.detail||{}; const e=String(ev.event||ev.kind||'event');
+      const row=el('div','filters');
+      const title=e+' · '+String(d.agent||d.id||d.kind||'')+' · '+String(d.name||d.path||'');
+      const ok=d.ok===undefined?(d.result==='installed'||d.result==='ok'||d.key_id?true:undefined):!!d.ok;
+      row.append(el('span','',title),el('span','pill '+(ok===false?'err':'ok'),ok===false?I18N.t('ошибка'):ok===true?I18N.t('ok'):''),el('span','muted small',new Date(Number(ev.ts||ev.timestamp||0)).toLocaleString()));
+      box.append(row);
+    });
+    if(status)status.textContent=I18N.t('события разработки');
+  }catch(e){
+    box.replaceChildren(el('div','err',I18N.t('Журнал разработки недоступен: ')+String(e&&e.message||e)));
+  }
+}
+if($('devRefresh'))$('devRefresh').addEventListener('click',loadDevBuilds);
+window.loadDevBuilds=loadDevBuilds;
+
+// ---------- system/user-managed skills ----------
+async function loadSystemSkills(){
+  const list=$('skillsList'), status=$('skillsStatus');
+  if(!list)return;
+  if(status)status.textContent=I18N.t('загрузка…');
+  try{
+    const r=await fetch('/api/skills',{cache:'no-store'});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    const items=Array.isArray(data.skills)?data.skills:[];
+    list.replaceChildren();
+    if(!items.length){list.append(el('div','muted small',I18N.t('Навыки не найдены.')));}
+    items.forEach(skill=>{
+      const row=el('div','filters');
+      row.append(el('span','',String(skill.name||'')),el('span','muted small',String(skill.description||'')));
+      if(skill.editable){
+        const edit=el('button','mini',I18N.t('редактировать')); edit.type='button';
+        edit.addEventListener('click',()=>{
+          $('skillName').value=String(skill.name||''); $('skillDescription').value=String(skill.description||'');
+          $('skillContent').value=''; $('skillContent').focus();
+        });
+        const del=el('button','mini',I18N.t('удалить')); del.type='button';
+        del.addEventListener('click',()=>deleteSystemSkill(String(skill.name||'')));
+        row.append(edit,del);
+      }
+      list.append(row);
+    });
+    if(status)status.textContent=I18N.t('источник: ')+(items.length?I18N.t('каталог навыков'):I18N.t('нет навыков'));
+  }catch(e){
+    list.replaceChildren(el('div','err',I18N.t('Не удалось загрузить навыки: ')+String(e&&e.message||e)));
+  }
+}
+async function saveSystemSkill(){
+  const status=$('skillsStatus');
+  const name=($('skillName')?.value||'').trim(), description=($('skillDescription')?.value||'').trim(), content=($('skillContent')?.value||'').trim();
+  if(!name||!content){if(status)status.textContent=I18N.t('нужны имя и содержимое'); return;}
+  if(status)status.textContent=I18N.t('сохранение…');
+  try{
+    const r=await fetch('/api/skills',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({name,description,content})});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    if(status)status.textContent=I18N.t('Навык сохранён.');
+    await loadSystemSkills();
+  }catch(e){if(status)status.textContent=I18N.t('Ошибка навыка: ')+String(e&&e.message||e);}
+}
+async function deleteSystemSkill(name){
+  const status=$('skillsStatus'); if(status)status.textContent=I18N.t('удаление…');
+  try{
+    const r=await fetch('/api/skills',{method:'DELETE',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({name})});
+    const text=await r.text(); let data={}; try{data=JSON.parse(text)}catch(_){}
+    if(!r.ok)throw new Error((data&&(data.message||data.error))||text||('http '+r.status));
+    await loadSystemSkills();
+  }catch(e){if(status)status.textContent=I18N.t('Ошибка навыка: ')+String(e&&e.message||e);}
+}
+if($('skillsRefresh'))$('skillsRefresh').addEventListener('click',loadSystemSkills);
+if($('skillSave'))$('skillSave').addEventListener('click',saveSystemSkill);
+window.loadSystemSkills=loadSystemSkills;
 
 /* ================= Stage 4: login, chat parity, admin views ================= */
 (function(){

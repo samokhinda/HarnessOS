@@ -357,10 +357,17 @@ fn unique_nanos() -> u128 {
 }
 
 fn is_gzip(path: &Path) -> bool {
-    matches!(
+    if matches!(
         path.extension().and_then(|ext| ext.to_str()),
         Some("gz") | Some("tgz")
-    )
+    ) {
+        return true;
+    }
+    let mut magic = [0u8; 2];
+    std::fs::File::open(path)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic))
+        .is_ok()
+        && magic == [0x1f, 0x8b]
 }
 
 fn list_archive(path: &Path) -> Result<Vec<String>, String> {

@@ -264,3 +264,11 @@ MIT — см. [LICENSE](LICENSE).
 - Подписанные пакетные/встроенные агенты сохраняют проверенный манифест как основу доверия; изменения оператора (цель, лимиты, пути, доступ, окно, модель/инструменты) хранятся как root-owned override в state (`agent-overrides`, `agent-network`) с audit и применяются после перезапуска.
 - Каталоги RU/EN проверяются `scripts/check-i18n.py`; Playwright-гейт: `make ui-stage4-test`; guest-гейт API-контрактов: `tests/arm64/run_gate.sh tests/release/ui_api.py` (или `make arm64-ui-api-test` / `make docker-ui-api-test`).
 
+
+## Stage 5 — Разработка приложений и навыки
+- Per-agent allowlist навыков (`/var/lib/harness/agent-skills/<agent>.json`, API/UI `/api/agents/skills`) фильтрует `skill.list`/`skill` через capability-token; `[]` скрывает все навыки, `*` разрешает все.
+- Пользовательские навыки хранятся в `/var/lib/harness/skills` (API `/api/skills`, UI «Система → Навыки»); навыки — только инструкции и не выдают capabilities.
+- Явная developer-политика (`/var/lib/harness/agent-policy/<agent>.json`, `/api/agents/policy`) включает `dev.build`, `pkg.sign` и `dev.install`; Full Access снимает подтверждения, но не выдаёт эти права.
+- `dev.build` выполняется в toold-песочнице с полной сетью, UID 60042, Landlock, лимитами и read-only runtime-деревьями; `pkg.sign` использует root-owned scoped-ключ (`tool-<agent>`/`runtime-<agent>`/`agent-<agent>`), зарегистрированный в trust store; `dev.install` ставит подписанные tool/runtime/agent только в `/var/lib/harness`.
+- `mcp_servers` в developer-политике — явный операторский каталог (по умолчанию пустой) для MCP grants независимым приложениям; импорт `.deb`/`.rpm`/`.apk` и `apt`/`dpkg` остаются вне scope.
+- Шаблоны проектов ставятся в `/usr/share/harness/templates/developer`; `scripts/package-runtime.sh` подписывает подготовленный runtime payload. Guest-гейт: `tests/release/skills_api.py`.

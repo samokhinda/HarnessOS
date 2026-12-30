@@ -1072,6 +1072,197 @@ pub fn handle_line(line: &str, state: &ControlState) -> ControlReply {
                 )),
             }
         }
+        "skills.catalog" => {
+            let skills: Vec<Value> = crate::agent_manager::available_skills()
+                .into_iter()
+                .map(|mut item| {
+                    let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                    let editable = std::path::Path::new("/var/lib/harness/skills")
+                        .join(name)
+                        .join("SKILL.md")
+                        .is_file();
+                    if let Some(object) = item.as_object_mut() {
+                        object.insert("editable".to_string(), json!(editable));
+                    }
+                    item
+                })
+                .collect();
+            reply(ok(id, json!({"skills": skills})))
+        }
+        "skills.save" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "skills.save requires params.name".to_string(),
+                ));
+            };
+            if name.is_empty()
+                || name.len() > 64
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            {
+                return reply(error(id, -32602, "invalid skill name".to_string()));
+            }
+            let description = params
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let body = params.get("content").and_then(Value::as_str).unwrap_or("");
+            if body.trim().is_empty() {
+                return reply(error(
+                    id,
+                    -32602,
+                    "skills.save requires params.content".to_string(),
+                ));
+            }
+            if body.len() > 64 * 1024 || description.len() > 512 {
+                return reply(error(
+                    id,
+                    -32602,
+                    "skill content or description is too large".to_string(),
+                ));
+            }
+            if body.contains('\0') || description.contains('\n') || description.contains('\r') {
+                return reply(error(id, -32602, "invalid skill text".to_string()));
+            }
+            let document =
+                format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n");
+            let dir = std::path::Path::new("/var/lib/harness/skills").join(name);
+            if let Err(err) = std::fs::create_dir_all(&dir) {
+                return reply(error(id, -32000, format!("create skill dir: {err}")));
+            }
+            let path = dir.join("SKILL.md");
+            let tmp = dir.join(".SKILL.md.tmp");
+            if let Err(err) = (|| -> std::io::Result<()> {
+                let mut file = std::fs::File::create(&tmp)?;
+                std::io::Write::write_all(&mut file, document.as_bytes())?;
+                file.sync_all()?;
+                std::fs::set_permissions(
+                    &tmp,
+                    std::os::unix::fs::PermissionsExt::from_mode(0o644),
+                )?;
+                std::fs::rename(&tmp, &path)?;
+                if let Ok(dir) = std::fs::File::open(&dir) {
+                    let _ = dir.sync_all();
+                }
+                Ok(())
+            })() {
+                return reply(error(id, -32000, format!("write skill: {err}")));
+            }
+            audit_package(
+                state,
+                "skill.save",
+                json!({"name": name, "description": description, "result": "ok"}),
+            );
+            reply(ok(id, json!({"name": name, "editable": true})))
+        }
+        "skills.delete" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "skills.delete requires params.name".to_string(),
+                ));
+            };
+            if name.is_empty()
+                || name.len() > 64
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            {
+                return reply(error(id, -32602, "invalid skill name".to_string()));
+            }
+            let dir = std::path::Path::new("/var/lib/harness/skills").join(name);
+            if !dir.join("SKILL.md").is_file() {
+                return reply(error(
+                    id,
+                    -32004,
+                    "skill is not a user-editable skill".to_string(),
+                ));
+            }
+            if let Err(err) = std::fs::remove_dir_all(&dir) {
+                return reply(error(id, -32000, format!("remove skill: {err}")));
+            }
+            audit_package(state, "skill.delete", json!({"name": name, "result": "ok"}));
+            reply(ok(id, json!({"name": name, "deleted": true})))
+        }
+        "agent.policy.get" => {
+            let Some(agent_id) = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str)
+            else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.policy.get requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let result = {
+                let Ok(manager) = state.assistant.lock() else {
+                    return reply(error(
+                        id,
+                        -32000,
+                        "assistant registry lock poisoned".to_string(),
+                    ));
+                };
+                crate::developer::policy_json(manager.state_root(), agent_id.as_str())
+            };
+            match result {
+                Ok(policy) => reply(ok(id, json!({"id": agent_id.as_str(), "policy": policy}))),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
+        "agent.policy.set" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let Some(agent_id) = params.get("id").and_then(Value::as_str) else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.policy.set requires params.id".to_string(),
+                ));
+            };
+            let Ok(agent_id) = AgentId::parse(agent_id) else {
+                return reply(error(id, -32602, "invalid agent id".to_string()));
+            };
+            let Some(policy) = params.get("policy") else {
+                return reply(error(
+                    id,
+                    -32602,
+                    "agent.policy.set requires params.policy".to_string(),
+                ));
+            };
+            let result = {
+                let Ok(manager) = state.assistant.lock() else {
+                    return reply(error(
+                        id,
+                        -32000,
+                        "assistant registry lock poisoned".to_string(),
+                    ));
+                };
+                crate::developer::set_policy_json(manager.state_root(), agent_id.as_str(), policy)
+                    .map(|stored| {
+                        let _ = manager.audit_event(
+                            "agent",
+                            "agent.policy",
+                            json!({"id": agent_id.as_str(), "policy": stored}),
+                        );
+                        stored
+                    })
+            };
+            match result {
+                Ok(policy) => reply(ok(id, json!({"id": agent_id.as_str(), "policy": policy}))),
+                Err(err) => reply(error(id, -32000, err)),
+            }
+        }
         "agent.skills.get" => {
             let Some(agent_id) = request
                 .get("params")

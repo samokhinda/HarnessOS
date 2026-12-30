@@ -15,7 +15,7 @@ and install packages. Work in four phases and keep `todo_write` in sync.
    what the app does, inputs/outputs, UI (A2UI/MCP/none), tools, paths,
    model, persistence, whether it should be the chat default.
    Do not guess destructive permissions.
-2. Load `harnessos-a2ui` (or `harnessos-mcp-app`) with `skill`.
+2. Load `harnessos-a2ui` (or `harnessos-mcp-app`) with `skill`. For building, signing or installing tool/runtime/MCP packages, load `harnessos-developer`.
 3. Inspect the package catalog before creating a duplicate:
    `app.list` (installed + available + updates), `app.search {query}`,
    `app.show {name}`. Use `app.check-updates` for update reports.

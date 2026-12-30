@@ -127,6 +127,17 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   assert(accessPosts.some((body) => body.access === 'full' && body.acknowledge === true), 'confirmed full access did not send acknowledge:true');
   await page.screenshot({ path: require('path').join(__dirname, 'screenshots/stage4-chat-1440x900.png'), fullPage: false });
 
+  // Agent journal button sits before the pin button and opens the journal dialog.
+  const barOrder = await win.locator('.agent-window-bar > button').evaluateAll((buttons) => buttons.map((b) => b.className));
+  assert(barOrder.findIndex((c) => c.includes('agent-window-journal')) < barOrder.findIndex((c) => c.includes('agent-window-pin')),
+    'journal button must precede pin: ' + JSON.stringify(barOrder));
+  await win.locator('.agent-window-journal').click();
+  await page.waitForSelector('#agentJournalOverlay:not([hidden])', { timeout: 3000 });
+  assert((await page.locator('#agentJournalTitle').innerText()).includes('Журнал агента'), 'journal title missing');
+  assert((await page.locator('#agentJournalMeta').innerText()).includes('a-assistant'), 'journal agent meta missing');
+  await page.click('#agentJournalClose');
+  await page.waitForSelector('#agentJournalOverlay', { state: 'hidden', timeout: 3000 });
+
   // Server-side cancel: stop button sends /api/agui/cancel and the stream ends stopped.
   assert(await win.locator('.agent-window-stop').isVisible(), 'Stop button is not visible in chat');
   assert(await win.locator('.agent-window-stop').isDisabled(), 'Stop button must be disabled while idle');
@@ -142,6 +153,16 @@ const assert = (condition, message) => { if (!condition) fail(message); };
 
   // System views: packages + trust, schedules create/toggle, services, diagnostics.
   await page.click('[data-view-target="system"]');
+  await page.click('#sysTabSkills');
+  await page.waitForSelector('#skillsList', { timeout: 3000 });
+  await page.fill('#skillName', 'ui-test-skill');
+  await page.fill('#skillDescription', 'UI test skill');
+  await page.fill('#skillContent', 'Use this skill only in the UI test.');
+  await page.click('#skillSave');
+  await page.waitForFunction(() => {
+    const l = document.querySelector('#skillsList');
+    return l && /ui-test-skill/.test(l.textContent || '');
+  }, null, { timeout: 5000 });
   await page.click('#sysTabPackages');
   await page.waitForSelector('#sysPackagesPane:not([hidden]) .package-card', { timeout: 5000 });
   await page.screenshot({ path: require('path').join(__dirname, 'screenshots/stage4-packages-1440x900.png'), fullPage: false });
@@ -220,6 +241,18 @@ const assert = (condition, message) => { if (!condition) fail(message); };
     return s && /Навыки сохранены|Skills saved/.test(s.textContent || '');
   }, null, { timeout: 5000 });
   assert((await page.locator('#agentSkillsStatus').innerText()).includes('harnessos-basics'), 'saved skill missing');
+  // Developer policy is explicit operator state, not implied by Full Access.
+  await page.waitForSelector('#agentPolicyDeveloper', { timeout: 5000 });
+  await page.check('#agentPolicyDeveloper');
+  await page.check('#agentPolicyBuild');
+  await page.check('#agentPolicyInstallTool');
+  await page.check('#agentPolicySignTool');
+  await page.fill('#agentPolicyMcp', 'mcp-demo');
+  await page.click('#agentPolicySave');
+  await page.waitForFunction(() => {
+    const s = document.querySelector('#agentPolicyStatus');
+    return s && /Политика сохранена|Policy saved/.test(s.textContent || '');
+  }, null, { timeout: 5000 });
   // A manifest without an explicit window block must not be saved as
   // chat=false/sidebar=false: that made the Assistant window empty.
   assert(await page.locator('#agentEditChat').isChecked(), 'assistant chat window must default to on');
