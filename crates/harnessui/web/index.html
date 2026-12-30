@@ -2,6 +2,7 @@
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <script>try{var q=new URLSearchParams(location.search).get('lang');var st=q||localStorage.getItem('harnessui.lang');var n=(navigator.language||'ru').slice(0,2);document.documentElement.lang=(st==='en'||st==='ru')?st:(n==='en'?'en':'ru');}catch(e){}</script>
+<script>try{var fs=Number(localStorage.getItem('harnessui.fontScale')||'110');if(!(fs>=90&&fs<=150))fs=110;document.documentElement.style.setProperty('--ui-font-scale',String(fs/100));}catch(e){}</script>
 <title>HarnessOS · Mission Control</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/styles.css"></head><body data-view="desktop" data-context="off" data-boot="loading">
@@ -46,7 +47,7 @@
   <div id="badge" class="badge">model: —</div>
   <div id="agent" class="agent-label">agent: —</div>
   <button type="button" id="langToggle" class="topbtn lang-toggle" title="Переключить на английский" aria-label="EN — Переключить на английский">EN</button>
-  <button type="button" id="settingsOpen" class="topbtn" aria-haspopup="dialog" title="Настройки моделей">⚙</button>
+  <button type="button" id="settingsOpen" class="topbtn" aria-haspopup="dialog" title="Настройки" aria-label="Настройки"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-gear" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.754a3.246 3.246 0 1 0 0 6.492 3.246 3.246 0 0 0 0-6.492M5.754 8a2.246 2.246 0 1 1 4.492 0 2.246 2.246 0 0 1-4.492 0"/><path d="M9.796 1.343c-.527-1.79-3.065-1.79-3.592 0l-.094.319a.873.873 0 0 1-1.255.52l-.292-.16c-1.64-.892-3.433.902-2.54 2.541l.159.292a.873.873 0 0 1-.52 1.255l-.319.094c-1.79.527-1.79 3.065 0 3.592l.319.094a.873.873 0 0 1 .52 1.255l-.16.292c-.892 1.64.901 3.434 2.541 2.54l.292-.159a.873.873 0 0 1 1.255.52l.094.319c.527 1.79 3.065 1.79 3.592 0l.094-.319a.873.873 0 0 1 1.255-.52l.292.16c1.64.893 3.434-.902 2.54-2.541l-.159-.292a.873.873 0 0 1 .52-1.255l.319-.094c1.79-.527 1.79-3.065 0-3.592l-.319-.094a.873.873 0 0 1-.52-1.255l.16-.292c.893-1.64-.902-3.433-2.541-2.54l-.292.159a.873.873 0 0 1-1.255-.52zm-2.633.283c.246-.835 1.428-.835 1.674 0l.094.319a1.873 1.873 0 0 0 2.693 1.115l.291-.16c.764-.415 1.6.42 1.184 1.185l-.159.292a1.873 1.873 0 0 0 1.116 2.692l.318.094c.835.246.835 1.428 0 1.674l-.319.094a1.873 1.873 0 0 0-1.115 2.693l.16.291c.415.764-.42 1.6-1.185 1.184l-.291-.159a1.873 1.873 0 0 0-2.693 1.116l-.094.318c-.246.835-1.428.835-1.674 0l-.094-.319a1.873 1.873 0 0 0-2.692-1.115l-.292.16c-.764.415-1.6-.42-1.184-1.185l.159-.291A1.873 1.873 0 0 0 1.945 8.93l-.319-.094c-.835-.246-.835-1.428 0-1.674l.319-.094A1.873 1.873 0 0 0 3.06 4.377l-.16-.292c-.415-.764.42-1.6 1.185-1.184l.292.159a1.873 1.873 0 0 0 2.692-1.115z"/></svg></button>
 </header>
 
 <div id="navOverlay" class="nav-overlay" hidden></div>
@@ -145,7 +146,7 @@
         <div id="composerMenu" class="composer-menu" role="menu" hidden>
           <button type="button" role="menuitem" data-composer-action="new">Новый диалог</button>
           <button type="button" role="menuitem" data-composer-action="system">Система</button>
-          <button type="button" role="menuitem" data-composer-action="settings">Настройки моделей</button>
+          <button type="button" role="menuitem" data-composer-action="settings">Настройки</button>
           <button type="button" role="menuitem" data-composer-action="tools">Инструменты</button>
           <button type="button" role="menuitem" data-composer-action="goal">Цель сессии</button>
         </div>
@@ -424,15 +425,24 @@
 
 <div id="settingsOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-<div class="dialog-head"><h2 id="settingsTitle">Настройки моделей</h2><button type="button" id="settingsClose" class="mini">закрыть</button></div>
+<div class="dialog-head"><h2 id="settingsTitle">Настройки</h2><button type="button" id="settingsClose" class="mini">закрыть</button></div>
 <div class="dialog-body">
-<section class="settings-section"><h3>Системная модель</h3><div id="systemModels"><div class="muted">loading…</div></div><p class="muted small">Модель для первичной привязки предустановленных агентов при первом запуске и для новых установок. Смена не меняет уже настроенных агентов и их открытые сессии.</p></section>
-<section class="settings-section"><h3>Агенты</h3><div id="agentModels"><div class="muted">loading…</div></div><p class="muted small">Модель по умолчанию хранится в <code>/var/lib/harness/agent-model/&lt;id&gt;</code> и подставляется в новые чаты. Выбор модели в чате хранится в сессии и не меняет паспорт агента. Смена по умолчанию не перезапускает агента и не меняет уже открытые сессии. Уровень thinking задаётся в подписанном манифесте и здесь только отображается.</p></section>
-<section class="settings-section"><h3>Язык и доступность</h3><div class="settings-row"><span class="muted small">Язык интерфейса</span><button type="button" id="settingsLang" class="mini">RU / EN</button><button type="button" id="settingsLogout" class="mini">Выйти</button><span class="muted small">Тема: тёмная; контраст и уменьшение движения следуют системным настройкам.</span></div></section>
+<section class="settings-section"><h3>Язык и доступность</h3>
+  <div class="settings-row"><span class="muted small">Язык интерфейса</span><button type="button" id="settingsLang" class="mini">RU / EN</button></div>
+  <div class="settings-row"><span class="muted small"><label for="settingsFontScale">Размер системного шрифта</label></span><select id="settingsFontScale" aria-label="Размер системного шрифта"><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="125">125%</option><option value="150">150%</option></select></div>
+  <div class="settings-row"><span class="muted small">Тема: тёмная; контраст и уменьшение движения следуют системным настройкам.</span><button type="button" id="settingsLogout" class="mini">Выйти</button></div>
+</section>
 <section class="settings-section"><h3>SSH</h3><div id="settingsSsh" class="muted small">loading…</div></section>
 <section class="settings-section"><h3>Сеть и egress</h3><div id="settingsEgress" class="muted small">loading…</div></section>
 <section class="settings-section"><h3>Доверие и подписи</h3><div id="settingsTrust" class="muted small">loading…</div></section>
 <section class="settings-section"><h3>Системная информация</h3><div id="settingsSystem" class="muted small">loading…</div></section>
+</div></div></div>
+<div id="logoutOverlay" class="overlay" hidden>
+<div class="dialog confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="logoutTitle">
+<div class="dialog-head"><h2 id="logoutTitle">Выйти из HarnessOS?</h2><button type="button" id="logoutClose" class="mini">закрыть</button></div>
+<div class="dialog-body">
+  <p class="muted">Сеанс будет завершён. Для входа снова понадобится токен доступа.</p>
+  <div class="filters"><button type="button" id="logoutConfirm" class="btn primary">Выйти</button><button type="button" id="logoutCancel" class="btn ghost">Отмена</button></div>
 </div></div></div>
 <div id="agentCreateOverlay" class="overlay" hidden>
 <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="agentCreateTitle">

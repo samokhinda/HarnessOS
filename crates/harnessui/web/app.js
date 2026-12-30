@@ -22,6 +22,28 @@ function applyDisplayScale(){
 }
 applyDisplayScale();
 window.addEventListener('resize',applyDisplayScale);
+// Operator-selectable OS font scale. Every text size in styles.css is a
+// multiple of --ui-font-scale, so the whole shell stays readable without
+// touching layout geometry (and without fighting the HiDPI display zoom).
+const FONT_SCALE_KEY='harnessui.fontScale';
+const FONT_SCALE_DEFAULT=110;
+const FONT_SCALE_STEPS=[90,100,110,125,150];
+function fontScaleValue(){
+  try{
+    const n=Number(localStorage.getItem(FONT_SCALE_KEY));
+    if(FONT_SCALE_STEPS.includes(n))return n;
+  }catch(_){/* storage disabled */}
+  return FONT_SCALE_DEFAULT;
+}
+function applyFontScale(value){
+  const n=FONT_SCALE_STEPS.includes(Number(value))?Number(value):fontScaleValue();
+  document.documentElement.style.setProperty('--ui-font-scale',String(n/100));
+  const select=$('settingsFontScale');
+  if(select)select.value=String(n);
+  return n;
+}
+applyFontScale(fontScaleValue());
+window.addEventListener('storage',ev=>{if(ev.key===FONT_SCALE_KEY)applyFontScale(fontScaleValue());});
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 function stat(k,v,cls){const r=el('div','stat');r.append(el('span','k',k),el('span','v'+(cls?' '+cls:''),v));return r}
 function mdSafeUrl(raw){
@@ -2963,7 +2985,7 @@ function openWindowActionsMenu(entry){
     ...(isAppManager?[{label:I18N.t('Новый диалог'),action:()=>resetWindowChat(entry)}]:[]),
     {label:I18N.t('Система'),action:()=>setView('system')},
     {label:I18N.t('Цель сессии'),action:()=>{if(window.stage4OpenWindowGoal)window.stage4OpenWindowGoal(entry);}},
-    {label:I18N.t('Настройки моделей'),action:()=>openSettings()},
+    {label:I18N.t('Настройки'),action:()=>openSettings()},
     {label:I18N.t('Инструменты'),action:()=>{setView('system');document.getElementById('toolName')?.scrollIntoView({block:'center'});}}
   ]);
 }
@@ -3619,11 +3641,6 @@ function render(d){
   const rh=$('railHealth'); if(rh)rh.textContent='health: ok';
   bindTools(h.tools_enabled||[]);
   loadTraces();
-  // Re-render the settings dialog on status changes, but never while the
-  // operator is choosing a profile (that would steal focus and the draft).
-  const ae=document.activeElement;
-  const editing=!!(ae&&ae.tagName==='SELECT'&&ae.closest('#agentModels'));
-  if(settingsOpen()&&!editing)renderSettings(d);
   if(window.stage4OnStatus)window.stage4OnStatus(d);
  }catch(e){$('health').textContent='health: error'; const rh=$('railHealth'); if(rh)rh.textContent='health: error'; $('runtime').replaceChildren(el('span','err',errText(e)));}
  finally{updateBootSplash(d);}
@@ -3786,13 +3803,13 @@ async function setSystemProfile(profile){
     load();
   }catch(e){ banner('err',I18N.t('Не удалось сменить модель: ')+e); }
 }
-const settingsState={draft:{}};
 function settingsOpen(){const o=$('settingsOverlay');return !!o&&!o.hidden}
+function logoutOpen(){const o=$('logoutOverlay');return !!o&&!o.hidden}
 function openSettings(){
   const o=$('settingsOverlay'); if(!o)return;
   o.hidden=false;
+  applyFontScale(fontScaleValue());
   if(window.stage4LoadSettings)window.stage4LoadSettings();
-  if(lastStatus)renderSettings(lastStatus);
   const close=$('settingsClose'); if(close)close.focus();
 }
 function closeSettings(){
@@ -3800,100 +3817,22 @@ function closeSettings(){
   o.hidden=true;
   const open=$('settingsOpen'); if(open)open.focus();
 }
-function profileLabel(p){
-  return [modelType(p),p.model||'',p.data_egress?'egress':'local',p.thinking?'thinking '+p.thinking:'',p.revision?'rev '+p.revision:'',p.scope&&p.scope!=='os'?p.scope:''].filter(Boolean).join(' · ');
+function openLogout(){
+  const o=$('logoutOverlay'); if(!o)return;
+  o.hidden=false;
+  const cancel=$('logoutCancel'); if(cancel)cancel.focus();
 }
-function renderSettings(d){
-  const h=(d.harness&&!d.harness.error)?d.harness:(lastGood.harness||{});
-  const m=(d.models&&!d.models.error)?d.models:(lastGood.models||{});
-  const active=m.active||'?';
-  const profiles=m.profiles||[];
-  const sys=document.createDocumentFragment();
-  const localFiles=(m.local_models||[]);
-  const localProfile=profiles.find(p=>p.name==='local');
-  localFiles.forEach(file=>{
-    const row=el('div','settings-row');
-    const left=el('span');
-    if(file.active)left.append(el('span','dot running'));
-    const name=file.display_name||String(file.name||'').replace(/\.gguf$/,'');
-    left.append(el('span','',name+' (local)'));
-    left.append(el('span','muted small','local'+(file.bytes?' · '+fmtBytes(Number(file.bytes)||0):'')));
-    const right=el('span','actions');
-    if(file.active){
-      right.append(el('span','pill',I18N.t('системная')));
-      if(localProfile){
-        const configure=el('button','mini',I18N.t('настроить'));configure.type='button';
-        configure.addEventListener('click',()=>openModelEdit(localProfile));
-        right.append(configure);
-      }
-    }else{
-      const use=el('button','mini',I18N.t('использовать'));use.type='button';
-      use.addEventListener('click',async()=>{
-        try{await postModel({kind:'local',file:file.name});load();}
-        catch(e){banner('err',I18N.t('Ошибка: ')+e)}
-      });
-      right.append(use);
-    }
-    row.append(left,right);sys.append(row);
-  });
-  if(!profiles.length&&!localFiles.length)sys.append(el('div','muted',I18N.t('Модели не добавлены: harnessctl llm add-profile <name> --protocol … --base-url … --model …')));
-  profiles.forEach(p=>{
-    if(p.name==='local'&&localFiles.length)return;
-    const row=el('div','settings-row');
-    const left=el('span');
-    if(p.name===active)left.append(el('span','dot running'));
-    left.append(el('span','',(p.provider?p.provider+' · ':'')+modelDisplayName(p)));
-    left.append(el('span','muted small',profileLabel(p)));
-    const right=el('span','actions');
-    if(p.name===active){right.append(el('span','pill',I18N.t('системная')))}
-    else{
-      const use=el('button','mini',I18N.t('сделать системной'));use.type='button';
-      use.title=I18N.t('переключить системный профиль: его получат агенты без персональной настройки');
-      use.addEventListener('click',()=>{if(window.confirm(I18N.t('Сделать «')+p.name+I18N.t('» системной моделью?')))setSystemProfile(p.name)});
-      right.append(use);
-    }
-    row.append(left,right);sys.append(row);
-  });
-  show('systemModels',sys);
-  const resolutions=new Map(((h.model_resolutions)||[]).map(r=>[r.agent,r]));
-  const defaults=new Map(((h.agent_models)||[]).map(r=>[r.agent,r]));
-  const records=(h.agents||[]).map(rec=>({acb:rec.acb||{}}));
-  const seen=new Set(records.map(rec=>rec.acb.id));
-  ((d.catalog&&d.catalog.manifests)||[]).forEach(manifest=>{
-    if(manifest&&manifest.id&&!seen.has(manifest.id)){
-      records.push({acb:{id:manifest.id,state:'stopped'}});
-      seen.add(manifest.id);
-    }
-  });
-  const box=document.createDocumentFragment();
-  records.forEach(rec=>{
-    const a=rec.acb||{}; const id=a.id||'?';
-    const res=resolutions.get(id)||{};
-    const def=defaults.get(id)||{};
-    const row=el('div','settings-row');
-    const left=el('span');
-    left.append(el('span','dot '+(a.state||'')),el('span','',id));
-    const src=def.default_model?'agent_default':(res.source||'manifest');
-    const current=def.default_model||res.default_profile||res.profile||def.manifest_profile||(a.model&&a.model.profile)||'';
-    left.append(el('span','muted small',' state '+(a.state||'?')+I18N.t(' · модель по умолчанию ')+(current||'—')+' ('+src+') · thinking '+String(res.thinking??'default')+(res.data_egress===true?' · egress':'')));
-    const available=new Set((def.allowed_profiles&&def.allowed_profiles.length)?def.allowed_profiles:profiles.map(p=>p.name));
-    const select=el('select');
-    select.setAttribute('aria-label',I18N.t('модель по умолчанию для ')+id);
-    profiles.forEach(p=>{if(available.has(p.name)){const o=el('option',null,modelDisplayName(p));o.value=p.value||p.name;select.append(o)}});
-    if(current&&![...select.options].some(o=>o.value===current)){const o=el('option',null,current);o.value=current;select.append(o)}
-    const draft=Object.prototype.hasOwnProperty.call(settingsState.draft,id)?settingsState.draft[id]:current;
-    select.value=draft;
-    select.addEventListener('change',()=>{settingsState.draft[id]=select.value});
-    const actions=el('span','actions');
-    const apply=el('button','mini',I18N.t('применить'));apply.type='button';
-    apply.title=I18N.t('сделать моделью по умолчанию для новых чатов агента');
-    apply.addEventListener('click',()=>applyAgentModel(id,select.value));
-    actions.append(apply);
-    const right=el('span','actions'); right.append(select,actions);
-    row.append(left,right); box.append(row);
-  });
-  if(!records.length)box.append(el('div','muted',I18N.t('агентов нет')));
-  show('agentModels',box);
+function closeLogout(){
+  const o=$('logoutOverlay'); if(!o)return;
+  o.hidden=true;
+  const btn=$('settingsLogout'); if(btn)btn.focus();
+}
+async function confirmLogout(){
+  const btn=$('logoutConfirm'); if(btn)btn.disabled=true;
+  try{
+    await fetch('/api/logout',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:'{}'});
+  }catch(_){/* cookie may already be gone */}
+  window.location.reload();
 }
 async function applyAgentModel(id,profile){
   try{
@@ -3901,7 +3840,6 @@ async function applyAgentModel(id,profile){
     const r=await fetch('/api/agents/model',{method:'POST',headers:{'Content-Type':'application/json','X-Harness-UI-Action':'1'},body:JSON.stringify({id,profile})});
     const text=await r.text();
     if(!r.ok)throw new Error(text);
-    delete settingsState.draft[id];
     banner('info',I18N.t('Агент ')+id+I18N.t(': модель по умолчанию ')+profile+I18N.t('. Новые чаты используют её; текущие сессии сохраняют свой выбор.'));
     load();
   }catch(e){banner('err',I18N.t('Не удалось изменить модель ')+id+': '+e)}
@@ -3911,7 +3849,26 @@ function bindSettings(){
   if(open)open.addEventListener('click',openSettings);
   if(close)close.addEventListener('click',closeSettings);
   if(overlay)overlay.addEventListener('click',ev=>{if(ev.target===overlay)closeSettings()});
-  document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&settingsOpen())closeSettings()});
+  const logout=$('settingsLogout'), logoutOverlay=$('logoutOverlay');
+  const logoutClose=$('logoutClose'), logoutCancel=$('logoutCancel'), logoutConfirm=$('logoutConfirm');
+  if(logout)logout.addEventListener('click',openLogout);
+  if(logoutClose)logoutClose.addEventListener('click',closeLogout);
+  if(logoutCancel)logoutCancel.addEventListener('click',closeLogout);
+  if(logoutOverlay)logoutOverlay.addEventListener('click',ev=>{if(ev.target===logoutOverlay)closeLogout()});
+  if(logoutConfirm)logoutConfirm.addEventListener('click',confirmLogout);
+  const fontSel=$('settingsFontScale');
+  if(fontSel){
+    fontSel.value=String(fontScaleValue());
+    fontSel.addEventListener('change',()=>{
+      const value=applyFontScale(fontSel.value);
+      try{localStorage.setItem(FONT_SCALE_KEY,String(value));}catch(_){/* storage disabled */}
+    });
+  }
+  document.addEventListener('keydown',ev=>{
+    if(ev.key!=='Escape')return;
+    if(logoutOpen()){closeLogout();ev.preventDefault();}
+    else if(settingsOpen()){closeSettings();ev.preventDefault();}
+  });
 }
 const traceState={agent:'',session:'',toolsOnly:false,errorsOnly:false};
 function spanMs(span){return Math.round((span.duration_ns||0)/1e6)}
@@ -7658,16 +7615,22 @@ window.loadSystemSkills=loadSystemSkills;
     const egressBox=$('settingsEgress'); if(egressBox)egressBox.textContent=I18N.t('loading…');
     const sshBox=$('settingsSsh'); if(sshBox)sshBox.textContent=I18N.t('loading…');
     const sysBox=$('settingsSystem'); if(sysBox)sysBox.textContent=I18N.t('loading…');
+    const d=S4.lastStatus||lastStatus||{}; const h=d.harness||{}; const m=d.models||{};
     const c=lastConfig||{};
     if(egressBox){
       const allow=Array.isArray(c.allow_net)?c.allow_net:[];
       egressBox.textContent=allow.length?I18N.t('Разрешённые направления: ')+allow.join(', '):I18N.t('Egress ограничен: глобальный allow_net пуст, облачные профили требуют явного разрешения.');
     }
+    const ssh=(h.services||[]).find(s=>s&&String(s.name||'').toLowerCase().includes('ssh'));
     if(sshBox){
-      const d=S4.lastStatus||lastStatus||{}; const h=d.harness||{};
-      const ssh=(h.services||[]).find(s=>s&&String(s.name||'').toLowerCase().includes('ssh'));
       const base=I18N.t('SSH: ')+(ssh?(ssh.state||'?'):I18N.t('статус недоступен'))+I18N.t('. Публичный ключ передаётся при установке (--ssh-key-file); приватные ключи не показываются.');
       sshBox.textContent=base;
+    }
+    if(sysBox){
+      sysBox.textContent=(I18N.t('версия: ')+(d.version||'HarnessOS'))+' · '+(I18N.t('агент: ')+(d.default_agent&&d.default_agent.id||'—'))+' · '+(I18N.t('модель: ')+(h.model&&h.model.name||'—'))+' · '+(I18N.t('профиль: ')+(m.active||'—'));
+    }
+    const loadSsh=(async()=>{
+      if(!sshBox)return;
       try{
         const data=await s4Request('GET','/api/ssh');
         const keys=Array.isArray(data.authorized_keys)?data.authorized_keys:[];
@@ -7679,16 +7642,17 @@ window.loadSystemSkills=loadSystemSkills;
         wrap.append(el('div','muted small',data.instruction||I18N.t('Публичный ключ передаётся при установке (--ssh-key-file); приватные ключи не показываются.')));
         sshBox.replaceChildren(wrap);
       }catch(err){/* keep the service-state fallback */}
-    }
-    if(sysBox){
-      const d=S4.lastStatus||lastStatus||{}; const h=d.harness||{}; const m=d.models||{};
-      sysBox.textContent=(I18N.t('версия: ')+(d.version||'HarnessOS'))+' · '+(I18N.t('агент: ')+(d.default_agent&&d.default_agent.id||'—'))+' · '+(I18N.t('модель: ')+(h.model&&h.model.name||'—'))+' · '+(I18N.t('профиль: ')+(m.active||'—'));
-    }
-    try{
-      const t=await s4Request('GET','/api/trust/status');
-      if(trustBox)trustBox.textContent=s4TrustSummary(t);
-    }catch(e){if(trustBox)trustBox.textContent=I18N.t('Trust status недоступен: ')+s4Error(e);}
+    })();
+    const loadTrust=(async()=>{
+      if(!trustBox)return;
+      try{
+        const t=await s4Request('GET','/api/trust/status');
+        trustBox.textContent=s4TrustSummary(t);
+      }catch(e){trustBox.textContent=I18N.t('Trust status недоступен: ')+s4Error(e);}
+    })();
+    await Promise.allSettled([loadSsh,loadTrust]);
   }
+  window.stage4LoadSettings=stage4LoadSettings;
   function s4TrustSummary(t){
     if(!t||typeof t!=='object')return String(t||'—');
     const status=t.status||t; const parts=[];
@@ -7733,7 +7697,6 @@ window.loadSystemSkills=loadSystemSkills;
     const form=$('loginForm'); if(form)form.addEventListener('submit',s4LoginSubmit);
     const lang=$('loginLangToggle'); if(lang)lang.addEventListener('click',()=>{if(window.I18N&&I18N.setLang)I18N.setLang(I18N.getLang()==='ru'?'en':'ru');});
     const settingsLang=$('settingsLang'); if(settingsLang)settingsLang.addEventListener('click',()=>{if(window.I18N&&I18N.setLang)I18N.setLang(I18N.getLang()==='ru'?'en':'ru');});
-    const logout=$('settingsLogout'); if(logout)logout.addEventListener('click',async()=>{try{await s4Request('POST','/api/logout',{});}catch(_){/* cookie may already be gone */}window.location.reload();});
     const chat=$('onboardingChat'); if(chat)chat.addEventListener('click',()=>{closeOnboardingHint();newAssistantChat();});
     const diag=$('onboardingDiagnostics'); if(diag)diag.addEventListener('click',()=>{closeOnboardingHint();setView('system');setSystemTab('diagnostics');});
     const ack=$('fullAccessAck'); if(ack)ack.addEventListener('change',()=>{const c=$('fullAccessConfirm');if(c)c.disabled=!ack.checked;});

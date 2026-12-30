@@ -200,11 +200,34 @@ const assert = (condition, message) => { if (!condition) fail(message); };
     return b && /OK/.test(b.textContent || '');
   }, null, { timeout: 5000 });
 
-  // Settings contain SSH, egress, trust and system info sections.
+  // Settings contain SSH, egress, trust and system info sections; the topbar
+  // uses the same gear icon as the agent window and the dialog is "Настройки".
+  assert(await page.locator('#settingsOpen svg.bi-gear').count() === 1, 'settings gear icon missing');
   await page.click('#settingsOpen');
   await page.waitForSelector('#settingsOverlay:not([hidden])', { timeout: 3000 });
+  assert((await page.locator('#settingsTitle').innerText()) === 'Настройки', 'settings title missing');
+  assert(await page.locator('#systemModels, #agentModels').count() === 0, 'model sections must be removed from settings');
   const settingsText = await page.locator('#settingsOverlay').textContent();
   assert(settingsText.includes('SSH') && (settingsText.includes('Доверие') || settingsText.includes('Trust')), 'settings sections missing: '+settingsText.slice(0,600));
+  await page.waitForFunction(() => ['settingsSsh', 'settingsEgress', 'settingsTrust', 'settingsSystem'].every((id) => {
+    const node = document.querySelector('#' + id);
+    return node && node.textContent && !/loading|загрузка/i.test(node.textContent);
+  }), null, { timeout: 5000 });
+  // System font size scales text immediately and persists the preference.
+  assert((await page.locator('#settingsFontScale').inputValue()) === '110', 'default font scale is not 110%');
+  const titleSize = await page.locator('#settingsTitle').evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
+  await page.selectOption('#settingsFontScale', '125');
+  const scaledTitleSize = await page.locator('#settingsTitle').evaluate((node) => parseFloat(getComputedStyle(node).fontSize));
+  assert(Math.abs(scaledTitleSize / titleSize - 125 / 110) < 0.02, 'font scale did not resize text: ' + titleSize + ' -> ' + scaledTitleSize);
+  assert((await page.evaluate(() => localStorage.getItem('harnessui.fontScale'))) === '125', 'font scale was not persisted');
+  await page.selectOption('#settingsFontScale', '110');
+  // Sign-out asks for confirmation and cancel keeps the session.
+  await page.click('#settingsLogout');
+  await page.waitForSelector('#logoutOverlay:not([hidden])', { timeout: 3000 });
+  assert((await page.locator('#logoutTitle').innerText()).includes('HarnessOS'), 'logout dialog title missing');
+  await page.click('#logoutCancel');
+  await page.waitForSelector('#logoutOverlay', { state: 'hidden', timeout: 3000 });
+  assert(await page.locator('#settingsOverlay').isVisible(), 'cancel closed settings');
   await page.click('#settingsClose');
 
   // Agent settings network override: specific host:port or wildcard *.
@@ -277,6 +300,14 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   // Secrets/tokens must not be exposed in localStorage.
   const stored = await page.evaluate(() => JSON.stringify(localStorage));
   assert(!stored.includes('demo-token'), 'token leaked into localStorage');
+
+  // Confirming sign-out clears the session and returns to the login view.
+  await page.click('#settingsOpen');
+  await page.waitForSelector('#settingsOverlay:not([hidden])', { timeout: 3000 });
+  await page.click('#settingsLogout');
+  await page.waitForSelector('#logoutOverlay:not([hidden])', { timeout: 3000 });
+  await page.click('#logoutConfirm');
+  await page.waitForSelector('#loginView:not([hidden])', { timeout: 8000 });
 
   assert(errors.length === 0, 'page errors: ' + errors.join('; '));
   console.log('stage4: PASS (login, onboarding, chat parity, cancel, full access, packages, trust, schedules, services, diagnostics, settings, i18n)');

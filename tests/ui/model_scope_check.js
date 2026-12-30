@@ -131,24 +131,29 @@ const assert = (cond, message) => { if (!cond) throw new Error(message); };
   await page.addInitScript(() => { try { window.EventSource = undefined; } catch (_) {} });
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForSelector('.agent-window', { timeout: 5000 });
-  await page.click('#settingsOpen');
-  await page.waitForSelector('#settingsOverlay:not([hidden])');
-  const appManagerRow = page.locator('#agentModels .settings-row', { hasText: 'a-app-manager' }).first();
+  await page.click('.view-tab[data-view-target=system]');
+  await page.click('#sysTabAgent');
+  await page.waitForSelector('#sysAgentPane:not([hidden])');
+  const appManagerRow = page.locator('#agentsTable tbody tr[data-agent-id="a-app-manager"]');
   await appManagerRow.waitFor({ timeout: 5000 });
-  const appManagerSelect = appManagerRow.locator('select');
+  await appManagerRow.locator('button', { hasText: /изменить|edit/i }).click();
+  await page.waitForSelector('#agentEditOverlay:not([hidden])');
+  await page.waitForFunction(() => document.querySelectorAll('#agentEditModel option').length > 0, null, { timeout: 5000 });
+  const appManagerSelect = page.locator('#agentEditModel');
   const appManagerOptions = await appManagerSelect.locator('option').allInnerTexts();
   assert(appManagerOptions.some((label) => label.includes('deepseek')),
     'stale allowed_profiles hid the cloud model: ' + appManagerOptions.join(','));
   await appManagerSelect.selectOption('deepseek');
   const appManagerResponse = page.waitForResponse((response) =>
-    response.url().includes('/api/agents/model') && response.request().method() === 'POST');
-  await appManagerRow.locator('button').last().click();
+    response.url().includes('/api/agents/update') && response.request().method() === 'POST');
+  await page.click('#agentEditSave');
   await appManagerResponse;
-  await page.waitForFunction(() => {
-    const rows = [...document.querySelectorAll('#agentModels .settings-row')];
-    const row = rows.find((item) => item.textContent.includes('a-app-manager'));
-    const select = row && row.querySelector('select');
-    return select && select.value === 'deepseek';
+  await page.waitForSelector('#agentEditOverlay', { state: 'hidden', timeout: 5000 });
+  await page.waitForFunction(async () => {
+    const response = await fetch('/api/status');
+    const data = await response.json();
+    const resolution = (data.harness.model_resolutions || []).find((r) => r.agent === 'a-app-manager');
+    return resolution && (resolution.default_profile || resolution.profile) === 'deepseek';
   }, null, { timeout: 5000 });
 
   if (errors.length) throw new Error('page errors: ' + errors.join('; '));
