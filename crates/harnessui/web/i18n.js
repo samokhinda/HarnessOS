@@ -979,14 +979,16 @@
   }
 
   function updateToggle() {
-    const button = document.getElementById('langToggle');
-    if (!button) return;
     const next = lang === 'ru' ? 'en' : 'ru';
-    button.textContent = next.toUpperCase();
-    button.title = t('lang.switch');
-    // WCAG 2.5.3: the accessible name must contain the visible label ("EN"/"RU").
-    button.setAttribute('aria-label', next.toUpperCase() + ' — ' + t('lang.switch'));
-    button.dataset.lang = lang;
+    for (const id of ['langToggle', 'loginLangToggle']) {
+      const button = document.getElementById(id);
+      if (!button) continue;
+      button.textContent = next.toUpperCase();
+      button.title = t('lang.switch');
+      // WCAG 2.5.3: the accessible name must contain the visible label ("EN"/"RU").
+      button.setAttribute('aria-label', next.toUpperCase() + ' — ' + t('lang.switch'));
+      button.dataset.lang = lang;
+    }
   }
 
   function renderStatic() {

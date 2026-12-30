@@ -325,6 +325,13 @@ const assert = (condition, message) => { if (!condition) fail(message); };
   await page.waitForSelector('#logoutOverlay:not([hidden])', { timeout: 3000 });
   await page.click('#logoutConfirm');
   await page.waitForSelector('#loginView:not([hidden])', { timeout: 8000 });
+  // The login language toggle reflects the active language and switches back.
+  assert(await page.evaluate(() => document.documentElement.lang) === 'en', 'login view must keep the chosen language');
+  assert((await page.locator('#loginLangToggle').innerText()) === 'RU', 'login language toggle must show the other language');
+  await page.click('#loginLangToggle');
+  await page.waitForFunction(() => document.documentElement.lang === 'ru', null, { timeout: 8000 });
+  await page.waitForSelector('#loginView:not([hidden])', { timeout: 8000 });
+  assert((await page.locator('#loginLangToggle').innerText()) === 'EN', 'login language toggle did not update after switching');
 
   assert(errors.length === 0, 'page errors: ' + errors.join('; '));
   console.log('stage4: PASS (login, onboarding, chat parity, cancel, full access, packages, trust, schedules, services, diagnostics, settings, i18n)');
