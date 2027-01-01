@@ -686,6 +686,10 @@ impl Agent {
         model: &str,
         tokens_in: u64,
         tokens_out: u64,
+        cache_read_tokens: u64,
+        cache_write_tokens: u64,
+        response_id: Option<&str>,
+        response_model: Option<&str>,
     ) {
         let Ok(dir) = std::env::var("HARNESS_AGENT_STATE_DIR") else {
             return;
@@ -698,15 +702,23 @@ impl Agent {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis() as u64)
             .unwrap_or(0);
-        let line = json!({
+        let mut line = json!({
             "ts": ts,
             "session": session,
             "profile": profile,
             "model": model,
             "input_tokens": tokens_in,
             "output_tokens": tokens_out,
-        })
-        .to_string();
+            "cache_read_tokens": cache_read_tokens,
+            "cache_write_tokens": cache_write_tokens,
+        });
+        if let Some(id) = response_id.filter(|value| !value.is_empty()) {
+            line["response_id"] = json!(id);
+        }
+        if let Some(model) = response_model.filter(|value| !value.is_empty()) {
+            line["response_model"] = json!(model);
+        }
+        let line = line.to_string();
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -1610,6 +1622,7 @@ impl Agent {
                 self.config.memory.embedding_url.clone()
             };
             let embed_started = std::time::Instant::now();
+            let mut embed_failed = false;
             let mut embed_span = self.obs.as_ref().map(|obs| {
                 let mut attrs = self.span_attrs(session, 0);
                 attrs.insert(
@@ -1624,40 +1637,57 @@ impl Agent {
                     semconv::ATTR_REQUEST_MODEL.to_string(),
                     json!(model.clone()),
                 );
-                obs.start(
-                    &trace_id_for_session(session),
-                    None,
-                    &format!("embeddings {model}"),
-                    attrs,
-                )
+                let address = split_server_addr(&self.config.memory.embedding_url);
+                if let Some(host) = address.0 {
+                    attrs.insert(semconv::ATTR_SERVER_ADDRESS.to_string(), json!(host));
+                }
+                if let Some(port) = address.1 {
+                    attrs.insert(semconv::ATTR_SERVER_PORT.to_string(), json!(port));
+                }
+                let mut span =
+                    obs.start(&new_trace_id(), None, &format!("embeddings {model}"), attrs);
+                span.set_kind(SpanKind::Client);
+                span
             });
-            if let Ok(query_vector) =
-                harnessos_memory::embed_text(&self.config.memory.embedding_url, query)
-            {
-                let mut scored: Vec<(f32, harnessos_memory::Cell)> = cells
-                    .iter()
-                    .filter_map(|cell| {
-                        let text = memory_render_text(cell);
-                        let vector = harnessos_memory::embed_text(
-                            &self.config.memory.embedding_url,
-                            &memory_preview(&text, 1000),
-                        )
-                        .ok()?;
-                        Some((
-                            harnessos_memory::cosine_similarity(&query_vector, &vector),
-                            cell.clone(),
-                        ))
-                    })
-                    .collect();
-                if !scored.is_empty() {
-                    scored
-                        .sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-                    cells = scored.into_iter().map(|(_, cell)| cell).collect();
+            match harnessos_memory::embed_text(&self.config.memory.embedding_url, query) {
+                Ok(query_vector) => {
+                    let mut scored: Vec<(f32, harnessos_memory::Cell)> = cells
+                        .iter()
+                        .filter_map(|cell| {
+                            let text = memory_render_text(cell);
+                            let vector = harnessos_memory::embed_text(
+                                &self.config.memory.embedding_url,
+                                &memory_preview(&text, 1000),
+                            )
+                            .ok()?;
+                            Some((
+                                harnessos_memory::cosine_similarity(&query_vector, &vector),
+                                cell.clone(),
+                            ))
+                        })
+                        .collect();
+                    if !scored.is_empty() {
+                        scored.sort_by(|a, b| {
+                            b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        cells = scored.into_iter().map(|(_, cell)| cell).collect();
+                    }
+                }
+                Err(_) => {
+                    embed_failed = true;
                 }
             }
             let embed_duration_s = embed_started.elapsed().as_secs_f64();
-            if let Some(span) = embed_span.take() {
-                span.end();
+            if let Some(mut span) = embed_span.take() {
+                if embed_failed {
+                    span.set_status(StatusCode::Error);
+                    span.end_with([(
+                        semconv::ATTR_ERROR_TYPE.to_string(),
+                        json!("embedding_unavailable"),
+                    )]);
+                } else {
+                    span.end();
+                }
             }
             if let Some(metrics) = &self.metrics {
                 let mut attrs = serde_json::Map::new();
@@ -1671,12 +1701,6 @@ impl Agent {
                     "gen_ai.client.embeddings.duration",
                     "s",
                     embed_duration_s,
-                    attrs.clone(),
-                );
-                metrics.record_histogram(
-                    "gen_ai.client.embeddings.operation.input_tokens",
-                    "{token}",
-                    0.0,
                     attrs,
                 );
             }
@@ -3466,6 +3490,7 @@ impl Agent {
             effort: None,
         };
         let span = self.compaction_inference_span(session, "local", &self.config.model.name);
+        let call_start = std::time::Instant::now();
         let reply = match harnessos_llm::chat_with_timeout_context(
             &self.llm_addr,
             &self.config.model.name,
@@ -3485,6 +3510,7 @@ impl Agent {
                 return Err(err);
             }
         };
+        let duration_ms = call_start.elapsed().as_millis() as u64;
         if let Some(span) = span {
             span.end_with([
                 (
@@ -3497,6 +3523,18 @@ impl Agent {
                 ),
             ]);
         }
+        self.record_inference_metrics(
+            "local",
+            &self.config.model.name,
+            reply.response_model.as_deref(),
+            reply.cached,
+            duration_ms,
+            reply.tokens_in,
+            reply.tokens_out,
+            reply.cache_read_tokens,
+            reply.cache_write_tokens,
+            None,
+        );
         let summary: String = reply
             .content
             .trim()
@@ -3512,6 +3550,10 @@ impl Agent {
             "compaction-summary",
             reply.tokens_in,
             reply.tokens_out,
+            reply.cache_read_tokens,
+            reply.cache_write_tokens,
+            reply.response_id.as_deref(),
+            reply.response_model.as_deref(),
         );
         Ok((summary, reply.tokens_in, reply.tokens_out))
     }
@@ -3765,6 +3807,7 @@ impl Agent {
             effort: None,
         };
         let span = self.compaction_inference_span(session, profile, &self.config.model.name);
+        let call_start = std::time::Instant::now();
         let reply = match harnessos_llm::chat_with_timeout_context(
             &self.llm_addr,
             &self.config.model.name,
@@ -3784,6 +3827,7 @@ impl Agent {
                 return Err(err);
             }
         };
+        let duration_ms = call_start.elapsed().as_millis() as u64;
         if let Some(span) = span {
             span.end_with([
                 (
@@ -3796,6 +3840,18 @@ impl Agent {
                 ),
             ]);
         }
+        self.record_inference_metrics(
+            profile,
+            &self.config.model.name,
+            reply.response_model.as_deref(),
+            reply.cached,
+            duration_ms,
+            reply.tokens_in,
+            reply.tokens_out,
+            reply.cache_read_tokens,
+            reply.cache_write_tokens,
+            None,
+        );
         let summary: String = reply
             .content
             .trim()
@@ -4261,11 +4317,13 @@ impl Agent {
             _ => None,
         };
         self.record_invoke_agent_metrics(
-            is_root,
             invocation_duration,
             &telemetry,
             invoke_error_type.as_deref(),
         );
+        if let Some(metrics) = &self.metrics {
+            metrics.flush();
+        }
         if let Outcome::Error { message, .. } = &outcome {
             let mut attrs = serde_json::Map::new();
             attrs.insert("gen_ai.operation.name".to_string(), json!("invoke_agent"));
@@ -5379,7 +5437,6 @@ impl Agent {
 
     fn record_invoke_agent_metrics(
         &self,
-        is_root: bool,
         duration_secs: f64,
         telemetry: &InvocationTelemetry,
         error_type: Option<&str>,
@@ -5393,10 +5450,9 @@ impl Agent {
             base.insert("gen_ai.agent.name".to_string(), json!(name));
         }
 
+        // `gen_ai.agent.invocation.root` is span-only; it is not part of the
+        // v0.1.0 attribute set for `gen_ai.invoke_agent.duration`.
         let mut duration_attrs = base.clone();
-        if is_root {
-            duration_attrs.insert("gen_ai.agent.invocation.root".to_string(), json!(true));
-        }
         if let Some(error) = error_type {
             duration_attrs.insert("error.type".to_string(), json!(error));
         }
@@ -5858,6 +5914,10 @@ impl Agent {
                 model_name,
                 reply.tokens_in,
                 reply.tokens_out,
+                reply.cache_read_tokens,
+                reply.cache_write_tokens,
+                reply.response_id.as_deref(),
+                reply.response_model.as_deref(),
             );
             if let Some(span) = model_span.take() {
                 let mut end_attrs: Vec<(String, Value)> =
@@ -12316,9 +12376,11 @@ mod tests {
             invoke_duration["attributes"]["gen_ai.operation.name"],
             "invoke_agent"
         );
-        assert_eq!(
-            invoke_duration["attributes"]["gen_ai.agent.invocation.root"],
-            true
+        assert!(
+            invoke_duration["attributes"]
+                .get("gen_ai.agent.invocation.root")
+                .is_none(),
+            "invocation.root is span-only and must not appear on the duration metric"
         );
 
         let inference_calls = metrics

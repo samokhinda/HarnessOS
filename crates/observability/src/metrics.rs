@@ -123,20 +123,24 @@ impl MetricsWriter {
             }
         }
         metrics.push(metric);
+    }
+
+    /// Post the accumulated snapshot once and clear it. Call this at a natural
+    /// boundary (end of an agent invocation) rather than on every record, so
+    /// the exporter does not turn each metric into an O(n²) series of posts.
+    pub fn flush(&self) {
+        let mut metrics = self
+            .metrics
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if metrics.is_empty() {
+            return;
+        }
         if let Some(exporter) = &self.exporter {
             let snapshot = metrics.clone();
             let _ = exporter.post("/v1/metrics", &payload(self, &snapshot));
         }
-    }
-
-    pub fn export(&self) {
-        let metrics = self
-            .metrics
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(exporter) = &self.exporter {
-            let _ = exporter.post("/v1/metrics", &payload(self, &metrics));
-        }
+        metrics.clear();
     }
 }
 
@@ -318,6 +322,7 @@ mod tests {
             3,
             Map::new(),
         );
+        writer.flush();
         server.join().unwrap();
     }
 }

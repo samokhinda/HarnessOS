@@ -1942,6 +1942,31 @@ fn native_gemini_contents(body: &Value) -> Vec<Value> {
     contents
 }
 
+/// Normalize a provider stop reason into the low-cardinality GenAI
+/// `finish_reason` vocabulary. Unknown values stay lowercase custom strings.
+fn normalize_finish_reason(provider: &str, reason: &str) -> String {
+    let lower = reason.trim().to_ascii_lowercase();
+    match provider {
+        "anthropic" => match lower.as_str() {
+            "end_turn" | "stop_sequence" | "pause_turn" => "stop".to_string(),
+            "max_tokens" => "length".to_string(),
+            "tool_use" => "tool_calls".to_string(),
+            "refusal" => "content_filter".to_string(),
+            _ => lower,
+        },
+        "gemini" => match lower.as_str() {
+            "stop" => "stop".to_string(),
+            "max_tokens" => "length".to_string(),
+            "safety" | "recitation" | "blocklist" | "prohibited_content" | "spii" => {
+                "content_filter".to_string()
+            }
+            "malformed_function_call" => "error".to_string(),
+            _ => lower,
+        },
+        _ => lower,
+    }
+}
+
 fn anthropic_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, String> {
     let key = provider_key(profile)?;
     let value: Value =
@@ -1997,7 +2022,7 @@ fn anthropic_request(profile: &Profile, path: &str, body: &[u8]) -> Result<Strin
     let cache_write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
     let mut choice = json!({"message": message});
     if let Some(stop_reason) = parsed["stop_reason"].as_str() {
-        choice["finish_reason"] = json!(stop_reason);
+        choice["finish_reason"] = json!(normalize_finish_reason("anthropic", stop_reason));
     }
     let mut body = json!({
         "choices": [choice],
@@ -2088,7 +2113,7 @@ fn gemini_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, 
     }
     let mut choice = json!({"message": message});
     if let Some(finish) = parsed["candidates"][0]["finishReason"].as_str() {
-        choice["finish_reason"] = json!(finish);
+        choice["finish_reason"] = json!(normalize_finish_reason("gemini", finish));
     }
     let mut body = json!({
         "choices": [choice],

@@ -108,12 +108,14 @@ fn record_json(record: &LogRecord) -> Value {
 }
 
 fn otlp_log(record: &LogRecord) -> Value {
+    let mut attributes = record.attributes.clone();
+    attributes.insert("event.name".to_string(), json!(record.name));
     let mut value = json!({
         "timeUnixNano": record.time_unix_nano.to_string(),
         "severityNumber": record.severity_number,
         "severityText": record.severity_text,
-        "body": { "stringValue": record.name },
-        "attributes": otlp_attributes(&Value::Object(record.attributes.clone())),
+        "body": body_value(&record.body),
+        "attributes": otlp_attributes(&Value::Object(attributes)),
     });
     if let Some(trace_id) = &record.trace_id {
         value["traceId"] = json!(trace_id);
@@ -122,6 +124,13 @@ fn otlp_log(record: &LogRecord) -> Value {
         value["spanId"] = json!(span_id);
     }
     value
+}
+
+fn body_value(body: &Value) -> Value {
+    match body {
+        Value::String(text) => json!({ "stringValue": text }),
+        other => json!({ "stringValue": serde_json::to_string(other).unwrap_or_default() }),
+    }
 }
 
 fn otlp_attributes(value: &Value) -> Vec<Value> {

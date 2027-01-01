@@ -817,6 +817,8 @@ fn chat_with_deadline(
         response_id,
         response_model,
         finish_reasons,
+        // HarnessOS does not serve full-response cache hits; prompt/prefix
+        // caching is reported through `cache_read_tokens`/`cache_write_tokens`.
         cached: false,
         service_tier,
     })
@@ -1224,6 +1226,8 @@ fn chat_stream_impl(
         response_id,
         response_model,
         finish_reasons,
+        // HarnessOS does not serve full-response cache hits; prompt/prefix
+        // caching is reported through `cache_read_tokens`/`cache_write_tokens`.
         cached: false,
         service_tier,
     })
