@@ -6903,6 +6903,21 @@ impl Agent {
                                     json!(description),
                                 );
                             }
+                            // `agent.call` is an agent-transfer tool call.
+                            if name == "agent.call" {
+                                attrs.insert(
+                                    semconv::ATTR_TRANSFER_MODE.to_string(),
+                                    json!("return_to_caller"),
+                                );
+                                let target = arguments
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(name.as_str());
+                                attrs.insert(
+                                    semconv::ATTR_TRANSFER_TARGET_NAME.to_string(),
+                                    json!(target),
+                                );
+                            }
                             // `gen_ai.tool.call.id` is provider-assigned only.
                             if let Some(provider_id) = provider_call_id.as_deref() {
                                 attrs.insert("gen_ai.tool.call.id".to_string(), json!(provider_id));
