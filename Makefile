@@ -109,6 +109,10 @@ test:
 otel-semconv-check:
 	python3 tests/otel/semconv_check.py tests/otel/fixtures/sample_spans.json
 
+# Non-blocking Weaver live-check report (never fails the build).
+weaver-live-check:
+	bash tests/otel/weaver_live_check.sh
+
 fmt:
 	cargo fmt --all
 
