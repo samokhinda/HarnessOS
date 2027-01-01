@@ -117,6 +117,10 @@ impl CaptureContent {
     fn capture_spans(self) -> bool {
         matches!(self, Self::SpanOnly | Self::SpanAndEvent)
     }
+
+    fn capture_events(self) -> bool {
+        matches!(self, Self::EventOnly | Self::SpanAndEvent)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -5916,7 +5920,37 @@ impl Agent {
                         ));
                     }
                 }
+                let span_id = span.span_id().to_string();
                 span.end_with(end_attrs);
+                if self.capture_content.capture_events() {
+                    if let Some(logs) = &self.logs {
+                        let mut attrs = serde_json::Map::new();
+                        attrs.insert("gen_ai.operation.name".to_string(), json!("chat"));
+                        attrs.insert(
+                            "gen_ai.provider.name".to_string(),
+                            json!(provider_name.clone()),
+                        );
+                        attrs.insert(
+                            "gen_ai.request.model".to_string(),
+                            json!(active_model.clone()),
+                        );
+                        attrs.insert("gen_ai.input.messages".to_string(), request_json.clone());
+                        attrs.insert(
+                            "gen_ai.output.messages".to_string(),
+                            json!([{ "role": "assistant", "content": reply.content }]),
+                        );
+                        logs.emit(LogRecord {
+                            time_unix_nano: harnessos_observability::now_unix_nano(),
+                            severity_number: harnessos_observability::logs::SEVERITY_DEBUG,
+                            severity_text: "DEBUG".to_string(),
+                            name: "gen_ai.client.inference.operation.details".to_string(),
+                            body: json!("inference operation details"),
+                            attributes: attrs,
+                            trace_id: Some(trace_id.to_string()),
+                            span_id: Some(span_id),
+                        });
+                    }
+                }
             }
             self.record_inference_metrics(
                 &provider_name,
