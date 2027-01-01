@@ -3232,6 +3232,9 @@ impl AgentManager {
             .env("HARNESS_OTEL_LOG", state_dir.join("otel.jsonl"))
             .env("HARNESS_AGENT_MODEL_PROFILE", model_profile.clone())
             .env("HARNESS_AGENT_GOAL", &manifest.spec.goal)
+            .env("HARNESS_AGENT_NAME", &manifest.metadata.name)
+            .env("HARNESS_AGENT_VERSION", &manifest.metadata.version)
+            .env("HARNESS_AGENT_DESCRIPTION", &manifest.spec.goal)
             .env(
                 "HARNESS_AGENT_THINKING",
                 manifest

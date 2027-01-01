@@ -12,7 +12,11 @@ use harnessos_audit::AuditLog;
 use harnessos_config::{Budget, Config};
 use harnessos_llm::ChatMessage;
 use harnessos_memory::{CellInput, GoalInput, MemoryStore};
-use harnessos_observability::{trace_id_for_session, SpanKind, SpanWriter, StatusCode};
+use harnessos_observability::{
+    logs::{LogRecord, LogWriter, SEVERITY_WARN},
+    metrics::MetricsWriter,
+    new_trace_id, semconv, trace_id_for_session, OtlpHttp, SpanKind, SpanWriter, StatusCode,
+};
 use harnessos_policy::{Decision, Policy};
 use harnessos_session::{
     SessionLog, APPROVAL_AUTO_GRANTED, APPROVAL_DENIED, APPROVAL_GRANTED, APPROVAL_REQUEST,
@@ -74,6 +78,51 @@ impl BudgetState {
     }
 }
 
+/// Per-invocation accumulation for the `invoke_agent` span: token usage and
+/// finish reasons from this agent's own inference calls only (sub-agent calls
+/// are excluded to avoid double counting).
+#[derive(Debug, Default)]
+struct InvocationTelemetry {
+    tokens_in: u64,
+    tokens_out: u64,
+    finish_reasons: Vec<String>,
+    /// Number of logical model operations (`gen_ai.client.inference` spans),
+    /// counting failures but not stream/fallback retries inside one operation.
+    inference_calls: u64,
+    /// Total tool calls executed in this invocation (mirrors `budget.tool_calls`).
+    tool_calls: u64,
+}
+
+/// Opt-in GenAI content capture mode, read from
+/// `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT`. Defaults to NO_CONTENT so no
+/// prompt/response text ever lands in spans or events unless explicitly asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureContent {
+    NoContent,
+    SpanOnly,
+    EventOnly,
+    SpanAndEvent,
+}
+
+impl CaptureContent {
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "span_only" => Self::SpanOnly,
+            "event_only" => Self::EventOnly,
+            "span_and_event" => Self::SpanAndEvent,
+            _ => Self::NoContent,
+        }
+    }
+
+    fn capture_spans(self) -> bool {
+        matches!(self, Self::SpanOnly | Self::SpanAndEvent)
+    }
+
+    fn capture_events(self) -> bool {
+        matches!(self, Self::EventOnly | Self::SpanAndEvent)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Pending {
     /// "chat" for an interrupted model turn, "ui_action" for a direct A2UI action.
@@ -94,6 +143,8 @@ pub struct Pending {
     approval_started_unix_nano: u128,
     created_ms: u64,
     reasoning: String,
+    /// Provider-assigned tool call id, when the model supplied one.
+    call_id: Option<String>,
 }
 
 /// Composer access mode. `Legacy` keeps the approval-gated behaviour used by
@@ -562,6 +613,69 @@ fn summary_message_body(message: &ChatMessage) -> Option<String> {
         .map(|value| value.trim().to_string())
 }
 
+fn env_set(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn open_metrics_writer(state_dir: &std::path::Path) -> Option<MetricsWriter> {
+    let enabled = env_set("HARNESS_OTEL_METRICS_LOG").is_some()
+        || env_set("HARNESS_OTEL_OTLP_METRICS_ENDPOINT").is_some();
+    if !enabled {
+        return None;
+    }
+    let path = env_set("HARNESS_OTEL_METRICS_LOG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| state_dir.join("otel-metrics.jsonl"));
+    let writer = match MetricsWriter::open(Some(&path)) {
+        Ok(writer) => writer,
+        Err(err) => {
+            eprintln!("agentd: metrics writer disabled: {err}");
+            return None;
+        }
+    };
+    match env_set("HARNESS_OTEL_OTLP_METRICS_ENDPOINT") {
+        Some(endpoint) => match OtlpHttp::new(&endpoint) {
+            Ok(exporter) => Some(writer.with_otlp(exporter)),
+            Err(err) => {
+                eprintln!("agentd: metrics OTLP disabled: {err}");
+                Some(writer)
+            }
+        },
+        None => Some(writer),
+    }
+}
+
+fn open_logs_writer(state_dir: &std::path::Path) -> Option<LogWriter> {
+    let enabled = env_set("HARNESS_OTEL_LOGS_LOG").is_some()
+        || env_set("HARNESS_OTEL_OTLP_LOGS_ENDPOINT").is_some();
+    if !enabled {
+        return None;
+    }
+    let path = env_set("HARNESS_OTEL_LOGS_LOG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| state_dir.join("otel-logs.jsonl"));
+    let writer = match LogWriter::open(Some(&path)) {
+        Ok(writer) => writer,
+        Err(err) => {
+            eprintln!("agentd: logs writer disabled: {err}");
+            return None;
+        }
+    };
+    match env_set("HARNESS_OTEL_OTLP_LOGS_ENDPOINT") {
+        Some(endpoint) => match OtlpHttp::new(&endpoint) {
+            Ok(exporter) => Some(writer.with_otlp(exporter)),
+            Err(err) => {
+                eprintln!("agentd: logs OTLP disabled: {err}");
+                Some(writer)
+            }
+        },
+        None => Some(writer),
+    }
+}
+
 impl Agent {
     /// Append one provider-reported usage event to the agent state directory so
     /// `harnessctl llm usage` can aggregate token/cost data across restarts.
@@ -572,6 +686,10 @@ impl Agent {
         model: &str,
         tokens_in: u64,
         tokens_out: u64,
+        cache_read_tokens: u64,
+        cache_write_tokens: u64,
+        response_id: Option<&str>,
+        response_model: Option<&str>,
     ) {
         let Ok(dir) = std::env::var("HARNESS_AGENT_STATE_DIR") else {
             return;
@@ -584,15 +702,23 @@ impl Agent {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis() as u64)
             .unwrap_or(0);
-        let line = json!({
+        let mut line = json!({
             "ts": ts,
             "session": session,
             "profile": profile,
             "model": model,
             "input_tokens": tokens_in,
             "output_tokens": tokens_out,
-        })
-        .to_string();
+            "cache_read_tokens": cache_read_tokens,
+            "cache_write_tokens": cache_write_tokens,
+        });
+        if let Some(id) = response_id.filter(|value| !value.is_empty()) {
+            line["response_id"] = json!(id);
+        }
+        if let Some(model) = response_model.filter(|value| !value.is_empty()) {
+            line["response_model"] = json!(model);
+        }
+        let line = line.to_string();
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -815,6 +941,7 @@ pub struct Agent {
     tool_scopes: Mutex<ToolScopeState>,
     tool_scopes_path: PathBuf,
     base_cache: Mutex<Option<BaseCache>>,
+    provider_cache: Mutex<HashMap<String, String>>,
     pinned: Vec<String>,
     ui_agent: bool,
     audit: AuditSink,
@@ -825,6 +952,9 @@ pub struct Agent {
     last_compaction: Mutex<HashMap<String, usize>>,
     observed_files: Mutex<ObservedFiles>,
     obs: Option<SpanWriter>,
+    metrics: Option<MetricsWriter>,
+    logs: Option<LogWriter>,
+    capture_content: CaptureContent,
 }
 
 /// RAII registration of one in-flight run. Dropping it removes the flag from
@@ -917,6 +1047,55 @@ fn profile_model_name(profile: &str, fallback: &str) -> String {
         .and_then(|effective| effective.profile(profile).cloned())
         .and_then(|value| value["model"].as_str().map(ToString::to_string))
         .unwrap_or_else(|| fallback.to_string())
+}
+
+/// Resolve the loaded profile value for `name`, if the gateway config is
+/// readable and the profile exists.
+fn load_profile(name: &str) -> Option<serde_json::Value> {
+    let config_path =
+        std::env::var("HARNESSOS_LLMGW_CONFIG").unwrap_or_else(|_| "/etc/llmgw.json".to_string());
+    harnessos_llm_config::load(&config_path)
+        .ok()
+        .and_then(|effective| effective.profile(name).cloned())
+}
+
+/// Canonical `gen_ai.provider.name` for a model profile, derived from the
+/// profile's protocol/provider/base_url rather than its display name.
+fn profile_provider_name(profile: &str) -> String {
+    let Some(profile_value) = load_profile(profile) else {
+        return "unknown".to_string();
+    };
+    let protocol = harnessos_llm_config::protocol_of(&profile_value).unwrap_or("");
+    let provider = profile_value["provider"].as_str().unwrap_or("");
+    let base_url = profile_value["base_url"].as_str().unwrap_or("");
+    harnessos_observability::semconv::provider_name(protocol, provider, base_url)
+}
+
+/// Parse a `scheme://host:port/...` or `host:port` string into server address
+/// and port parts. Returns `None` for both when no host can be derived.
+fn split_server_addr(url: &str) -> (Option<String>, Option<u64>) {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let authority = rest.split('/').next().unwrap_or("").trim();
+    match authority.split_once(':') {
+        Some((host, port)) if !host.is_empty() => (
+            Some(host.to_string()),
+            port.trim_end_matches('/').parse::<u64>().ok(),
+        ),
+        _ if !authority.is_empty() => (Some(authority.to_string()), None),
+        _ => (None, None),
+    }
+}
+
+/// `server.address`/`server.port` for a model profile, from its `base_url`.
+fn profile_server_addr(profile: &str) -> (Option<String>, Option<u64>) {
+    let Some(profile_value) = load_profile(profile) else {
+        return (None, None);
+    };
+    let base_url = profile_value["base_url"].as_str().unwrap_or("");
+    split_server_addr(base_url)
 }
 
 struct EvalTask {
@@ -1017,6 +1196,11 @@ impl Agent {
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
+        let metrics = open_metrics_writer(&state_dir);
+        let logs = open_logs_writer(&state_dir);
+        let capture_content = CaptureContent::parse(
+            &std::env::var("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT").unwrap_or_default(),
+        );
         let store = SessionStore::open(&db_path)?;
         let transcript = match db_path.parent() {
             Some(parent) => match SessionLog::open(parent.join("transcripts")) {
@@ -1116,6 +1300,7 @@ impl Agent {
             tool_scopes: Mutex::new(tool_scopes),
             tool_scopes_path,
             base_cache: Mutex::new(None),
+            provider_cache: Mutex::new(HashMap::new()),
             pinned,
             ui_agent,
             audit,
@@ -1125,6 +1310,9 @@ impl Agent {
             last_compaction: Mutex::new(HashMap::new()),
             observed_files: Mutex::new(HashMap::new()),
             obs,
+            metrics,
+            logs,
+            capture_content,
         })
     }
 
@@ -1344,6 +1532,8 @@ impl Agent {
 
     fn memory_agent_name(&self) -> String {
         self.agent_name()
+            .or_else(|| std::env::var("HARNESS_AGENT_ID").ok())
+            .unwrap_or_else(|| "unknown".to_string())
     }
 
     /// Track an `agent.call` delegation as a local goal in this session's
@@ -1427,29 +1617,94 @@ impl Agent {
             // Semantic re-rank of FTS candidates with the local e5 model.
             // Any embedding failure (server down, model missing) keeps the
             // FTS order, so recall never breaks when embeddings are offline.
-            if let Ok(query_vector) =
-                harnessos_memory::embed_text(&self.config.memory.embedding_url, query)
-            {
-                let mut scored: Vec<(f32, harnessos_memory::Cell)> = cells
-                    .iter()
-                    .filter_map(|cell| {
-                        let text = memory_render_text(cell);
-                        let vector = harnessos_memory::embed_text(
-                            &self.config.memory.embedding_url,
-                            &memory_preview(&text, 1000),
-                        )
-                        .ok()?;
-                        Some((
-                            harnessos_memory::cosine_similarity(&query_vector, &vector),
-                            cell.clone(),
-                        ))
-                    })
-                    .collect();
-                if !scored.is_empty() {
-                    scored
-                        .sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-                    cells = scored.into_iter().map(|(_, cell)| cell).collect();
+            let provider = semconv::provider_name("local", "", "");
+            let model = if self.config.memory.embedding_url.trim().is_empty() {
+                "embedding".to_string()
+            } else {
+                self.config.memory.embedding_url.clone()
+            };
+            let embed_started = std::time::Instant::now();
+            let mut embed_failed = false;
+            let mut embed_span = self.obs.as_ref().map(|obs| {
+                let mut attrs = self.span_attrs(session, 0);
+                attrs.insert(
+                    semconv::ATTR_OPERATION_NAME.to_string(),
+                    json!(semconv::OPERATION_EMBEDDINGS),
+                );
+                attrs.insert(
+                    semconv::ATTR_PROVIDER_NAME.to_string(),
+                    json!(provider.clone()),
+                );
+                attrs.insert(
+                    semconv::ATTR_REQUEST_MODEL.to_string(),
+                    json!(model.clone()),
+                );
+                let address = split_server_addr(&self.config.memory.embedding_url);
+                if let Some(host) = address.0 {
+                    attrs.insert(semconv::ATTR_SERVER_ADDRESS.to_string(), json!(host));
                 }
+                if let Some(port) = address.1 {
+                    attrs.insert(semconv::ATTR_SERVER_PORT.to_string(), json!(port));
+                }
+                let mut span =
+                    obs.start(&new_trace_id(), None, &format!("embeddings {model}"), attrs);
+                span.set_kind(SpanKind::Client);
+                span
+            });
+            match harnessos_memory::embed_text(&self.config.memory.embedding_url, query) {
+                Ok(query_vector) => {
+                    let mut scored: Vec<(f32, harnessos_memory::Cell)> = cells
+                        .iter()
+                        .filter_map(|cell| {
+                            let text = memory_render_text(cell);
+                            let vector = harnessos_memory::embed_text(
+                                &self.config.memory.embedding_url,
+                                &memory_preview(&text, 1000),
+                            )
+                            .ok()?;
+                            Some((
+                                harnessos_memory::cosine_similarity(&query_vector, &vector),
+                                cell.clone(),
+                            ))
+                        })
+                        .collect();
+                    if !scored.is_empty() {
+                        scored.sort_by(|a, b| {
+                            b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        cells = scored.into_iter().map(|(_, cell)| cell).collect();
+                    }
+                }
+                Err(_) => {
+                    embed_failed = true;
+                }
+            }
+            let embed_duration_s = embed_started.elapsed().as_secs_f64();
+            if let Some(mut span) = embed_span.take() {
+                if embed_failed {
+                    span.set_status(StatusCode::Error);
+                    span.end_with([(
+                        semconv::ATTR_ERROR_TYPE.to_string(),
+                        json!("embedding_unavailable"),
+                    )]);
+                } else {
+                    span.end();
+                }
+            }
+            if let Some(metrics) = &self.metrics {
+                let mut attrs = serde_json::Map::new();
+                attrs.insert(
+                    semconv::ATTR_OPERATION_NAME.to_string(),
+                    json!(semconv::OPERATION_EMBEDDINGS),
+                );
+                attrs.insert(semconv::ATTR_PROVIDER_NAME.to_string(), json!(provider));
+                attrs.insert(semconv::ATTR_REQUEST_MODEL.to_string(), json!(model));
+                metrics.record_histogram(
+                    "gen_ai.client.embeddings.duration",
+                    "s",
+                    embed_duration_s,
+                    attrs,
+                );
             }
         }
         self.record(
@@ -2038,6 +2293,7 @@ impl Agent {
                     "approval_started_unix_nano": pending.approval_started_unix_nano as u64,
                     "created_ms": pending.created_ms,
                     "reasoning": pending.reasoning,
+                    "call_id": pending.call_id,
                 }),
             );
         }
@@ -3122,6 +3378,29 @@ impl Agent {
     /// live window. Uses the local model by default so compaction itself does
     /// not add cloud token spend; on any failure it degrades to a bounded
     /// deterministic checkpoint and the run continues.
+    /// Wrap an internal compaction model call in a `gen_ai.client.inference`
+    /// span. Compaction is a low-frequency internal operation; it is recorded
+    /// on its own trace so it stays visible without disturbing the agent run's
+    /// span tree.
+    fn compaction_inference_span(
+        &self,
+        session: &str,
+        profile: &str,
+        model: &str,
+    ) -> Option<harnessos_observability::Span> {
+        let obs = self.obs.as_ref()?;
+        let mut attrs = self.span_attrs(session, 0);
+        attrs.insert("gen_ai.operation.name".to_string(), json!("chat"));
+        attrs.insert(
+            "gen_ai.provider.name".to_string(),
+            json!(self.profile_provider(profile)),
+        );
+        attrs.insert("gen_ai.request.model".to_string(), json!(model));
+        let mut span = obs.start(&new_trace_id(), None, &format!("chat {model}"), attrs);
+        span.set_kind(SpanKind::Client);
+        Some(span)
+    }
+
     fn summarize_compaction(
         &self,
         session: &str,
@@ -3212,7 +3491,9 @@ impl Agent {
             session: None,
             effort: None,
         };
-        let reply = harnessos_llm::chat_with_timeout_context(
+        let span = self.compaction_inference_span(session, "local", &self.config.model.name);
+        let call_start = std::time::Instant::now();
+        let reply = match harnessos_llm::chat_with_timeout_context(
             &self.llm_addr,
             &self.config.model.name,
             &messages,
@@ -3220,7 +3501,59 @@ impl Agent {
             0.0,
             compaction_timeout(),
             Some(&context),
-        )?;
+        ) {
+            Ok(reply) => reply,
+            Err(err) => {
+                if let Some(mut span) = span {
+                    span.set_status(StatusCode::Error);
+                    span.set_status_message(err.clone());
+                    span.end_with([("error.type".to_string(), json!(model_error_type(&err)))]);
+                }
+                return Err(err);
+            }
+        };
+        let duration_ms = call_start.elapsed().as_millis() as u64;
+        if let Some(span) = span {
+            let mut attrs = vec![
+                (
+                    "gen_ai.usage.input_tokens".to_string(),
+                    json!(reply.tokens_in),
+                ),
+                (
+                    "gen_ai.usage.output_tokens".to_string(),
+                    json!(reply.tokens_out),
+                ),
+            ];
+            if let Some(response_id) = reply.response_id.as_deref().filter(|id| !id.is_empty()) {
+                attrs.push(("gen_ai.response.id".to_string(), json!(response_id)));
+            }
+            if let Some(response_model) = reply
+                .response_model
+                .as_deref()
+                .filter(|model| !model.is_empty())
+            {
+                attrs.push(("gen_ai.response.model".to_string(), json!(response_model)));
+            }
+            if !reply.finish_reasons.is_empty() {
+                attrs.push((
+                    "gen_ai.response.finish_reasons".to_string(),
+                    json!(reply.finish_reasons),
+                ));
+            }
+            span.end_with(attrs);
+        }
+        self.record_inference_metrics(
+            "local",
+            &self.config.model.name,
+            reply.response_model.as_deref(),
+            reply.cached,
+            duration_ms,
+            reply.tokens_in,
+            reply.tokens_out,
+            reply.cache_read_tokens,
+            reply.cache_write_tokens,
+            None,
+        );
         let summary: String = reply
             .content
             .trim()
@@ -3236,6 +3569,10 @@ impl Agent {
             "compaction-summary",
             reply.tokens_in,
             reply.tokens_out,
+            reply.cache_read_tokens,
+            reply.cache_write_tokens,
+            reply.response_id.as_deref(),
+            reply.response_model.as_deref(),
         );
         Ok((summary, reply.tokens_in, reply.tokens_out))
     }
@@ -3488,7 +3825,9 @@ impl Agent {
             session: Some(session),
             effort: None,
         };
-        let reply = harnessos_llm::chat_with_timeout_context(
+        let span = self.compaction_inference_span(session, profile, &self.config.model.name);
+        let call_start = std::time::Instant::now();
+        let reply = match harnessos_llm::chat_with_timeout_context(
             &self.llm_addr,
             &self.config.model.name,
             &messages,
@@ -3496,7 +3835,59 @@ impl Agent {
             0.0,
             compaction_timeout(),
             Some(&context),
-        )?;
+        ) {
+            Ok(reply) => reply,
+            Err(err) => {
+                if let Some(mut span) = span {
+                    span.set_status(StatusCode::Error);
+                    span.set_status_message(err.clone());
+                    span.end_with([("error.type".to_string(), json!(model_error_type(&err)))]);
+                }
+                return Err(err);
+            }
+        };
+        let duration_ms = call_start.elapsed().as_millis() as u64;
+        if let Some(span) = span {
+            let mut attrs = vec![
+                (
+                    "gen_ai.usage.input_tokens".to_string(),
+                    json!(reply.tokens_in),
+                ),
+                (
+                    "gen_ai.usage.output_tokens".to_string(),
+                    json!(reply.tokens_out),
+                ),
+            ];
+            if let Some(response_id) = reply.response_id.as_deref().filter(|id| !id.is_empty()) {
+                attrs.push(("gen_ai.response.id".to_string(), json!(response_id)));
+            }
+            if let Some(response_model) = reply
+                .response_model
+                .as_deref()
+                .filter(|model| !model.is_empty())
+            {
+                attrs.push(("gen_ai.response.model".to_string(), json!(response_model)));
+            }
+            if !reply.finish_reasons.is_empty() {
+                attrs.push((
+                    "gen_ai.response.finish_reasons".to_string(),
+                    json!(reply.finish_reasons),
+                ));
+            }
+            span.end_with(attrs);
+        }
+        self.record_inference_metrics(
+            profile,
+            &self.config.model.name,
+            reply.response_model.as_deref(),
+            reply.cached,
+            duration_ms,
+            reply.tokens_in,
+            reply.tokens_out,
+            reply.cache_read_tokens,
+            reply.cache_write_tokens,
+            None,
+        );
         let summary: String = reply
             .content
             .trim()
@@ -3771,7 +4162,10 @@ impl Agent {
         let (trace_id, parent_span_id) = traceparent
             .and_then(|value| harnessos_observability::parse_traceparent(value).ok())
             .map(|(trace, span)| (trace, Some(span)))
-            .unwrap_or_else(|| (trace_id_for_session(&session), None));
+            .unwrap_or_else(|| (new_trace_id(), None));
+        // `invocation.root` is positive-only: true when this invocation is not
+        // nested inside another invocation in this process.
+        let is_root = parent_span_id.is_none();
         let session_lock = self.session_lock(&session);
         let _session_guard = session_lock
             .lock()
@@ -3867,9 +4261,14 @@ impl Agent {
                 system_prompt.push_str(&header);
             }
         }
+        // The first inference call uses a compacted prefix when a summary was
+        // produced here; `loop_steps` reports `gen_ai.conversation.compacted`
+        // on that call.
+        let mut conversation_compacted = false;
         if omitted > 0 {
             let note = match self.compact_context(&session, &dropped, &profile) {
                 Some(summary) => {
+                    conversation_compacted = true;
                     // Merge into the single leading system turn: chat templates
                     // are reliable only for one system message.
                     system_prompt.push_str("\n\n");
@@ -3912,19 +4311,29 @@ impl Agent {
         let mut invoke_span = self.obs.as_ref().map(|obs| {
             let mut attrs = self.span_attrs(&session, 0);
             attrs.insert("gen_ai.operation.name".to_string(), json!("invoke_agent"));
-            attrs.insert(
-                "gen_ai.request.model".to_string(),
-                json!(self.config.model.name),
-            );
-            attrs.insert("gen_ai.agent.name".to_string(), json!(self.agent_name()));
-            let name = format!("invoke_agent {}", self.agent_name());
+            // `gen_ai.agent.name` is already in span_attrs when present.
+            // `gen_ai.request.model` is intentionally omitted: HarnessOS picks
+            // the model dynamically per invocation/profile.
+            if let Some(description) = self.agent_description() {
+                attrs.insert("gen_ai.agent.description".to_string(), json!(description));
+            }
+            if is_root {
+                attrs.insert("gen_ai.agent.invocation.root".to_string(), json!(true));
+            }
+            let name = match self.agent_name() {
+                Some(name) => format!("invoke_agent {name}"),
+                None => "invoke_agent".to_string(),
+            };
             obs.start(&trace_id, parent_span_id.as_deref(), &name, attrs)
         });
         let step_parent = invoke_span
             .as_ref()
             .map(|span| span.span_id().to_string())
             .or(parent_span_id);
+        let invoke_span_id = invoke_span.as_ref().map(|span| span.span_id().to_string());
         let _ = grammar;
+        let mut telemetry = InvocationTelemetry::default();
+        let invocation_start = Instant::now();
         let outcome = self.loop_steps(
             session,
             messages,
@@ -3935,14 +4344,77 @@ impl Agent {
             step_parent,
             &profile,
             &model_name,
+            conversation_compacted,
+            &mut telemetry,
         );
-        if let Some(mut span) = invoke_span.take() {
-            if matches!(&outcome, Outcome::Error { .. }) {
-                span.set_status(StatusCode::Error);
-            } else {
-                span.set_status(StatusCode::Ok);
+        let invocation_duration = invocation_start.elapsed().as_secs_f64();
+        let invoke_error_type = match &outcome {
+            Outcome::Error { message, .. } => Some(model_error_type(message)),
+            _ => None,
+        };
+        self.record_invoke_agent_metrics(
+            invocation_duration,
+            &telemetry,
+            invoke_error_type.as_deref(),
+        );
+        if let Some(metrics) = &self.metrics {
+            metrics.flush();
+        }
+        if let Outcome::Error { message, .. } = &outcome {
+            let mut attrs = serde_json::Map::new();
+            attrs.insert("gen_ai.operation.name".to_string(), json!("invoke_agent"));
+            if let Some(name) = self.agent_name() {
+                attrs.insert("gen_ai.agent.name".to_string(), json!(name));
             }
-            span.end_with([("gen_ai.operation.name".to_string(), json!("invoke_agent"))]);
+            attrs.insert(
+                "error.type".to_string(),
+                json!(invoke_error_type.as_deref().unwrap_or("_OTHER")),
+            );
+            self.emit_exception(
+                "gen_ai.invoke_agent.exception",
+                message,
+                attrs,
+                &trace_id,
+                invoke_span_id.as_deref(),
+            );
+        }
+        if let Some(mut span) = invoke_span.take() {
+            match &outcome {
+                // OK only for an explicit final answer; incomplete outcomes
+                // (Cancelled/NeedApproval/UserQuestion/ActionResult) stay UNSET.
+                Outcome::Final { .. } => span.set_status(StatusCode::Ok),
+                Outcome::Error { message, .. } => {
+                    span.set_status(StatusCode::Error);
+                    span.set_status_message(message.clone());
+                }
+                _ => {}
+            }
+            let mut end_attrs: Vec<(String, Value)> = vec![
+                (
+                    "gen_ai.usage.input_tokens".to_string(),
+                    json!(telemetry.tokens_in),
+                ),
+                (
+                    "gen_ai.usage.output_tokens".to_string(),
+                    json!(telemetry.tokens_out),
+                ),
+            ];
+            if let Outcome::Error { message, .. } = &outcome {
+                let mut reasons = telemetry.finish_reasons.clone();
+                if !reasons.iter().any(|reason| reason == "error") {
+                    reasons.push("error".to_string());
+                }
+                if !reasons.is_empty() {
+                    end_attrs.push(("gen_ai.response.finish_reasons".to_string(), json!(reasons)));
+                }
+                end_attrs.push(("error.type".to_string(), json!(model_error_type(message))));
+            } else if !telemetry.finish_reasons.is_empty() {
+                end_attrs.push((
+                    "gen_ai.response.finish_reasons".to_string(),
+                    json!(telemetry.finish_reasons),
+                ));
+            }
+            span.end_with(end_attrs);
         }
         outcome
     }
@@ -4223,6 +4695,7 @@ impl Agent {
                     &pending.tool,
                     &pending.arguments,
                     None,
+                    pending.call_id.as_deref(),
                 )
             };
             self.record_observation(
@@ -4356,6 +4829,7 @@ impl Agent {
                     &pending.tool,
                     &pending.arguments,
                     None,
+                    pending.call_id.as_deref(),
                 )
             };
             let observation_ok = observation_result.is_ok();
@@ -4417,6 +4891,8 @@ impl Agent {
             None,
             &profile,
             &model_name,
+            false,
+            &mut InvocationTelemetry::default(),
         )
     }
 
@@ -4576,6 +5052,7 @@ impl Agent {
             tool,
             arguments,
             None,
+            None,
         ) {
             Ok(text) => {
                 self.transcript(
@@ -4734,6 +5211,7 @@ impl Agent {
                     approval_started_unix_nano: harnessos_observability::now_unix_nano(),
                     created_ms: now_ms(),
                     reasoning: String::new(),
+                    call_id: None,
                 },
             );
             self.save_pending();
@@ -4776,6 +5254,7 @@ impl Agent {
             tool,
             arguments,
             None,
+            None,
         ) {
             Ok(text) => {
                 self.transcript(
@@ -4805,14 +5284,17 @@ impl Agent {
         );
         attrs.insert("harness.step".to_string(), json!(step));
         attrs.insert("gen_ai.conversation.id".to_string(), json!(session));
-        attrs.insert(
-            "gen_ai.agent.id".to_string(),
-            json!(std::env::var("HARNESS_AGENT_ID").unwrap_or_else(|_| "a-unknown".to_string())),
-        );
-        attrs.insert("gen_ai.agent.name".to_string(), json!(self.agent_name()));
+        // `gen_ai.agent.name` is only set when the manifest provides a
+        // meaningful low-cardinality name; the role is never used as a name.
+        if let Some(name) = self.agent_name() {
+            attrs.insert("gen_ai.agent.name".to_string(), json!(name));
+        }
         attrs
     }
 
+    /// Synthetic correlation id for a tool call. Used only for internal
+    /// correlation (`harness.*`/transcript keys) when the provider did not
+    /// supply a `tool_calls[].id`; it is never written to `gen_ai.tool.call.id`.
     fn tool_call_id(name: &str, arguments: &Value) -> String {
         let hash = tool_args_hash(name, arguments);
         format!("call-{}", &hash[..hash.len().min(16)])
@@ -4836,19 +5318,253 @@ impl Agent {
             harnessos_toolhub::codes::NET_HOST_DENIED
         } else if message.contains("timed out") {
             harnessos_toolhub::codes::TOOL_TIMEOUT
+        } else if message.contains("[is_error]") || message.contains("is_error") {
+            "_OTHER"
         } else {
             harnessos_toolhub::codes::TOOL_UNAVAILABLE
         }
+    }
+
+    /// Parse the `[exit code: N]` marker appended by `toold` shell tools.
+    fn parse_exit_code(text: &str) -> Option<i64> {
+        let marker = "[exit code: ";
+        let start = text.rfind(marker)? + marker.len();
+        let end = text[start..].find(']')? + start;
+        text[start..end].trim().parse::<i64>().ok()
     }
 
     fn auto_approves_app_define(&self) -> bool {
         app_manager_auto_approves(self.agent_id.as_deref(), "agent.define")
     }
 
-    fn agent_name(&self) -> String {
-        std::env::var("HARNESS_AGENT_ROLE")
-            .or_else(|_| std::env::var("HARNESS_AGENT_ID"))
-            .unwrap_or_else(|_| "assistant".to_string())
+    fn agent_name(&self) -> Option<String> {
+        std::env::var("HARNESS_AGENT_NAME")
+            .ok()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Human-readable agent description from the manifest, when present.
+    fn agent_description(&self) -> Option<String> {
+        std::env::var("HARNESS_AGENT_DESCRIPTION")
+            .ok()
+            .map(|description| description.trim().to_string())
+            .filter(|description| !description.is_empty())
+    }
+
+    /// Cached `gen_ai.provider.name` mapping. Profiles are fixed for the
+    /// lifetime of an agent, so `/etc/llmgw.json` is read once per profile
+    /// instead of on every chat step.
+    fn profile_provider(&self, profile: &str) -> String {
+        if let Some(cached) = self
+            .provider_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(profile)
+            .cloned()
+        {
+            return cached;
+        }
+        let provider = profile_provider_name(profile);
+        self.provider_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(profile.to_string(), provider.clone());
+        provider
+    }
+
+    /// Emit one WARN-severity OTel log record for a logical operation failure,
+    /// correlated to the owning trace/span. Callers pass the exception event
+    /// `name` (also used as the log record name), the human-readable error text
+    /// (the log body) and the low-cardinality `gen_ai.*`/`error.type` attributes.
+    fn emit_exception(
+        &self,
+        name: &str,
+        message: &str,
+        attributes: serde_json::Map<String, Value>,
+        trace_id: &str,
+        span_id: Option<&str>,
+    ) {
+        if let Some(logs) = &self.logs {
+            logs.emit(LogRecord {
+                time_unix_nano: harnessos_observability::now_unix_nano(),
+                severity_number: SEVERITY_WARN,
+                severity_text: "WARN".to_string(),
+                name: name.to_string(),
+                body: json!(message),
+                attributes,
+                trace_id: Some(trace_id.to_string()),
+                span_id: span_id.map(ToString::to_string),
+            });
+        }
+    }
+
+    /// Record the GenAI semconv metrics for one completed `chat` inference
+    /// operation. Successful and failed operations both report duration; usage
+    /// counters are only emitted for positive, uncached token counts.
+    #[allow(clippy::too_many_arguments)]
+    fn record_inference_metrics(
+        &self,
+        provider_name: &str,
+        request_model: &str,
+        response_model: Option<&str>,
+        cached: bool,
+        duration_ms: u64,
+        tokens_in: u64,
+        tokens_out: u64,
+        cache_read_tokens: u64,
+        cache_write_tokens: u64,
+        error_type: Option<&str>,
+    ) {
+        let Some(metrics) = &self.metrics else {
+            return;
+        };
+        let mut base = serde_json::Map::new();
+        base.insert("gen_ai.operation.name".to_string(), json!("chat"));
+        base.insert("gen_ai.provider.name".to_string(), json!(provider_name));
+        base.insert("gen_ai.request.model".to_string(), json!(request_model));
+
+        let mut duration_attrs = base.clone();
+        if let Some(model) = response_model.filter(|model| !model.is_empty()) {
+            duration_attrs.insert("gen_ai.response.model".to_string(), json!(model));
+        }
+        if cached {
+            duration_attrs.insert("gen_ai.response.cached".to_string(), json!(true));
+        }
+        if let Some(error) = error_type {
+            duration_attrs.insert("error.type".to_string(), json!(error));
+        }
+        metrics.record_histogram(
+            "gen_ai.client.inference.duration",
+            "s",
+            duration_ms as f64 / 1000.0,
+            duration_attrs,
+        );
+
+        // Usage counters are per-token modality and skipped on a full cache hit.
+        if !cached {
+            let mut usage_attrs = base.clone();
+            usage_attrs.insert("gen_ai.token.modality".to_string(), json!("unknown"));
+            if tokens_in > 0 {
+                metrics.record_counter(
+                    "gen_ai.client.inference.usage.input_tokens",
+                    "{token}",
+                    tokens_in,
+                    usage_attrs.clone(),
+                );
+            }
+            if tokens_out > 0 {
+                metrics.record_counter(
+                    "gen_ai.client.inference.usage.output_tokens",
+                    "{token}",
+                    tokens_out,
+                    usage_attrs.clone(),
+                );
+            }
+            if cache_read_tokens > 0 {
+                metrics.record_counter(
+                    "gen_ai.client.inference.usage.cache_read.input_tokens",
+                    "{token}",
+                    cache_read_tokens,
+                    usage_attrs.clone(),
+                );
+            }
+            if cache_write_tokens > 0 {
+                metrics.record_counter(
+                    "gen_ai.client.inference.usage.cache_write.input_tokens",
+                    "{token}",
+                    cache_write_tokens,
+                    usage_attrs.clone(),
+                );
+            }
+        }
+
+        let mut operation_attrs = base;
+        if let Some(error) = error_type {
+            operation_attrs.insert("error.type".to_string(), json!(error));
+        }
+        let (input_tokens, output_tokens) = if cached {
+            (0.0, 0.0)
+        } else {
+            (tokens_in as f64, tokens_out as f64)
+        };
+        metrics.record_histogram(
+            "gen_ai.client.inference.operation.input_tokens",
+            "{token}",
+            input_tokens,
+            operation_attrs.clone(),
+        );
+        metrics.record_histogram(
+            "gen_ai.client.inference.operation.output_tokens",
+            "{token}",
+            output_tokens,
+            operation_attrs,
+        );
+    }
+
+    fn record_invoke_agent_metrics(
+        &self,
+        duration_secs: f64,
+        telemetry: &InvocationTelemetry,
+        error_type: Option<&str>,
+    ) {
+        let Some(metrics) = &self.metrics else {
+            return;
+        };
+        let mut base = serde_json::Map::new();
+        base.insert("gen_ai.operation.name".to_string(), json!("invoke_agent"));
+        if let Some(name) = self.agent_name() {
+            base.insert("gen_ai.agent.name".to_string(), json!(name));
+        }
+
+        // `gen_ai.agent.invocation.root` is span-only; it is not part of the
+        // v0.1.0 attribute set for `gen_ai.invoke_agent.duration`.
+        let mut duration_attrs = base.clone();
+        if let Some(error) = error_type {
+            duration_attrs.insert("error.type".to_string(), json!(error));
+        }
+        metrics.record_histogram(
+            "gen_ai.invoke_agent.duration",
+            "s",
+            duration_secs,
+            duration_attrs,
+        );
+        metrics.record_histogram(
+            "gen_ai.invoke_agent.inference_calls",
+            "{inference_call}",
+            telemetry.inference_calls as f64,
+            base.clone(),
+        );
+        metrics.record_histogram(
+            "gen_ai.invoke_agent.tool_calls",
+            "{tool_call}",
+            telemetry.tool_calls as f64,
+            base,
+        );
+    }
+
+    fn record_execute_tool_metrics(
+        &self,
+        tool_name: &str,
+        duration_secs: f64,
+        error_type: Option<&str>,
+    ) {
+        let Some(metrics) = &self.metrics else {
+            return;
+        };
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("gen_ai.tool.name".to_string(), json!(tool_name));
+        attrs.insert(
+            "gen_ai.tool.type".to_string(),
+            json!(Self::tool_type(tool_name)),
+        );
+        if let Some(name) = self.agent_name() {
+            attrs.insert("gen_ai.agent.name".to_string(), json!(name));
+        }
+        if let Some(error) = error_type {
+            attrs.insert("error.type".to_string(), json!(error));
+        }
+        metrics.record_histogram("gen_ai.execute_tool.duration", "s", duration_secs, attrs);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4863,6 +5579,8 @@ impl Agent {
         mut parent_span_id: Option<String>,
         profile: &str,
         model_name: &str,
+        mut conversation_compacted: bool,
+        telemetry: &mut InvocationTelemetry,
     ) -> Outcome {
         let budget_cfg = self.config.budget.clone();
         let mut repeat_counts: HashMap<String, usize> = HashMap::new();
@@ -4870,6 +5588,10 @@ impl Agent {
         let mut last_request_len: usize = 0;
         let mut overflow_retries: u32 = 0;
         loop {
+            // `conversation_compacted` is consumed by the first step after a
+            // compaction event; later steps are no longer "compacted".
+            let mut step_compacted = conversation_compacted;
+            conversation_compacted = false;
             if self.cancel_requested(&session) {
                 return self.cancel_outcome(session);
             }
@@ -4917,6 +5639,7 @@ impl Agent {
                 if pressure >= threshold
                     && self.compact_live_window(&session, &mut messages, retain_tokens)
                 {
+                    step_compacted = true;
                     emit(
                         progress,
                         json!({
@@ -4991,17 +5714,54 @@ impl Agent {
                 session: Some(&session),
                 effort: effort.as_deref(),
             };
+            let streaming = progress.is_some();
+            let mut final_streaming = streaming;
+            let (server_address, server_port) = {
+                let (addr, port) = profile_server_addr(profile);
+                if addr.is_some() {
+                    (addr, port)
+                } else {
+                    split_server_addr(&self.llm_addr)
+                }
+            };
+            let provider_name = self.profile_provider(profile);
             let mut model_span = match (&self.obs, step_span.as_ref()) {
                 (Some(obs), Some(parent)) => {
                     let mut attrs = self.span_attrs(&session, step);
                     attrs.insert("gen_ai.operation.name".to_string(), json!("chat"));
-                    attrs.insert(
-                        "gen_ai.provider.name".to_string(),
-                        json!(active_profile.clone()),
-                    );
-                    // Legacy alias retained for older trace readers.
-                    attrs.insert("gen_ai.system".to_string(), json!(&active_profile));
+                    attrs.insert("gen_ai.provider.name".to_string(), json!(provider_name));
                     attrs.insert("gen_ai.request.model".to_string(), json!(&active_model));
+                    attrs.insert(
+                        "gen_ai.request.max_tokens".to_string(),
+                        json!(MAX_TOKENS_PER_STEP),
+                    );
+                    attrs.insert("gen_ai.request.temperature".to_string(), json!(0.0));
+                    if let Some(effort) = effort.as_deref().filter(|effort| !effort.is_empty()) {
+                        attrs.insert("gen_ai.request.reasoning.level".to_string(), json!(effort));
+                    }
+                    if let Some(addr) = server_address.as_deref() {
+                        attrs.insert("server.address".to_string(), json!(addr));
+                        if let Some(port) = server_port {
+                            attrs.insert("server.port".to_string(), json!(port));
+                        }
+                    }
+                    if step_compacted {
+                        attrs.insert("gen_ai.conversation.compacted".to_string(), json!(true));
+                    }
+                    // Opt-in content capture: only when the operator enables
+                    // SPAN_ONLY/SPAN_AND_EVENT, and only structured role/content
+                    // objects (no tool-call details).
+                    if self.capture_content.capture_spans() {
+                        attrs.insert("gen_ai.input.messages".to_string(), request_json.clone());
+                        if let Some(system) =
+                            messages.first().filter(|message| message.role == "system")
+                        {
+                            attrs.insert(
+                                "gen_ai.system_instructions".to_string(),
+                                json!(system.content),
+                            );
+                        }
+                    }
                     let span_name = format!("chat {active_model}");
                     let mut span = obs.start(trace_id, Some(parent.span_id()), &span_name, attrs);
                     span.set_kind(SpanKind::Client);
@@ -5009,6 +5769,10 @@ impl Agent {
                 }
                 _ => None,
             };
+            let model_span_id = model_span.as_ref().map(|span| span.span_id().to_string());
+            // One logical model operation per step (stream fallback and
+            // overflow-compaction retries are a single operation / new step).
+            telemetry.inference_calls += 1;
             // Do not duplicate the full model window into the transcript on
             // every step: user/assistant/tool events already are the source of
             // truth, and the old `messages` copy made long sessions grow to
@@ -5096,6 +5860,7 @@ impl Agent {
                         }
                         eprintln!("agentd: stream failed, falling back: {err}");
                         let _ = callback;
+                        final_streaming = false;
                         call_start = Instant::now();
                         first_chunk.set(None);
                         harnessos_llm::chat_with_tools_context_cancel(
@@ -5137,10 +5902,40 @@ impl Agent {
                     if self.cancel_requested(&session) {
                         return self.cancel_outcome(session);
                     }
+                    let error_type = model_error_type(&err);
                     if let Some(mut span) = model_span.take() {
                         span.set_status(StatusCode::Error);
-                        span.end_with([("error.type".to_string(), json!("LLM_UNAVAILABLE"))]);
+                        span.set_status_message(err.clone());
+                        let mut end_attrs = vec![("error.type".to_string(), json!(error_type))];
+                        if final_streaming {
+                            end_attrs.push(("gen_ai.request.stream".to_string(), json!(true)));
+                        }
+                        span.end_with(end_attrs);
                     }
+                    self.record_inference_metrics(
+                        &provider_name,
+                        &active_model,
+                        None,
+                        false,
+                        duration_ms,
+                        0,
+                        0,
+                        0,
+                        0,
+                        Some(error_type),
+                    );
+                    let mut attrs = serde_json::Map::new();
+                    attrs.insert("gen_ai.operation.name".to_string(), json!("chat"));
+                    attrs.insert("gen_ai.provider.name".to_string(), json!(provider_name));
+                    attrs.insert("gen_ai.request.model".to_string(), json!(active_model));
+                    attrs.insert("error.type".to_string(), json!(error_type));
+                    self.emit_exception(
+                        "gen_ai.client.inference.exception",
+                        &err,
+                        attrs,
+                        trace_id,
+                        model_span_id.as_deref(),
+                    );
                     let hint = if profile == "local" {
                         ""
                     } else {
@@ -5157,6 +5952,8 @@ impl Agent {
                         && self.compact_live_window(&session, &mut messages, 0)
                     {
                         overflow_retries += 1;
+                        // The retry step uses the compacted window.
+                        conversation_compacted = true;
                         last_prompt_tokens = estimate_messages_tokens(&messages);
                         last_request_len = messages.len();
                         step = step.saturating_sub(1);
@@ -5187,20 +5984,125 @@ impl Agent {
                 model_name,
                 reply.tokens_in,
                 reply.tokens_out,
+                reply.cache_read_tokens,
+                reply.cache_write_tokens,
+                reply.response_id.as_deref(),
+                reply.response_model.as_deref(),
             );
             if let Some(span) = model_span.take() {
-                span.end_with([
-                    (
+                let mut end_attrs: Vec<(String, Value)> =
+                    vec![("harness.model.ok".to_string(), json!(true))];
+                if final_streaming {
+                    end_attrs.push(("gen_ai.request.stream".to_string(), json!(true)));
+                }
+                if self.capture_content.capture_spans() {
+                    end_attrs.push((
+                        "gen_ai.output.messages".to_string(),
+                        json!([{
+                            "role": "assistant",
+                            "parts": [{ "type": "text", "content": reply.content }],
+                        }]),
+                    ));
+                }
+                if reply.cached {
+                    // Full cache hit: no usage attributes (they would double
+                    // count the original call).
+                    end_attrs.push(("gen_ai.response.cached".to_string(), json!(true)));
+                } else {
+                    end_attrs.push((
                         "gen_ai.usage.input_tokens".to_string(),
                         json!(reply.tokens_in),
-                    ),
-                    (
+                    ));
+                    end_attrs.push((
                         "gen_ai.usage.output_tokens".to_string(),
                         json!(reply.tokens_out),
-                    ),
-                    ("harness.model.ok".to_string(), json!(true)),
-                ]);
+                    ));
+                    if reply.cache_read_tokens > 0 {
+                        end_attrs.push((
+                            "gen_ai.usage.cache_read.input_tokens".to_string(),
+                            json!(reply.cache_read_tokens),
+                        ));
+                    }
+                    if reply.cache_write_tokens > 0 {
+                        end_attrs.push((
+                            "gen_ai.usage.cache_write.input_tokens".to_string(),
+                            json!(reply.cache_write_tokens),
+                        ));
+                    }
+                }
+                if let Some(response_id) = reply.response_id.as_deref() {
+                    if !response_id.is_empty() {
+                        end_attrs.push(("gen_ai.response.id".to_string(), json!(response_id)));
+                    }
+                }
+                if let Some(response_model) = reply.response_model.as_deref() {
+                    if !response_model.is_empty() {
+                        end_attrs
+                            .push(("gen_ai.response.model".to_string(), json!(response_model)));
+                    }
+                }
+                if !reply.finish_reasons.is_empty() {
+                    end_attrs.push((
+                        "gen_ai.response.finish_reasons".to_string(),
+                        json!(reply.finish_reasons.clone()),
+                    ));
+                }
+                if streaming {
+                    if let Some(first) = first_chunk.get() {
+                        let seconds = first.saturating_duration_since(call_start).as_secs_f64();
+                        end_attrs.push((
+                            "gen_ai.response.time_to_first_chunk".to_string(),
+                            json!(seconds),
+                        ));
+                    }
+                }
+                let span_id = span.span_id().to_string();
+                span.end_with(end_attrs);
+                if self.capture_content.capture_events() {
+                    if let Some(logs) = &self.logs {
+                        let mut attrs = serde_json::Map::new();
+                        attrs.insert("gen_ai.operation.name".to_string(), json!("chat"));
+                        attrs.insert(
+                            "gen_ai.provider.name".to_string(),
+                            json!(provider_name.clone()),
+                        );
+                        attrs.insert(
+                            "gen_ai.request.model".to_string(),
+                            json!(active_model.clone()),
+                        );
+                        attrs.insert("gen_ai.input.messages".to_string(), request_json.clone());
+                        attrs.insert(
+                            "gen_ai.output.messages".to_string(),
+                            json!([{
+                                "role": "assistant",
+                                "parts": [{ "type": "text", "content": reply.content }],
+                            }]),
+                        );
+                        logs.emit(LogRecord {
+                            time_unix_nano: harnessos_observability::now_unix_nano(),
+                            severity_number: harnessos_observability::logs::SEVERITY_DEBUG,
+                            severity_text: "DEBUG".to_string(),
+                            name: "gen_ai.client.inference.operation.details".to_string(),
+                            body: json!("inference operation details"),
+                            attributes: attrs,
+                            trace_id: Some(trace_id.to_string()),
+                            span_id: Some(span_id),
+                        });
+                    }
+                }
             }
+            self.record_inference_metrics(
+                &provider_name,
+                &active_model,
+                reply.response_model.as_deref(),
+                reply.cached,
+                duration_ms,
+                reply.tokens_in,
+                reply.tokens_out,
+                reply.cache_read_tokens,
+                reply.cache_write_tokens,
+                None,
+            );
             self.record(
                 &session,
                 "model.response",
@@ -5244,6 +6146,13 @@ impl Agent {
 
             budget.tokens_in += reply.tokens_in;
             budget.tokens_out += reply.tokens_out;
+            telemetry.tokens_in = budget.tokens_in;
+            telemetry.tokens_out = budget.tokens_out;
+            for reason in &reply.finish_reasons {
+                if !reason.is_empty() && !telemetry.finish_reasons.contains(reason) {
+                    telemetry.finish_reasons.push(reason.clone());
+                }
+            }
             let _ = self
                 .store()
                 .update_usage(&session, step, budget.tokens_in, budget.tokens_out);
@@ -5258,6 +6167,7 @@ impl Agent {
                 Action::Tool {
                     name: call.name.clone(),
                     arguments: call.arguments.clone(),
+                    call_id: (!call.id.is_empty()).then(|| call.id.clone()),
                 }
             } else {
                 Action::Tools(
@@ -5267,6 +6177,7 @@ impl Agent {
                         .map(|call| ToolAction {
                             name: call.name.clone(),
                             arguments: call.arguments.clone(),
+                            call_id: (!call.id.is_empty()).then(|| call.id.clone()),
                         })
                         .collect(),
                 )
@@ -5287,6 +6198,11 @@ impl Agent {
                     cache_write_tokens: reply.cache_write_tokens,
                     uncached_input_tokens: reply.uncached_input_tokens,
                     reasoning: reply.reasoning.clone(),
+                    response_id: reply.response_id.clone(),
+                    response_model: reply.response_model.clone(),
+                    finish_reasons: reply.finish_reasons.clone(),
+                    cached: reply.cached,
+                    service_tier: reply.service_tier.clone(),
                 }
             };
             match action {
@@ -5358,6 +6274,13 @@ impl Agent {
                     if calls.is_empty() {
                         continue;
                     }
+                    // Internal correlation id: provider id when present, else a
+                    // deterministic hash. Never written to `gen_ai.tool.call.id`.
+                    let correlation_id = |call: &ToolAction| {
+                        call.call_id
+                            .clone()
+                            .unwrap_or_else(|| Self::tool_call_id(&call.name, &call.arguments))
+                    };
                     if budget.tool_calls + calls.len() as u64 > budget_cfg.tool_calls {
                         return Outcome::Error {
                             session,
@@ -5506,7 +6429,7 @@ impl Agent {
                                     call.name
                                 )
                             };
-                            let call_id = Self::tool_call_id(&call.name, &call.arguments);
+                            let call_id = correlation_id(call);
                             let meta = harnessos_toolhub::presentation(&call.name, false);
                             self.transcript(
                                 &session,
@@ -5579,13 +6502,15 @@ impl Agent {
                     if !kept.is_empty() {
                         let batch_calls: Vec<crate::tool_batch::ToolCall> = kept
                             .iter()
-                            .map(|(_, ready)| {
-                                crate::tool_batch::ToolCall::new(
-                                    Self::tool_call_id(&ready.name, &ready.arguments),
+                            .map(|(index, ready)| {
+                                let mut call = crate::tool_batch::ToolCall::new(
+                                    correlation_id(&calls[*index]),
                                     ready.name.clone(),
                                     ready.arguments.clone(),
                                     base_step.concurrency_safe(&ready.name),
-                                )
+                                );
+                                call.call_id = calls[*index].call_id.clone();
+                                call
                             })
                             .collect();
                         let abort =
@@ -5611,6 +6536,7 @@ impl Agent {
                                 &call.name,
                                 &call.arguments,
                                 step_span.as_ref().map(|span| span.span_id()),
+                                call.call_id.as_deref(),
                             ) {
                                 Ok(text) => Ok(harnessos_toolhub::ToolResult::text(text)),
                                 Err(err) => Ok(harnessos_toolhub::ToolResult::failure(
@@ -5667,7 +6593,7 @@ impl Agent {
                             }
                         };
                         self.record_observation(&session, &call.name, &call.arguments, ok);
-                        let call_id = Self::tool_call_id(&call.name, &call.arguments);
+                        let call_id = correlation_id(call);
                         let meta = harnessos_toolhub::presentation(&call.name, ok);
                         self.transcript(
                             &session,
@@ -5695,12 +6621,21 @@ impl Agent {
                         messages.push(ChatMessage::new("tool", &observation));
                     }
                     budget.tool_calls += calls.len() as u64;
+                    telemetry.tool_calls = budget.tool_calls;
                     continue;
                 }
-                Action::Tool { name, arguments } => {
+                Action::Tool {
+                    name,
+                    arguments,
+                    call_id: provider_call_id,
+                } => {
                     if self.cancel_requested(&session) {
                         return self.cancel_outcome(session);
                     }
+                    // Internal correlation id (provider id when present).
+                    let call_id = provider_call_id
+                        .clone()
+                        .unwrap_or_else(|| Self::tool_call_id(&name, &arguments));
                     // Apply the repeat/tool budget guard before the special
                     // native UI/todo branches as well: ui.update used
                     // to bypass it and could loop forever on the same call.
@@ -5725,7 +6660,6 @@ impl Agent {
                         continue;
                     }
                     if let Err(observation) = self.ensure_tool_call_allowed(&session, &name) {
-                        let call_id = Self::tool_call_id(&name, &arguments);
                         let meta = harnessos_toolhub::presentation(&name, false);
                         self.transcript(
                             &session,
@@ -5810,6 +6744,7 @@ impl Agent {
                         messages.push(ChatMessage::new("assistant", &reply.content));
                         messages.push(ChatMessage::new("tool", &observation));
                         budget.tool_calls += 1;
+                        telemetry.tool_calls = budget.tool_calls;
                         continue;
                     }
                     if name == "todo_write" {
@@ -5839,6 +6774,7 @@ impl Agent {
                         messages.push(ChatMessage::new("assistant", &reply.content));
                         messages.push(ChatMessage::new("tool", &observation));
                         budget.tool_calls += 1;
+                        telemetry.tool_calls = budget.tool_calls;
                         continue;
                     }
                     if name == "ask_user" {
@@ -5913,7 +6849,7 @@ impl Agent {
                                 json!({
                                     "event": "tool_result",
                                     "name": name,
-                                    "tool_call_id": Self::tool_call_id(&name, &arguments),
+                                    "tool_call_id": &call_id,
                                     "ok": false,
                                     "observation": &observation,
                                 }),
@@ -5924,9 +6860,18 @@ impl Agent {
                             messages.push(ChatMessage::new("tool", &observation));
                             continue;
                         }
+                        // `ask_user` is deliberately a custom `user.question`
+                        // span, not a `gen_ai.execute_tool` span: it suspends
+                        // the agent for an operator answer rather than executing
+                        // a model-generated tool call.
                         let mut ask_span = self.obs.as_ref().map(|obs| {
                             let mut attrs = self.span_attrs(&session, 0);
-                            attrs.insert("harness.user.question".to_string(), json!(question));
+                            // Never leak the raw question text into span
+                            // attributes; keep a low-cardinality hash instead.
+                            attrs.insert(
+                                "harness.user.question".to_string(),
+                                json!(prompt_hash(&json!(question))),
+                            );
                             obs.start(
                                 trace_id,
                                 step_span.as_ref().map(|span| span.span_id()),
@@ -5979,6 +6924,7 @@ impl Agent {
                         messages.push(ChatMessage::new("assistant", &reply.content));
                         messages.push(ChatMessage::new("tool", &observation));
                         budget.tool_calls += 1;
+                        telemetry.tool_calls = budget.tool_calls;
                         continue;
                     }
                     if matches!(name.as_str(), "agent.spawn" | "agent.call" | "agent.stop") {
@@ -5999,9 +6945,10 @@ impl Agent {
                             continue;
                         }
                         budget.tool_calls += 1;
+                        telemetry.tool_calls = budget.tool_calls;
                         emit(
                             progress,
-                            json!({ "event": "tool", "name": name, "tool_call_id": Self::tool_call_id(&name, &arguments), "arguments": arguments }),
+                            json!({ "event": "tool", "name": name, "tool_call_id": &call_id, "arguments": arguments }),
                         );
                         if let Err(err) = self.record_checked(
                             &session,
@@ -6019,7 +6966,6 @@ impl Agent {
                             json!({ "tool": name, "arguments": arguments, "reasoning": reply.reasoning }),
                         );
                         let mut tool_span = self.obs.as_ref().map(|obs| {
-                            let trace_id = trace_id_for_session(&session);
                             let mut attrs = self.span_attrs(&session, step);
                             attrs
                                 .insert("gen_ai.operation.name".to_string(), json!("execute_tool"));
@@ -6028,27 +6974,76 @@ impl Agent {
                                 "gen_ai.tool.type".to_string(),
                                 json!(Self::tool_type(&name)),
                             );
-                            attrs.insert(
-                                "gen_ai.tool.call.id".to_string(),
-                                json!(Self::tool_call_id(&name, &arguments)),
-                            );
+                            if let Some(description) = harnessos_toolhub::definition(&name)
+                                .map(|definition| definition.description)
+                            {
+                                attrs.insert(
+                                    "gen_ai.tool.description".to_string(),
+                                    json!(description),
+                                );
+                            }
+                            // `agent.call` is an agent-transfer tool call.
+                            if name == "agent.call" {
+                                attrs.insert(
+                                    semconv::ATTR_TRANSFER_MODE.to_string(),
+                                    json!("return_to_caller"),
+                                );
+                                let target = arguments
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(name.as_str());
+                                attrs.insert(
+                                    semconv::ATTR_TRANSFER_TARGET_NAME.to_string(),
+                                    json!(target),
+                                );
+                            }
+                            // `gen_ai.tool.call.id` is provider-assigned only.
+                            if let Some(provider_id) = provider_call_id.as_deref() {
+                                attrs.insert("gen_ai.tool.call.id".to_string(), json!(provider_id));
+                            }
                             attrs.insert("harness.tool.name".to_string(), json!(name));
+                            attrs.insert("harness.tool.call_id".to_string(), json!(&call_id));
                             attrs.insert(
                                 "harness.tool.args_hash".to_string(),
                                 json!(tool_args_hash(&name, &arguments)),
                             );
                             let span_name = format!("execute_tool {name}");
                             obs.start(
-                                &trace_id,
+                                trace_id,
                                 step_span.as_ref().map(|span| span.span_id()),
                                 &span_name,
                                 attrs,
                             )
                         });
+                        let tool_span_id =
+                            tool_span.as_ref().map(|span| span.span_id().to_string());
                         let traceparent = step_span.as_ref().and_then(|span| {
                             harnessos_observability::traceparent(trace_id, span.span_id()).ok()
                         });
+                        let tool_start = Instant::now();
                         let result = self.call_agent_ipc(&name, &arguments, traceparent.as_deref());
+                        let tool_duration = tool_start.elapsed().as_secs_f64();
+                        let tool_error = result
+                            .as_ref()
+                            .err()
+                            .map(|error| Self::tool_error_code(error));
+                        self.record_execute_tool_metrics(&name, tool_duration, tool_error);
+                        if let Some(error) = result.as_ref().err() {
+                            let mut attrs = serde_json::Map::new();
+                            attrs.insert("gen_ai.tool.name".to_string(), json!(name));
+                            attrs.insert(
+                                "error.type".to_string(),
+                                json!(tool_error
+                                    .unwrap_or(harnessos_toolhub::codes::TOOL_UNAVAILABLE)),
+                            );
+                            self.emit_exception(
+                                "gen_ai.execute_tool.exception",
+                                error,
+                                attrs,
+                                trace_id,
+                                tool_span_id.as_deref(),
+                            );
+                        }
                         if let Some(mut span) = tool_span.take() {
                             if result.is_err() {
                                 span.set_status(StatusCode::Error);
@@ -6071,7 +7066,6 @@ impl Agent {
                             Ok(value) => format!("agent tool result: {value}"),
                             Err(err) => format!("agent tool error: {err}"),
                         };
-                        let call_id = Self::tool_call_id(&name, &arguments);
                         let meta = harnessos_toolhub::presentation(&name, ok);
                         emit(
                             progress,
@@ -6198,9 +7192,10 @@ impl Agent {
                     match decision {
                         Decision::Allow => {
                             budget.tool_calls += 1;
+                            telemetry.tool_calls = budget.tool_calls;
                             emit(
                                 progress,
-                                json!({ "event": "tool", "name": name, "tool_call_id": Self::tool_call_id(&name, &arguments), "arguments": arguments }),
+                                json!({ "event": "tool", "name": name, "tool_call_id": &call_id, "arguments": arguments }),
                             );
                             if let Err(err) = self.record_checked(
                                 &session,
@@ -6237,6 +7232,7 @@ impl Agent {
                                     &name,
                                     &arguments,
                                     step_span.as_ref().map(|span| span.span_id()),
+                                    provider_call_id.as_deref(),
                                 ) {
                                     Ok(text) => text,
                                     Err(err) => format!("tool error: {err}"),
@@ -6261,7 +7257,6 @@ impl Agent {
                                     json!({ "operations": operations }),
                                 );
                             }
-                            let call_id = Self::tool_call_id(&name, &arguments);
                             let meta = harnessos_toolhub::presentation(&name, ok);
                             self.transcript(
                                 &session,
@@ -6355,6 +7350,7 @@ impl Agent {
                                     arguments: arguments.clone(),
                                     created_ms: now_ms(),
                                     reasoning: reply.reasoning.clone(),
+                                    call_id: provider_call_id.clone(),
                                 },
                             );
                             self.save_pending();
@@ -6886,17 +7882,27 @@ impl Agent {
         name: &str,
         arguments: &Value,
         parent_span: Option<&str>,
+        call_id: Option<&str>,
     ) -> Result<String, String> {
+        let correlation = call_id
+            .map(ToString::to_string)
+            .unwrap_or_else(|| Self::tool_call_id(name, arguments));
         let mut span = self.obs.as_ref().map(|obs| {
             let mut attrs = self.span_attrs(session, 0);
             attrs.insert("gen_ai.operation.name".to_string(), json!("execute_tool"));
             attrs.insert("gen_ai.tool.name".to_string(), json!(name));
             attrs.insert("gen_ai.tool.type".to_string(), json!(Self::tool_type(name)));
-            attrs.insert(
-                "gen_ai.tool.call.id".to_string(),
-                json!(Self::tool_call_id(name, arguments)),
-            );
+            if let Some(description) =
+                harnessos_toolhub::definition(name).map(|definition| definition.description)
+            {
+                attrs.insert("gen_ai.tool.description".to_string(), json!(description));
+            }
+            // `gen_ai.tool.call.id` is provider-assigned only.
+            if let Some(provider_id) = call_id {
+                attrs.insert("gen_ai.tool.call.id".to_string(), json!(provider_id));
+            }
             attrs.insert("harness.tool.name".to_string(), json!(name));
+            attrs.insert("harness.tool.call_id".to_string(), json!(&correlation));
             attrs.insert(
                 "harness.tool.args_hash".to_string(),
                 json!(tool_args_hash(name, arguments)),
@@ -6916,6 +7922,8 @@ impl Agent {
             let span_name = format!("execute_tool {name}");
             obs.start(trace_id, parent_span, &span_name, attrs)
         });
+        let tool_span_id = span.as_ref().map(|span| span.span_id().to_string());
+        let tool_start = Instant::now();
         let result = if matches!(
             name,
             "pkg.list"
@@ -6978,7 +7986,7 @@ impl Agent {
                 name,
                 arguments,
                 self.agent_token.as_deref(),
-                Some(&Self::tool_call_id(name, arguments)),
+                Some(&correlation),
             );
             match raw {
                 Ok(text) => {
@@ -7002,9 +8010,30 @@ impl Agent {
                 name,
                 arguments,
                 self.agent_token.as_deref(),
-                Some(&Self::tool_call_id(name, arguments)),
+                Some(&correlation),
             )
         };
+        let tool_duration = tool_start.elapsed().as_secs_f64();
+        let tool_error = result
+            .as_ref()
+            .err()
+            .map(|error| Self::tool_error_code(error));
+        self.record_execute_tool_metrics(name, tool_duration, tool_error);
+        if let Some(error) = result.as_ref().err() {
+            let mut attrs = serde_json::Map::new();
+            attrs.insert("gen_ai.tool.name".to_string(), json!(name));
+            attrs.insert(
+                "error.type".to_string(),
+                json!(tool_error.unwrap_or(harnessos_toolhub::codes::TOOL_UNAVAILABLE)),
+            );
+            self.emit_exception(
+                "gen_ai.execute_tool.exception",
+                error,
+                attrs,
+                trace_id,
+                tool_span_id.as_deref(),
+            );
+        }
         if let Some(mut span) = span.take() {
             if result.is_err() {
                 let code = result
@@ -7026,6 +8055,20 @@ impl Agent {
                         json!(text.chars().count()),
                     ),
                 ];
+                // `gen_ai.execute_tool.command` refinement for the shell tool.
+                if name == "bash" {
+                    attrs.push((
+                        semconv::ATTR_PROCESS_EXECUTABLE_NAME.to_string(),
+                        json!("bash"),
+                    ));
+                    attrs.push((
+                        semconv::ATTR_PROCESS_EXECUTABLE_PATH.to_string(),
+                        json!("/bin/bash"),
+                    ));
+                    if let Some(code) = Self::parse_exit_code(text) {
+                        attrs.push((semconv::ATTR_PROCESS_EXIT_CODE.to_string(), json!(code)));
+                    }
+                }
                 if let Some(index) = text.rfind("\n[full output: ") {
                     let marker = &text[index + 1..];
                     if let Some(rest) = marker.strip_prefix("[full output: ") {
@@ -7047,7 +8090,11 @@ impl Agent {
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Answer(String),
-    Tool { name: String, arguments: Value },
+    Tool {
+        name: String,
+        arguments: Value,
+        call_id: Option<String>,
+    },
     Tools(Vec<ToolAction>),
     Prose(String),
 }
@@ -7056,6 +8103,8 @@ pub enum Action {
 pub struct ToolAction {
     pub name: String,
     pub arguments: Value,
+    /// Provider-assigned tool call id, when the model supplied one.
+    pub call_id: Option<String>,
 }
 
 /// Strip the transport-only skill activation header emitted by toold.
@@ -7286,7 +8335,12 @@ fn messages_json(messages: &[ChatMessage]) -> Value {
     Value::Array(
         messages
             .iter()
-            .map(|message| json!({ "role": message.role, "content": message.content }))
+            .map(|message| {
+                json!({
+                    "role": message.role,
+                    "parts": [{ "type": "text", "content": message.content }],
+                })
+            })
             .collect(),
     )
 }
@@ -7508,6 +8562,18 @@ fn context_overflow_error(error: &str) -> bool {
         || lower.contains("too many tokens")
 }
 
+/// Map a model/provider error string to a low-cardinality `error.type`.
+///
+/// GenAI semconv wants a small, stable set of error values rather than a
+/// single catch-all; unrecognized errors fall back to `_OTHER`.
+fn model_error_type(error: &str) -> &'static str {
+    if context_overflow_error(error) {
+        "context_overflow"
+    } else {
+        harnessos_llm::error_kind(error)
+    }
+}
+
 /// True when an answer carries no information at all: only punctuation,
 /// braces and whitespace (for example `} {`, which tiny models emit after a
 /// failed JSON step). Such text must not be stored as an assistant turn: the
@@ -7592,6 +8658,7 @@ fn parse_pseudo_tool_block(content: &str) -> Option<Vec<ToolAction>> {
                 calls.push(ToolAction {
                     name: normalize_wire_tool_name(name),
                     arguments: normalize_tool_arguments(arguments),
+                    call_id: None,
                 });
             }
         }
@@ -7611,6 +8678,7 @@ pub fn parse_action(content: &str) -> Action {
             Action::Tool {
                 name: call.name,
                 arguments: call.arguments,
+                call_id: None,
             }
         } else {
             Action::Tools(calls)
@@ -7627,6 +8695,7 @@ pub fn parse_action(content: &str) -> Action {
             return Action::Tool {
                 name: normalize_wire_tool_name(name),
                 arguments,
+                call_id: None,
             };
         }
         // Some local models emit `{"name": "...", "arguments": {...}}` in
@@ -7637,6 +8706,7 @@ pub fn parse_action(content: &str) -> Action {
                 return Action::Tool {
                     name: normalize_wire_tool_name(name),
                     arguments: normalize_tool_arguments(arguments.clone()),
+                    call_id: None,
                 };
             }
         }
@@ -7653,6 +8723,7 @@ pub fn parse_action(content: &str) -> Action {
                         arguments: normalize_tool_arguments(
                             item.get("arguments").cloned().unwrap_or_else(|| json!({})),
                         ),
+                        call_id: None,
                     })
                 })
                 .collect();
@@ -7672,6 +8743,7 @@ pub fn parse_action(content: &str) -> Action {
             .map(|call| ToolAction {
                 name: normalize_wire_tool_name(&call.name),
                 arguments: normalize_tool_arguments(call.arguments),
+                call_id: None,
             })
             .collect();
         return if calls.len() == 1 {
@@ -7679,6 +8751,7 @@ pub fn parse_action(content: &str) -> Action {
             Action::Tool {
                 name: call.name,
                 arguments: call.arguments,
+                call_id: None,
             }
         } else {
             Action::Tools(calls)
@@ -7992,6 +9065,7 @@ fn load_pending(path: &Path) -> Result<HashMap<String, Pending>, String> {
                     .unwrap_or_else(harnessos_observability::now_unix_nano),
                 created_ms: item["created_ms"].as_u64().unwrap_or_else(now_ms),
                 reasoning: item["reasoning"].as_str().unwrap_or("").to_string(),
+                call_id: item["call_id"].as_str().map(ToString::to_string),
             },
         );
     }
@@ -8610,6 +9684,7 @@ mod tests {
                 "memory.search",
                 &json!({"query": "менеджер"}),
                 None,
+                None,
             )
             .expect("search");
         assert!(searched.contains(&cell.id), "{searched}");
@@ -8619,6 +9694,7 @@ mod tests {
                 "trace",
                 "memory.read",
                 &json!({"cell_id": cell.id}),
+                None,
                 None,
             )
             .expect("read cell");
@@ -8631,6 +9707,7 @@ mod tests {
                 "trace",
                 "memory.read",
                 &json!({"artifact": artifact.digest}),
+                None,
                 None,
             )
             .expect("read artifact");
@@ -8994,9 +10071,14 @@ mod tests {
             "<tools>\n{\"name\": \"tool_search\", \"arguments\": {\"query\": \"search tools\"}}\n</tools>",
         );
         match action {
-            Action::Tool { name, arguments } => {
+            Action::Tool {
+                name,
+                arguments,
+                call_id,
+            } => {
                 assert_eq!(name, "tool.search");
                 assert_eq!(arguments["query"], "search tools");
+                assert_eq!(call_id, None);
             }
             other => panic!("expected tool.search, got {other:?}"),
         }
@@ -9308,6 +10390,7 @@ mod tests {
             Action::Tool {
                 name: "agent.define".to_string(),
                 arguments: json!({"name": "file-manager", "goal": "Read /work"}),
+                call_id: None,
             }
         );
         let action = parse_action(r#"{"tool":"calc","arguments":"{\"expression\":\"2+2\"}"}"#);
@@ -9316,6 +10399,7 @@ mod tests {
             Action::Tool {
                 name: "calc".to_string(),
                 arguments: json!({"expression": "2+2"}),
+                call_id: None,
             }
         );
         // A genuinely invalid payload is left untouched for the schema error.
@@ -9340,6 +10424,7 @@ mod tests {
             Action::Tool {
                 name: "calc".to_string(),
                 arguments: json!({ "expression": "2+2" }),
+                call_id: None,
             }
         );
         assert_eq!(
@@ -9347,6 +10432,7 @@ mod tests {
             Action::Tools(vec![ToolAction {
                 name: "calc".to_string(),
                 arguments: json!({ "expression": "1+1" }),
+                call_id: None,
             }])
         );
         assert_eq!(
@@ -9370,6 +10456,7 @@ mod tests {
             Action::Tool {
                 name: "bash".to_string(),
                 arguments: json!({"command": "pwd"}),
+                call_id: None,
             }
         );
         assert_eq!(
@@ -9856,7 +10943,7 @@ mod tests {
             .collect();
         let root = spans
             .iter()
-            .find(|span| span["name"] == "invoke_agent assistant")
+            .find(|span| span["name"] == "invoke_agent")
             .expect("invoke_agent root");
         assert_eq!(root["trace_id"], trace);
         assert_eq!(root["parent_span_id"], parent);
@@ -10131,6 +11218,7 @@ mod tests {
                     .saturating_sub(5_000_000),
                 created_ms: now_ms(),
                 reasoning: String::new(),
+                call_id: None,
             },
         );
         let _outcome = agent.approve_with_digest(&session, true, Some(digest));
@@ -10169,6 +11257,7 @@ mod tests {
                 "calc",
                 &json!({"expression":"2+2"}),
                 None,
+                None,
             )
             .expect("tool");
         assert_eq!(text, "4");
@@ -10180,6 +11269,37 @@ mod tests {
         assert_eq!(span["attributes"]["gen_ai.tool.name"], "calc");
         assert_eq!(span["attributes"]["harness.tool.name"], "calc");
         assert_eq!(span["attributes"]["harness.tool.ok"], true);
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn command_tool_span_records_exit_code() {
+        let toold = MockToold::start("[exit code: 7]");
+        let mut agent = test_agent(
+            base_config(),
+            "127.0.0.1:1".to_string(),
+            toold.socket.clone(),
+        );
+        let log = temp_path("otel", "jsonl");
+        agent.obs = Some(SpanWriter::open(&log).expect("otel"));
+        let session = agent.store().create_session("test-model").expect("session");
+        let _ = agent
+            .run_tool(
+                &session,
+                &trace_id_for_session(&session),
+                "bash",
+                &json!({"command":"exit 7"}),
+                None,
+                None,
+            )
+            .expect("tool");
+        toold.join();
+        let lines = std::fs::read_to_string(&log).expect("otel log");
+        let span: Value = serde_json::from_str(lines.trim()).expect("span");
+        assert_eq!(span["name"], "execute_tool bash");
+        assert_eq!(span["attributes"]["process.executable.name"], "bash");
+        assert_eq!(span["attributes"]["process.executable.path"], "/bin/bash");
+        assert_eq!(span["attributes"]["process.exit.code"], 7);
         let _ = std::fs::remove_file(log);
     }
 
@@ -10427,6 +11547,7 @@ mod tests {
                 approval_started_unix_nano: harnessos_observability::now_unix_nano(),
                 created_ms: now_ms(),
                 reasoning: String::new(),
+                call_id: None,
             },
         );
         let outcome = agent.approve_with_digest(session, true, Some(&digest));
@@ -11031,6 +12152,7 @@ mod tests {
                 "memory.search",
                 &json!({"query": "секрет"}),
                 None,
+                None,
             )
             .expect("search");
         assert!(!recalled.contains("секрет первой сессии"), "{recalled}");
@@ -11041,8 +12163,598 @@ mod tests {
                 "memory.search",
                 &json!({"query": "секрет"}),
                 None,
+                None,
             )
             .expect("search");
         assert!(leaked.contains("секрет первой сессии"), "{leaked}");
+    }
+
+    #[test]
+    fn agent_name_uses_manifest_name_not_role() {
+        let agent = test_agent(
+            base_config(),
+            "127.0.0.1:1".to_string(),
+            temp_path("toold", "sock"),
+        );
+        let prev_name = std::env::var("HARNESS_AGENT_NAME").ok();
+        let prev_role = std::env::var("HARNESS_AGENT_ROLE").ok();
+        std::env::set_var("HARNESS_AGENT_NAME", "billing-agent");
+        std::env::set_var("HARNESS_AGENT_ROLE", "worker");
+        assert_eq!(agent.agent_name().as_deref(), Some("billing-agent"));
+        std::env::remove_var("HARNESS_AGENT_NAME");
+        assert_eq!(agent.agent_name(), None);
+        match prev_name {
+            Some(value) => std::env::set_var("HARNESS_AGENT_NAME", value),
+            None => std::env::remove_var("HARNESS_AGENT_NAME"),
+        }
+        match prev_role {
+            Some(value) => std::env::set_var("HARNESS_AGENT_ROLE", value),
+            None => std::env::remove_var("HARNESS_AGENT_ROLE"),
+        }
+    }
+
+    #[test]
+    fn provider_name_maps_from_profile_protocol_and_url() {
+        let dir = temp_path("llmgw", "dir");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let config = dir.join("llmgw.json");
+        std::fs::write(
+            &config,
+            json!({
+                "profiles": {
+                    "deepseek-flash": {
+                        "provider": "DeepSeek",
+                        "protocol": "openai",
+                        "base_url": "https://api.deepseek.com/v1",
+                        "key_file": "/tmp/harnessos-test.key",
+                        "data_egress": true
+                    },
+                    "ollama": {
+                        "provider": "Ollama",
+                        "protocol": "local",
+                        "url": "http://127.0.0.1:11434"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write config");
+        let prev = std::env::var("HARNESSOS_LLMGW_CONFIG").ok();
+        std::env::set_var("HARNESSOS_LLMGW_CONFIG", config.to_str().unwrap());
+        assert_eq!(profile_provider_name("deepseek-flash"), "deepseek");
+        assert_eq!(profile_provider_name("ollama"), "ollama");
+        assert_eq!(profile_provider_name("missing"), "unknown");
+        match prev {
+            Some(value) => std::env::set_var("HARNESSOS_LLMGW_CONFIG", value),
+            None => std::env::remove_var("HARNESSOS_LLMGW_CONFIG"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_server_addr_parses_host_and_port() {
+        assert_eq!(
+            split_server_addr("https://api.deepseek.com/v1"),
+            (Some("api.deepseek.com".to_string()), None)
+        );
+        assert_eq!(
+            split_server_addr("http://127.0.0.1:11434"),
+            (Some("127.0.0.1".to_string()), Some(11434))
+        );
+        assert_eq!(
+            split_server_addr("127.0.0.1:8081"),
+            (Some("127.0.0.1".to_string()), Some(8081))
+        );
+        assert_eq!(split_server_addr(""), (None, None));
+    }
+
+    #[test]
+    fn model_error_type_is_low_cardinality() {
+        assert_eq!(model_error_type("request timed out"), "timeout");
+        assert_eq!(
+            model_error_type("LLM_HTTP_429: too many requests"),
+            "rate_limit"
+        );
+        assert_eq!(
+            model_error_type("LLM_HTTP_503 service unavailable"),
+            "http_5xx"
+        );
+        assert_eq!(
+            model_error_type("LLM_HTTP_401 unauthorized"),
+            "authentication_error"
+        );
+        assert_eq!(
+            model_error_type("context window exceeded"),
+            "context_overflow"
+        );
+        assert_eq!(model_error_type("something else"), "_OTHER");
+    }
+
+    #[test]
+    fn invoke_agent_root_flag_and_distinct_trace_ids() {
+        let llm = MockLlm::start(vec![
+            llm_body(r#"{"answer":"one"}"#, 3, 1),
+            llm_body(r#"{"answer":"two"}"#, 3, 1),
+        ]);
+        let mut agent = test_agent(base_config(), llm.addr.clone(), temp_path("toold", "sock"));
+        let log = temp_path("otel-root-flag", "jsonl");
+        agent.obs = Some(SpanWriter::open(&log).expect("otel"));
+        let _ = agent.chat(None, "first");
+        let _ = agent.chat(None, "second");
+        llm.join();
+        let text = std::fs::read_to_string(&log).expect("otel");
+        let spans: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let roots: Vec<&Value> = spans
+            .iter()
+            .filter(|span| span["name"] == "invoke_agent")
+            .collect();
+        assert_eq!(roots.len(), 2, "expected two invoke_agent roots");
+        for root in &roots {
+            assert_eq!(root["attributes"]["gen_ai.agent.invocation.root"], true);
+            assert!(root["attributes"].get("gen_ai.system").is_none());
+            assert!(root["attributes"].get("gen_ai.request.model").is_none());
+            assert!(root["attributes"].get("gen_ai.agent.id").is_none());
+        }
+        assert_ne!(roots[0]["trace_id"], roots[1]["trace_id"]);
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn invoke_agent_root_flag_absent_when_nested() {
+        let llm = MockLlm::start(vec![llm_body(r#"{"answer":"ok"}"#, 3, 1)]);
+        let mut agent = test_agent(base_config(), llm.addr.clone(), temp_path("toold", "sock"));
+        let log = temp_path("otel-nested-root", "jsonl");
+        agent.obs = Some(SpanWriter::open(&log).expect("otel"));
+        let trace = "a".repeat(32);
+        let parent = "b".repeat(16);
+        let traceparent = format!("00-{trace}-{parent}-01");
+        let _ = agent.chat_with_trace(None, "hi", Some(&traceparent));
+        llm.join();
+        let text = std::fs::read_to_string(&log).expect("otel");
+        let spans: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let root = spans
+            .iter()
+            .find(|span| span["name"] == "invoke_agent")
+            .expect("invoke_agent");
+        assert_eq!(root["parent_span_id"], parent);
+        assert!(root["attributes"]
+            .get("gen_ai.agent.invocation.root")
+            .is_none());
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn tool_span_uses_provider_call_id_when_present() {
+        let first = json!({
+            "choices": [{"message": {
+                "role": "assistant", "content": "",
+                "tool_calls": [{
+                    "id": "call_123", "type": "function",
+                    "function": {"name": "calc", "arguments": "{\"expression\":\"2+2\"}"}
+                }]
+            }}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2}
+        })
+        .to_string();
+        let second = llm_body(r#"{"answer":"4"}"#, 4, 1);
+        let llm = MockLlm::start(vec![first, second]);
+        let toold = MockToold::start("4");
+        let mut agent = test_agent(base_config(), llm.addr.clone(), toold.socket.clone());
+        let log = temp_path("otel-tool-call-id", "jsonl");
+        agent.obs = Some(SpanWriter::open(&log).expect("otel"));
+        let _ = agent.chat(None, "calculate 2+2");
+        toold.join();
+        llm.join();
+        let text = std::fs::read_to_string(&log).expect("otel");
+        let spans: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let tool = spans
+            .iter()
+            .find(|span| span["name"] == "execute_tool calc")
+            .expect("tool span");
+        assert_eq!(tool["attributes"]["gen_ai.tool.call.id"], "call_123");
+        assert_eq!(tool["attributes"]["harness.tool.call_id"], "call_123");
+        assert!(tool["attributes"].get("gen_ai.system").is_none());
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn tool_span_omits_call_id_when_provider_id_absent() {
+        let toold = MockToold::start("4");
+        let mut agent = test_agent(
+            base_config(),
+            "127.0.0.1:1".to_string(),
+            toold.socket.clone(),
+        );
+        let log = temp_path("otel-tool-no-id", "jsonl");
+        agent.obs = Some(SpanWriter::open(&log).expect("otel"));
+        let session = agent.store().create_session("test-model").expect("session");
+        let _ = agent
+            .run_tool(
+                &session,
+                "trace",
+                "calc",
+                &json!({"expression":"2+2"}),
+                None,
+                None,
+            )
+            .expect("tool");
+        toold.join();
+        let text = std::fs::read_to_string(&log).expect("otel");
+        let span: Value = serde_json::from_str(text.trim()).expect("span");
+        assert_eq!(span["name"], "execute_tool calc");
+        assert!(span["attributes"].get("gen_ai.tool.call.id").is_none());
+        assert!(span["attributes"].get("harness.tool.call_id").is_some());
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn inference_span_records_response_metadata_and_cache_tokens() {
+        let body = json!({
+            "id": "cmpl-123",
+            "model": "deepseek-chat",
+            "choices": [{"message": {"role": "assistant", "content": "{\"answer\":\"ok\"}"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4, "prompt_tokens_details": {"cached_tokens": 3}, "cache_creation_input_tokens": 2}
+        })
+        .to_string();
+        let llm = MockLlm::start(vec![body]);
+        let mut agent = test_agent(base_config(), llm.addr.clone(), temp_path("toold", "sock"));
+        let log = temp_path("otel-inference-meta", "jsonl");
+        agent.obs = Some(SpanWriter::open(&log).expect("otel"));
+        let _ = agent.chat(None, "hi");
+        llm.join();
+        let text = std::fs::read_to_string(&log).expect("otel");
+        let spans: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let chat = spans
+            .iter()
+            .find(|span| span["name"] == "chat test-model")
+            .expect("chat span");
+        assert_eq!(chat["attributes"]["gen_ai.response.id"], "cmpl-123");
+        assert_eq!(chat["attributes"]["gen_ai.response.model"], "deepseek-chat");
+        assert_eq!(
+            chat["attributes"]["gen_ai.response.finish_reasons"],
+            json!(["stop"])
+        );
+        assert_eq!(chat["attributes"]["gen_ai.usage.input_tokens"], 10);
+        assert_eq!(chat["attributes"]["gen_ai.usage.output_tokens"], 4);
+        assert_eq!(
+            chat["attributes"]["gen_ai.usage.cache_read.input_tokens"],
+            3
+        );
+        assert_eq!(
+            chat["attributes"]["gen_ai.usage.cache_write.input_tokens"],
+            2
+        );
+        assert!(chat["attributes"].get("gen_ai.system").is_none());
+        assert!(chat["attributes"].get("gen_ai.request.stream").is_none());
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn inference_and_invoke_agent_metrics_are_recorded() {
+        let llm = MockLlm::start(vec![llm_body(r#"{"answer":"ok"}"#, 10, 4)]);
+        let mut agent = test_agent(base_config(), llm.addr.clone(), temp_path("toold", "sock"));
+        let metrics_path = temp_path("metrics-inference", "jsonl");
+        agent.metrics = Some(MetricsWriter::open(Some(&metrics_path)).expect("metrics"));
+        let _ = agent.chat(None, "hi");
+        llm.join();
+
+        let text = std::fs::read_to_string(&metrics_path).expect("metrics log");
+        let metrics: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+
+        let duration = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.client.inference.duration")
+            .expect("inference duration");
+        assert_eq!(duration["unit"], "s");
+        assert_eq!(duration["kind"], "histogram");
+        assert_eq!(duration["attributes"]["gen_ai.operation.name"], "chat");
+        assert_eq!(duration["attributes"]["gen_ai.provider.name"], "unknown");
+        assert_eq!(duration["attributes"]["gen_ai.request.model"], "test-model");
+
+        let input = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.client.inference.usage.input_tokens")
+            .expect("input tokens counter");
+        assert_eq!(input["unit"], "{token}");
+        assert_eq!(input["kind"], "counter");
+        assert_eq!(input["attributes"]["gen_ai.token.modality"], "unknown");
+        assert_eq!(input["value"].as_f64().unwrap(), 10.0);
+
+        let output = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.client.inference.usage.output_tokens")
+            .expect("output tokens counter");
+        assert_eq!(output["attributes"]["gen_ai.token.modality"], "unknown");
+        assert_eq!(output["value"].as_f64().unwrap(), 4.0);
+
+        let op_in = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.client.inference.operation.input_tokens")
+            .expect("operation input tokens");
+        assert_eq!(op_in["unit"], "{token}");
+        assert_eq!(op_in["value"].as_f64().unwrap(), 10.0);
+        let op_out = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.client.inference.operation.output_tokens")
+            .expect("operation output tokens");
+        assert_eq!(op_out["value"].as_f64().unwrap(), 4.0);
+
+        let invoke_duration = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.invoke_agent.duration")
+            .expect("invoke_agent duration");
+        assert_eq!(invoke_duration["unit"], "s");
+        assert_eq!(
+            invoke_duration["attributes"]["gen_ai.operation.name"],
+            "invoke_agent"
+        );
+        assert!(
+            invoke_duration["attributes"]
+                .get("gen_ai.agent.invocation.root")
+                .is_none(),
+            "invocation.root is span-only and must not appear on the duration metric"
+        );
+
+        let inference_calls = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.invoke_agent.inference_calls")
+            .expect("inference calls");
+        assert_eq!(inference_calls["unit"], "{inference_call}");
+        assert_eq!(inference_calls["value"].as_f64().unwrap(), 1.0);
+
+        let tool_calls = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.invoke_agent.tool_calls")
+            .expect("tool calls");
+        assert_eq!(tool_calls["unit"], "{tool_call}");
+        assert_eq!(tool_calls["value"].as_f64().unwrap(), 0.0);
+
+        let _ = std::fs::remove_file(metrics_path);
+    }
+
+    #[test]
+    fn cached_reply_skips_usage_counters_but_records_zero_operations() {
+        let mut agent = test_agent(
+            base_config(),
+            "127.0.0.1:1".to_string(),
+            temp_path("toold", "sock"),
+        );
+        let metrics_path = temp_path("metrics-cached", "jsonl");
+        agent.metrics = Some(MetricsWriter::open(Some(&metrics_path)).expect("metrics"));
+        agent.record_inference_metrics(
+            "deepseek",
+            "deepseek-chat",
+            Some("deepseek-chat"),
+            true,
+            1234,
+            10,
+            4,
+            3,
+            2,
+            None,
+        );
+        let text = std::fs::read_to_string(&metrics_path).expect("metrics log");
+        let metrics: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+
+        let duration = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.client.inference.duration")
+            .expect("duration");
+        assert_eq!(duration["attributes"]["gen_ai.response.cached"], true);
+        assert!(duration["value"].as_f64().unwrap() > 0.0);
+
+        assert!(
+            metrics.iter().all(|m| {
+                !m["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .starts_with("gen_ai.client.inference.usage.")
+            }),
+            "cached reply must not emit usage counters: {metrics:?}"
+        );
+
+        let op_in = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.client.inference.operation.input_tokens")
+            .expect("operation input");
+        assert_eq!(op_in["value"].as_f64().unwrap(), 0.0);
+        let op_out = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.client.inference.operation.output_tokens")
+            .expect("operation output");
+        assert_eq!(op_out["value"].as_f64().unwrap(), 0.0);
+
+        let _ = std::fs::remove_file(metrics_path);
+    }
+
+    #[test]
+    fn execute_tool_metric_is_recorded() {
+        let toold = MockToold::start("4");
+        let mut agent = test_agent(
+            base_config(),
+            "127.0.0.1:1".to_string(),
+            toold.socket.clone(),
+        );
+        let metrics_path = temp_path("metrics-tool", "jsonl");
+        agent.metrics = Some(MetricsWriter::open(Some(&metrics_path)).expect("metrics"));
+        let session = agent.store().create_session("test-model").expect("session");
+        let text = agent
+            .run_tool(
+                &session,
+                "trace",
+                "calc",
+                &json!({"expression":"2+2"}),
+                None,
+                None,
+            )
+            .expect("tool");
+        assert_eq!(text, "4");
+        toold.join();
+
+        let log = std::fs::read_to_string(&metrics_path).expect("metrics log");
+        let metrics: Vec<Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let duration = metrics
+            .iter()
+            .find(|m| m["name"] == "gen_ai.execute_tool.duration")
+            .expect("execute_tool duration");
+        assert_eq!(duration["unit"], "s");
+        assert_eq!(duration["kind"], "histogram");
+        assert_eq!(duration["attributes"]["gen_ai.tool.name"], "calc");
+        assert!(duration["attributes"].get("gen_ai.tool.type").is_some());
+        assert!(duration["attributes"].get("error.type").is_none());
+        let _ = std::fs::remove_file(metrics_path);
+    }
+
+    #[test]
+    fn tool_error_emits_exception_event() {
+        let mut agent = test_agent(
+            base_config(),
+            "127.0.0.1:1".to_string(),
+            PathBuf::from("/nonexistent/toold.sock"),
+        );
+        let logs_path = temp_path("logs-tool-error", "jsonl");
+        agent.logs = Some(LogWriter::open(Some(&logs_path)).expect("logs"));
+        let session = agent.store().create_session("test-model").expect("session");
+        let result = agent.run_tool(
+            &session,
+            "trace",
+            "calc",
+            &json!({"expression":"2+2"}),
+            None,
+            None,
+        );
+        assert!(result.is_err());
+
+        let text = std::fs::read_to_string(&logs_path).expect("logs log");
+        let records: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0]["name"], "gen_ai.execute_tool.exception");
+        assert_eq!(records[0]["severity_text"], "WARN");
+        assert_eq!(records[0]["attributes"]["gen_ai.tool.name"], "calc");
+        assert!(records[0]["attributes"]["error.type"].is_string());
+        let _ = std::fs::remove_file(logs_path);
+    }
+
+    #[test]
+    fn model_error_emits_exception_events() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = read_http_request(&mut stream);
+            let body = r#"{"error":"rate limited"}"#;
+            let response = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+        let mut agent = test_agent(base_config(), addr.clone(), temp_path("toold", "sock"));
+        let logs_path = temp_path("logs-model-error", "jsonl");
+        agent.logs = Some(LogWriter::open(Some(&logs_path)).expect("logs"));
+        let outcome = agent.chat(None, "hi");
+        assert!(matches!(outcome, Outcome::Error { .. }), "{outcome:?}");
+        server.join().expect("server");
+
+        let text = std::fs::read_to_string(&logs_path).expect("logs log");
+        let records: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let inference = records
+            .iter()
+            .find(|r| r["name"] == "gen_ai.client.inference.exception")
+            .expect("inference exception");
+        assert_eq!(inference["severity_text"], "WARN");
+        assert_eq!(inference["attributes"]["gen_ai.operation.name"], "chat");
+        assert_eq!(inference["attributes"]["error.type"], "rate_limit");
+        let invoke = records
+            .iter()
+            .find(|r| r["name"] == "gen_ai.invoke_agent.exception")
+            .expect("invoke_agent exception");
+        assert_eq!(
+            invoke["attributes"]["gen_ai.operation.name"],
+            "invoke_agent"
+        );
+        assert_eq!(invoke["attributes"]["error.type"], "rate_limit");
+        let _ = std::fs::remove_file(logs_path);
+    }
+
+    #[test]
+    fn content_capture_is_opt_in() {
+        // NO_CONTENT (default) must not write prompt/response content.
+        let llm = MockLlm::start(vec![llm_body(r#"{"answer":"secret"}"#, 3, 1)]);
+        let mut agent = test_agent(base_config(), llm.addr.clone(), temp_path("toold", "sock"));
+        agent.capture_content = CaptureContent::NoContent;
+        let log = temp_path("otel-nocontent", "jsonl");
+        agent.obs = Some(SpanWriter::open(&log).expect("otel"));
+        let _ = agent.chat(None, "what is the secret?");
+        llm.join();
+        let text = std::fs::read_to_string(&log).expect("otel");
+        let spans: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let chat = spans
+            .iter()
+            .find(|span| span["name"] == "chat test-model")
+            .expect("chat span");
+        assert!(chat["attributes"].get("gen_ai.input.messages").is_none());
+        assert!(chat["attributes"].get("gen_ai.output.messages").is_none());
+        assert!(chat["attributes"]
+            .get("gen_ai.system_instructions")
+            .is_none());
+        let _ = std::fs::remove_file(log);
+
+        // SPAN_ONLY writes structured content on the inference span.
+        let llm = MockLlm::start(vec![llm_body(r#"{"answer":"secret"}"#, 3, 1)]);
+        let mut agent = test_agent(base_config(), llm.addr.clone(), temp_path("toold", "sock"));
+        agent.capture_content = CaptureContent::SpanOnly;
+        let log = temp_path("otel-spanonly", "jsonl");
+        agent.obs = Some(SpanWriter::open(&log).expect("otel"));
+        let _ = agent.chat(None, "what is the secret?");
+        llm.join();
+        let text = std::fs::read_to_string(&log).expect("otel");
+        let spans: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let chat = spans
+            .iter()
+            .find(|span| span["name"] == "chat test-model")
+            .expect("chat span");
+        assert!(chat["attributes"].get("gen_ai.input.messages").is_some());
+        assert!(chat["attributes"].get("gen_ai.output.messages").is_some());
+        assert!(chat["attributes"]
+            .get("gen_ai.system_instructions")
+            .is_some());
+        assert!(chat["attributes"]["gen_ai.input.messages"].is_array());
+        assert!(chat["attributes"]["gen_ai.output.messages"].is_array());
+        let _ = std::fs::remove_file(log);
     }
 }

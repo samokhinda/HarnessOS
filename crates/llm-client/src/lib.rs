@@ -15,6 +15,43 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Low-cardinality `error.type` for a client error, derived from the
+/// structured `LLM_HTTP_*` markers emitted on the error paths above.
+pub fn error_kind(message: &str) -> &'static str {
+    if message.contains("cancelled") {
+        return "cancelled";
+    }
+    if let Some(index) = message.find("LLM_HTTP_") {
+        let rest = &message[index + "LLM_HTTP_".len()..];
+        let code = rest
+            .split(|ch: char| !ch.is_ascii_digit())
+            .next()
+            .unwrap_or("");
+        match code {
+            "401" | "403" => return "authentication_error",
+            "429" => return "rate_limit",
+            c if c.starts_with('5') => return "http_5xx",
+            _ => return "http_error",
+        }
+    }
+    if message.contains("timed out")
+        || message.contains("Would block")
+        || message.contains("os error 11")
+    {
+        return "timeout";
+    }
+    if message.contains("empty chat completion")
+        || message.contains("empty streamed completion")
+        || message.contains("empty response from the LLM gateway")
+    {
+        return "empty_completion";
+    }
+    if message.contains("malformed http response") {
+        return "malformed_response";
+    }
+    "_OTHER"
+}
+
 pub const LLM_ADDR: &str = "127.0.0.1:8080";
 pub const LOCAL_LLM_ADDR: &str = "127.0.0.1:8081";
 // Keep the self-test tiny: it must fit into the emulated/CI budget, and the
@@ -144,6 +181,17 @@ pub struct ChatReply {
     /// Hidden reasoning returned by thinking-capable providers (DeepSeek).
     /// It must be passed back on assistant tool-call messages.
     pub reasoning: String,
+    /// Provider-assigned response/completion id (`gen_ai.response.id`).
+    pub response_id: Option<String>,
+    /// Model name returned by the provider (`gen_ai.response.model`).
+    pub response_model: Option<String>,
+    /// Stop reasons aligned with the provider's choices/candidates
+    /// (`gen_ai.response.finish_reasons`).
+    pub finish_reasons: Vec<String>,
+    /// Full-response cache indicator (`gen_ai.response.cached`).
+    pub cached: bool,
+    /// Provider-reported service tier (`gen_ai.response.service_tier`).
+    pub service_tier: Option<String>,
 }
 
 /// Normalize provider-specific cache usage into (read, write, uncached).
@@ -752,7 +800,7 @@ fn chat_with_deadline(
     }
     if status != 200 {
         return Err(format!(
-            "http {status}: {}",
+            "LLM_HTTP_{status}: {}",
             body.chars().take(200).collect::<String>()
         ));
     }
@@ -776,6 +824,21 @@ fn chat_with_deadline(
         .or_else(|| message["reasoning"].as_str())
         .unwrap_or("")
         .to_string();
+    let response_id = value["id"].as_str().map(str::to_string);
+    let response_model = value["model"].as_str().map(str::to_string);
+    let finish_reasons = value["choices"]
+        .as_array()
+        .map(|choices| {
+            choices
+                .iter()
+                .filter_map(|choice| choice["finish_reason"].as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let service_tier = value["service_tier"]
+        .as_str()
+        .or_else(|| value["usage"]["service_tier"].as_str())
+        .map(str::to_string);
     if should_cancel.is_some_and(|cancel| cancel()) {
         return Err("cancelled".to_string());
     }
@@ -788,6 +851,13 @@ fn chat_with_deadline(
         cache_write_tokens,
         uncached_input_tokens,
         reasoning,
+        response_id,
+        response_model,
+        finish_reasons,
+        // HarnessOS does not serve full-response cache hits; prompt/prefix
+        // caching is reported through `cache_read_tokens`/`cache_write_tokens`.
+        cached: false,
+        service_tier,
     })
 }
 
@@ -1001,7 +1071,7 @@ fn chat_stream_impl(
     }
     if status != 200 {
         return Err(format!(
-            "http {status}: {} (check harnessctl health / llama-server log)",
+            "LLM_HTTP_{status}: {} (check harnessctl health / llama-server log)",
             status_line.trim()
         ));
     }
@@ -1075,6 +1145,10 @@ fn chat_stream_impl(
     let mut tokens_in = 0u64;
     let mut tokens_out = 0u64;
     let mut usage_value = Value::Null;
+    let mut response_id: Option<String> = None;
+    let mut response_model: Option<String> = None;
+    let mut service_tier: Option<String> = None;
+    let mut finish_reasons: Vec<String> = Vec::new();
     let mut tool_acc: std::collections::BTreeMap<u64, (String, String, String)> =
         std::collections::BTreeMap::new();
     for line in text.lines() {
@@ -1088,6 +1162,27 @@ fn chat_stream_impl(
         let Ok(value) = serde_json::from_str::<Value>(data) else {
             continue;
         };
+        if response_id.is_none() {
+            response_id = value["id"].as_str().map(str::to_string);
+        }
+        if response_model.is_none() {
+            response_model = value["model"].as_str().map(str::to_string);
+        }
+        if service_tier.is_none() {
+            service_tier = value["service_tier"]
+                .as_str()
+                .or_else(|| value["usage"]["service_tier"].as_str())
+                .map(str::to_string);
+        }
+        if let Some(choices) = value["choices"].as_array() {
+            for choice in choices {
+                if let Some(reason) = choice["finish_reason"].as_str() {
+                    if !reason.is_empty() && !finish_reasons.contains(&reason.to_string()) {
+                        finish_reasons.push(reason.to_string());
+                    }
+                }
+            }
+        }
         let delta = &value["choices"][0]["delta"];
         if let Some(reasoning) = delta["reasoning_content"]
             .as_str()
@@ -1165,6 +1260,13 @@ fn chat_stream_impl(
         cache_write_tokens,
         uncached_input_tokens,
         reasoning: reasoning_content,
+        response_id,
+        response_model,
+        finish_reasons,
+        // HarnessOS does not serve full-response cache hits; prompt/prefix
+        // caching is reported through `cache_read_tokens`/`cache_write_tokens`.
+        cached: false,
+        service_tier,
     })
 }
 
@@ -1206,7 +1308,7 @@ pub fn selftest(addr: &str, model: &str) -> Result<String, String> {
     let (status, body) = request(addr, &raw, Duration::from_secs(300))?;
     if status != 200 {
         return Err(format!(
-            "http {status}: {}",
+            "LLM_HTTP_{status}: {}",
             body.chars().take(160).collect::<String>()
         ));
     }

@@ -9,16 +9,17 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
+/// Loopback-only HTTP transport shared by the traces/metrics/logs exporters.
 #[derive(Debug, Clone)]
-pub struct OtlpExporter {
+pub struct OtlpHttp {
     host: String,
     port: u16,
     path: String,
     endpoint: String,
 }
 
-impl OtlpExporter {
-    /// Parse `http://127.0.0.1:4318/v1/traces` (or localhost/::1).
+impl OtlpHttp {
+    /// Parse `http://127.0.0.1:4318/...` (or localhost/::1).
     /// HTTPS is intentionally rejected until TLS is available.
     pub fn new(endpoint: &str) -> Result<Self, String> {
         let endpoint = endpoint.trim();
@@ -53,14 +54,15 @@ impl OtlpExporter {
         &self.endpoint
     }
 
-    /// POST one resource/scope/spans payload. Errors are returned to the
-    /// caller; `SpanWriter` treats export as best-effort.
-    pub fn export(&self, spans: &[Value]) -> Result<(), String> {
-        if spans.is_empty() {
-            return Ok(());
-        }
-        let payload = payload(spans);
-        let body = serde_json::to_string(&payload).map_err(|err| err.to_string())?;
+    /// POST a JSON payload. When `path` is empty the parsed endpoint path is
+    /// used; otherwise `path` overrides it (e.g. `/v1/metrics`, `/v1/logs`).
+    pub fn post(&self, path: &str, body: &Value) -> Result<(), String> {
+        let body = serde_json::to_string(body).map_err(|err| err.to_string())?;
+        let request_path = if path.is_empty() {
+            self.path.clone()
+        } else {
+            path.to_string()
+        };
         let address = format!("{}:{}", self.host, self.port);
         let mut stream = TcpStream::connect_timeout(
             &address
@@ -74,8 +76,8 @@ impl OtlpExporter {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
         let request = format!(
-            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            self.path, self.host, self.port, body.len(), body
+            "POST {request_path} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            self.host, self.port, body.len(), body
         );
         stream
             .write_all(request.as_bytes())
@@ -99,7 +101,64 @@ impl OtlpExporter {
     }
 }
 
-fn payload(spans: &[Value]) -> Value {
+/// Bounded background OTLP poster. Producers drop payloads when the queue is
+/// full instead of blocking the agent loop on a network round-trip.
+pub struct OtlpHttpSender {
+    tx: std::sync::mpsc::SyncSender<(String, String)>,
+}
+
+impl OtlpHttpSender {
+    pub fn spawn(http: OtlpHttp) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(String, String)>(256);
+        std::thread::spawn(move || {
+            for (path, body) in rx {
+                let Ok(value) = serde_json::from_str::<Value>(&body) else {
+                    continue;
+                };
+                let _ = http.post(&path, &value);
+            }
+        });
+        Self { tx }
+    }
+
+    pub fn send(&self, path: &str, body: &Value) {
+        if let Ok(body) = serde_json::to_string(body) {
+            let _ = self.tx.try_send((path.to_string(), body));
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OtlpExporter {
+    http: OtlpHttp,
+}
+
+impl OtlpExporter {
+    pub fn new(endpoint: &str) -> Result<Self, String> {
+        Ok(Self {
+            http: OtlpHttp::new(endpoint)?,
+        })
+    }
+
+    pub fn endpoint(&self) -> &str {
+        self.http.endpoint()
+    }
+
+    /// POST one resource/scope/spans payload. Errors are returned to the
+    /// caller; `SpanWriter` treats export as best-effort.
+    pub fn export(&self, spans: &[Value]) -> Result<(), String> {
+        if spans.is_empty() {
+            return Ok(());
+        }
+        self.http.post("", &traces_payload(spans))
+    }
+
+    pub fn into_http(self) -> OtlpHttp {
+        self.http
+    }
+}
+
+pub fn traces_payload(spans: &[Value]) -> Value {
     let first = spans.first();
     let resource = first
         .and_then(|span| span.get("resource"))
@@ -130,12 +189,15 @@ fn payload(spans: &[Value]) -> Value {
             .cloned()
             .unwrap_or_else(|| json!(env!("CARGO_PKG_VERSION"))),
     );
-    scope_value.insert("schemaUrl".to_string(), json!(schema_url));
+    // `schemaUrl` belongs to `resourceSpans`/`scopeSpans`, not to
+    // `InstrumentationScope` in the OTLP JSON model.
     json!({
         "resourceSpans": [{
             "resource": { "attributes": attributes(&resource) },
+            "schemaUrl": schema_url,
             "scopeSpans": [{
                 "scope": scope_value,
+                "schemaUrl": schema_url,
                 "spans": spans.iter().map(otlp_span).collect::<Vec<_>>(),
             }]
         }]
@@ -186,7 +248,15 @@ fn otlp_span(span: &Value) -> Value {
                 .unwrap_or_default()
         )),
     );
-    value.insert("status".to_string(), json!({ "code": status_code(span) }));
+    let mut status = json!({ "code": status_code(span) });
+    if let Some(message) = span
+        .get("status")
+        .and_then(|status| status.get("message"))
+        .and_then(Value::as_str)
+    {
+        status["message"] = json!(message);
+    }
+    value.insert("status".to_string(), status);
     value.insert(
         "events".to_string(),
         json!(span

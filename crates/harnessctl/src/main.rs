@@ -5625,11 +5625,7 @@ fn trace_command(args: &[String]) -> ExitCode {
         eprintln!("harnessctl: usage: trace <session> | trace --agent <id>");
         return ExitCode::from(2);
     };
-    let trace_id = if agent_mode {
-        harnessos_observability::trace_id_for_agent(label)
-    } else {
-        harnessos_observability::trace_id_for_session(label)
-    };
+    let trace_id = harnessos_observability::trace_id_for_agent(label);
     let mut files: Vec<PathBuf> = Vec::new();
     if let Ok(path) = env::var("HARNESS_OTEL_LOG") {
         files.push(PathBuf::from(path));
@@ -5672,8 +5668,16 @@ fn trace_command(args: &[String]) -> ExitCode {
             let Ok(value) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            if value["trace_id"].as_str() != Some(trace_id.as_str()) {
-                continue;
+            if agent_mode {
+                if value["trace_id"].as_str() != Some(trace_id.as_str()) {
+                    continue;
+                }
+            } else {
+                let conversation = value["attributes"]["gen_ai.conversation.id"].as_str();
+                let session = value["attributes"]["harness.session"].as_str();
+                if conversation != Some(label) && session != Some(label) {
+                    continue;
+                }
             }
             let Some(span_id) = value["span_id"].as_str() else {
                 continue;
@@ -5690,18 +5694,24 @@ fn trace_command(args: &[String]) -> ExitCode {
         }
     }
     if spans.is_empty() {
-        eprintln!("trace: no spans for {label} (trace {trace_id})");
+        if agent_mode {
+            eprintln!("trace: no spans for {label} (trace {trace_id})");
+        } else {
+            eprintln!("trace: no spans for session {label}");
+        }
         return ExitCode::FAILURE;
     }
     if as_json {
+        let mut payload = json!({
+            "label": label,
+            "spans": raw_spans
+        });
+        if agent_mode {
+            payload["trace_id"] = json!(trace_id);
+        }
         println!(
             "{}",
-            serde_json::to_string_pretty(&json!({
-                "trace_id": trace_id,
-                "label": label,
-                "spans": raw_spans
-            }))
-            .unwrap_or_else(|_| "{}".to_string())
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
         );
         return ExitCode::SUCCESS;
     }
@@ -5714,7 +5724,7 @@ fn trace_command(args: &[String]) -> ExitCode {
     if agent_mode {
         println!("trace {trace_id}  agent={label}");
     } else {
-        println!("trace {trace_id}  session={label}");
+        println!("trace session={label}");
     }
     fn print_span(
         span: &Span,

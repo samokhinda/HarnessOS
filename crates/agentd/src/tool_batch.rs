@@ -18,7 +18,10 @@ pub const DEFAULT_MAX_PARALLEL: usize = 10;
 /// One admitted call in a batch.
 #[derive(Debug, Clone)]
 pub struct ToolCall {
+    /// Correlation id (provider id when available, else a synthetic hash).
     pub id: String,
+    /// Provider-assigned tool call id, when the model supplied one.
+    pub call_id: Option<String>,
     pub name: String,
     pub arguments: Value,
     pub concurrency_safe: bool,
@@ -33,6 +36,7 @@ impl ToolCall {
     ) -> Self {
         Self {
             id: id.into(),
+            call_id: None,
             name: name.into(),
             arguments,
             concurrency_safe,

@@ -111,7 +111,16 @@ fn call_tool_max(
     // Keep the complete observation. `toold` already spills oversized output
     // to /work/.harness/spill and appends a locator; agentd must not silently
     // cut what the model and UI see.
-    Ok(extract_text(&response["result"]))
+    let result = &response["result"];
+    let text = extract_text(result);
+    // GenAI semconv [M] rule: a structured tool result that signals an error
+    // (MCP `isError`, Anthropic `is_error`) is an error outcome, not `Ok`.
+    if result.get("isError").and_then(Value::as_bool) == Some(true)
+        || result.get("is_error").and_then(Value::as_bool) == Some(true)
+    {
+        return Err(format!("tool error [is_error]: {text}"));
+    }
+    Ok(text)
 }
 
 /// Discover MCP tools exposed by `toold`. MCP servers are started lazily by
@@ -245,6 +254,25 @@ mod tests {
         )
         .expect("tool call");
         assert_eq!(result, "4");
+        server.join().expect("server thread");
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn structured_result_is_error_becomes_tool_error() {
+        let socket = temp_socket();
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let response = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"boom"}],"isError":true}}"#;
+            stream.write_all(response.as_bytes()).expect("write");
+            stream.write_all(b"\n").expect("newline");
+        });
+        let error = call_tool(&socket, "s-test", "mcp.srv.tool", &json!({}), None, None)
+            .expect_err("isError result must be an error");
+        assert!(error.contains("[is_error]"));
         server.join().expect("server thread");
         let _ = std::fs::remove_file(&socket);
     }

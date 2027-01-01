@@ -4264,12 +4264,24 @@ fn sanitize_span(span: Value) -> Value {
         "span_id",
         "parent_span_id",
         "name",
+        "kind",
+        "status",
         "start_unix_nano",
         "end_unix_nano",
         "duration_ns",
     ] {
         if let Some(value) = span.get(key) {
-            out.insert(key.to_string(), value.clone());
+            if key == "status" {
+                // Keep only the code: `status.message` may carry provider error
+                // text (URLs/key placeholders) that must not reach the browser.
+                let mut status = serde_json::Map::new();
+                if let Some(code) = value.get("code") {
+                    status.insert("code".to_string(), code.clone());
+                }
+                out.insert(key.to_string(), Value::Object(status));
+            } else {
+                out.insert(key.to_string(), value.clone());
+            }
         }
     }
     let mut attrs = serde_json::Map::new();
@@ -4287,13 +4299,27 @@ fn sanitize_span(span: Value) -> Value {
                 lower.as_str(),
                 "harness.messages" | "harness.tokens_in" | "harness.tokens_out"
             );
+            // Token counts are safe; only tokens that may carry credentials or
+            // content must stay inside the OS.
+            let safe_token_counter =
+                lower.starts_with("gen_ai.usage.") && lower.ends_with("tokens");
+            let safe_max_tokens = lower == "gen_ai.request.max_tokens";
             let sensitive = !counter
+                && !safe_token_counter
+                && !safe_max_tokens
                 && (lower.contains("message")
                     || lower.contains("content")
                     || lower.contains("prompt")
                     || lower.contains("secret")
                     || lower.contains("token")
                     || lower.contains("authorization")
+                    || lower.contains("argument")
+                    || lower.contains("result")
+                    || lower.contains("instruction")
+                    || lower.contains("definition")
+                    || lower.contains("query")
+                    || lower.contains("document")
+                    || lower.contains("record")
                     || (lower.contains("args") && !lower.contains("hash")));
             if allowed && !sensitive {
                 attrs.insert(key.clone(), value.clone());
@@ -4920,6 +4946,38 @@ mod tests {
         assert_eq!(capped["spans"].as_array().unwrap().len(), 2);
         assert_eq!(capped["spans"][1]["name"], "agent.step");
         assert_eq!(capped["truncated"], true);
+    }
+
+    #[test]
+    fn sanitize_span_keeps_kind_status_and_token_counts() {
+        let span = json!({
+            "trace_id": "t",
+            "span_id": "s",
+            "parent_span_id": Value::Null,
+            "name": "chat deepseek-chat",
+            "kind": "CLIENT",
+            "status": {"code": "OK", "message": "done"},
+            "start_unix_nano": 1,
+            "end_unix_nano": 2,
+            "duration_ns": 1,
+            "attributes": {
+                "gen_ai.usage.input_tokens": 10,
+                "gen_ai.usage.output_tokens": 2,
+                "gen_ai.request.max_tokens": 100,
+                "gen_ai.request.messages": "secret",
+                "gen_ai.tool.call.arguments": {"p": "secret"},
+            },
+        });
+        let out = sanitize_span(span);
+        assert_eq!(out["kind"], "CLIENT");
+        assert_eq!(out["status"]["code"], "OK");
+        assert_eq!(out["attributes"]["gen_ai.usage.input_tokens"], 10);
+        assert_eq!(out["attributes"]["gen_ai.usage.output_tokens"], 2);
+        assert_eq!(out["attributes"]["gen_ai.request.max_tokens"], 100);
+        assert!(out["attributes"].get("gen_ai.request.messages").is_none());
+        assert!(out["attributes"]
+            .get("gen_ai.tool.call.arguments")
+            .is_none());
     }
 
     #[test]

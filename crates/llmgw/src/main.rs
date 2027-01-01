@@ -1942,6 +1942,31 @@ fn native_gemini_contents(body: &Value) -> Vec<Value> {
     contents
 }
 
+/// Normalize a provider stop reason into the low-cardinality GenAI
+/// `finish_reason` vocabulary. Unknown values stay lowercase custom strings.
+fn normalize_finish_reason(provider: &str, reason: &str) -> String {
+    let lower = reason.trim().to_ascii_lowercase();
+    match provider {
+        "anthropic" => match lower.as_str() {
+            "end_turn" | "stop_sequence" | "pause_turn" => "stop".to_string(),
+            "max_tokens" => "length".to_string(),
+            "tool_use" => "tool_calls".to_string(),
+            "refusal" => "content_filter".to_string(),
+            _ => lower,
+        },
+        "gemini" => match lower.as_str() {
+            "stop" => "stop".to_string(),
+            "max_tokens" => "length".to_string(),
+            "safety" | "recitation" | "blocklist" | "prohibited_content" | "spii" => {
+                "content_filter".to_string()
+            }
+            "malformed_function_call" => "error".to_string(),
+            _ => lower,
+        },
+        _ => lower,
+    }
+}
+
 fn anthropic_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, String> {
     let key = provider_key(profile)?;
     let value: Value =
@@ -1992,14 +2017,29 @@ fn anthropic_request(profile: &Profile, path: &str, body: &[u8]) -> Result<Strin
     if path == "/completion" {
         return Ok(json!({"content": text, "stop": true}).to_string());
     }
-    Ok(json!({
-        "choices": [{"message": message}],
+    let input_tokens = usage["input_tokens"].as_u64().unwrap_or(0);
+    let cache_read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
+    let cache_write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+    let mut choice = json!({"message": message});
+    if let Some(stop_reason) = parsed["stop_reason"].as_str() {
+        choice["finish_reason"] = json!(normalize_finish_reason("anthropic", stop_reason));
+    }
+    let mut body = json!({
+        "choices": [choice],
         "usage": {
-            "prompt_tokens": usage["input_tokens"].as_u64().unwrap_or(0),
+            "prompt_tokens": input_tokens + cache_read + cache_write,
             "completion_tokens": usage["output_tokens"].as_u64().unwrap_or(0),
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_write,
         }
-    })
-    .to_string())
+    });
+    if let Some(id) = parsed["id"].as_str() {
+        body["id"] = json!(id);
+    }
+    if let Some(model) = parsed["model"].as_str() {
+        body["model"] = json!(model);
+    }
+    Ok(body.to_string())
 }
 
 fn gemini_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, String> {
@@ -2071,14 +2111,22 @@ fn gemini_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, 
     if !tool_calls.is_empty() {
         message["tool_calls"] = json!(tool_calls);
     }
-    Ok(json!({
-        "choices": [{"message": message}],
+    let mut choice = json!({"message": message});
+    if let Some(finish) = parsed["candidates"][0]["finishReason"].as_str() {
+        choice["finish_reason"] = json!(normalize_finish_reason("gemini", finish));
+    }
+    let mut body = json!({
+        "choices": [choice],
         "usage": {
             "prompt_tokens": usage["promptTokenCount"].as_u64().unwrap_or(0),
             "completion_tokens": usage["candidatesTokenCount"].as_u64().unwrap_or(0),
+            "cache_read_input_tokens": usage["cachedContentTokenCount"].as_u64().unwrap_or(0),
         }
-    })
-    .to_string())
+    });
+    if let Some(model) = parsed["modelVersion"].as_str() {
+        body["model"] = json!(model);
+    }
+    Ok(body.to_string())
 }
 
 /// Ephemeral keys in /run/harness/llm (from fw_cfg) take precedence over the
