@@ -4271,7 +4271,17 @@ fn sanitize_span(span: Value) -> Value {
         "duration_ns",
     ] {
         if let Some(value) = span.get(key) {
-            out.insert(key.to_string(), value.clone());
+            if key == "status" {
+                // Keep only the code: `status.message` may carry provider error
+                // text (URLs/key placeholders) that must not reach the browser.
+                let mut status = serde_json::Map::new();
+                if let Some(code) = value.get("code") {
+                    status.insert("code".to_string(), code.clone());
+                }
+                out.insert(key.to_string(), Value::Object(status));
+            } else {
+                out.insert(key.to_string(), value.clone());
+            }
         }
     }
     let mut attrs = serde_json::Map::new();

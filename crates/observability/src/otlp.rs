@@ -101,6 +101,33 @@ impl OtlpHttp {
     }
 }
 
+/// Bounded background OTLP poster. Producers drop payloads when the queue is
+/// full instead of blocking the agent loop on a network round-trip.
+pub struct OtlpHttpSender {
+    tx: std::sync::mpsc::SyncSender<(String, String)>,
+}
+
+impl OtlpHttpSender {
+    pub fn spawn(http: OtlpHttp) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(String, String)>(256);
+        std::thread::spawn(move || {
+            for (path, body) in rx {
+                let Ok(value) = serde_json::from_str::<Value>(&body) else {
+                    continue;
+                };
+                let _ = http.post(&path, &value);
+            }
+        });
+        Self { tx }
+    }
+
+    pub fn send(&self, path: &str, body: &Value) {
+        if let Ok(body) = serde_json::to_string(body) {
+            let _ = self.tx.try_send((path.to_string(), body));
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct OtlpExporter {
     http: OtlpHttp,

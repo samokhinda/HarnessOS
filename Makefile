@@ -105,6 +105,10 @@ check-vendors:
 test:
 	cargo test --workspace
 
+# Lightweight GenAI semconv conformance gate (no OS boot required).
+otel-semconv-check:
+	python3 tests/otel/semconv_check.py tests/otel/fixtures/sample_spans.json
+
 fmt:
 	cargo fmt --all
 

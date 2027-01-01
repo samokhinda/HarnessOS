@@ -1531,7 +1531,7 @@ impl Agent {
     fn memory_agent_name(&self) -> String {
         self.agent_name()
             .or_else(|| std::env::var("HARNESS_AGENT_ID").ok())
-            .unwrap_or_else(|| "assistant".to_string())
+            .unwrap_or_else(|| "unknown".to_string())
     }
 
     /// Track an `agent.call` delegation as a local goal in this session's

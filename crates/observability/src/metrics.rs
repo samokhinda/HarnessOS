@@ -5,7 +5,7 @@
 //! `/v1/metrics` for external collectors. It is deliberately small: counters
 //! and histograms are aggregated in memory and flushed best-effort.
 
-use crate::otlp::OtlpHttp;
+use crate::otlp::{OtlpHttp, OtlpHttpSender};
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -35,7 +35,7 @@ pub struct Metric {
 pub struct MetricsWriter {
     file: Option<Arc<Mutex<std::fs::File>>>,
     metrics: Arc<Mutex<Vec<Metric>>>,
-    exporter: Option<Arc<OtlpHttp>>,
+    exporter: Option<Arc<OtlpHttpSender>>,
     resource: Value,
     scope: Value,
     schema_url: String,
@@ -72,7 +72,7 @@ impl MetricsWriter {
     }
 
     pub fn with_otlp(mut self, exporter: OtlpHttp) -> Self {
-        self.exporter = Some(Arc::new(exporter));
+        self.exporter = Some(Arc::new(OtlpHttpSender::spawn(exporter)));
         self
     }
 
@@ -138,7 +138,7 @@ impl MetricsWriter {
         }
         if let Some(exporter) = &self.exporter {
             let snapshot = metrics.clone();
-            let _ = exporter.post("/v1/metrics", &payload(self, &snapshot));
+            exporter.send("/v1/metrics", &payload(self, &snapshot));
         }
         metrics.clear();
     }
@@ -292,14 +292,18 @@ mod tests {
 
     #[test]
     fn posts_metrics_to_mock_collector() {
+        use std::sync::atomic::{AtomicBool, Ordering};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        let received = Arc::new(AtomicBool::new(false));
+        let received_server = Arc::clone(&received);
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             use std::io::Read;
             let mut buf = Vec::new();
             let _ = stream.read_to_end(&mut buf);
             let text = String::from_utf8_lossy(&buf);
+            received_server.store(true, Ordering::SeqCst);
             let status = if text.contains("resourceMetrics") {
                 "200 OK"
             } else {
@@ -323,6 +327,16 @@ mod tests {
             Map::new(),
         );
         writer.flush();
+        for _ in 0..200 {
+            if received.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            received.load(Ordering::SeqCst),
+            "async exporter never posted"
+        );
         server.join().unwrap();
     }
 }

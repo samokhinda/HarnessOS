@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod otlp;
-pub use otlp::{OtlpExporter, OtlpHttp};
+pub use otlp::{OtlpExporter, OtlpHttp, OtlpHttpSender};
 
 pub mod logs;
 pub mod metrics;
