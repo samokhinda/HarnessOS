@@ -941,6 +941,7 @@ pub struct Agent {
     tool_scopes: Mutex<ToolScopeState>,
     tool_scopes_path: PathBuf,
     base_cache: Mutex<Option<BaseCache>>,
+    provider_cache: Mutex<HashMap<String, String>>,
     pinned: Vec<String>,
     ui_agent: bool,
     audit: AuditSink,
@@ -1299,6 +1300,7 @@ impl Agent {
             tool_scopes: Mutex::new(tool_scopes),
             tool_scopes_path,
             base_cache: Mutex::new(None),
+            provider_cache: Mutex::new(HashMap::new()),
             pinned,
             ui_agent,
             audit,
@@ -3391,7 +3393,7 @@ impl Agent {
         attrs.insert("gen_ai.operation.name".to_string(), json!("chat"));
         attrs.insert(
             "gen_ai.provider.name".to_string(),
-            json!(profile_provider_name(profile)),
+            json!(self.profile_provider(profile)),
         );
         attrs.insert("gen_ai.request.model".to_string(), json!(model));
         let mut span = obs.start(&new_trace_id(), None, &format!("chat {model}"), attrs);
@@ -5308,6 +5310,27 @@ impl Agent {
             .filter(|description| !description.is_empty())
     }
 
+    /// Cached `gen_ai.provider.name` mapping. Profiles are fixed for the
+    /// lifetime of an agent, so `/etc/llmgw.json` is read once per profile
+    /// instead of on every chat step.
+    fn profile_provider(&self, profile: &str) -> String {
+        if let Some(cached) = self
+            .provider_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(profile)
+            .cloned()
+        {
+            return cached;
+        }
+        let provider = profile_provider_name(profile);
+        self.provider_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(profile.to_string(), provider.clone());
+        provider
+    }
+
     /// Emit one WARN-severity OTel log record for a logical operation failure,
     /// correlated to the owning trace/span. Callers pass the exception event
     /// `name` (also used as the log record name), the human-readable error text
@@ -5658,7 +5681,7 @@ impl Agent {
                     split_server_addr(&self.llm_addr)
                 }
             };
-            let provider_name = profile_provider_name(profile);
+            let provider_name = self.profile_provider(profile);
             let mut model_span = match (&self.obs, step_span.as_ref()) {
                 (Some(obs), Some(parent)) => {
                     let mut attrs = self.span_attrs(&session, step);
