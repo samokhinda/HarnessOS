@@ -136,7 +136,7 @@ pub struct SpanWriter {
     resource: Value,
     scope: Value,
     schema_url: String,
-    exporter: Option<Arc<OtlpExporter>>,
+    exporter: Option<Arc<OtlpHttpSender>>,
 }
 
 pub struct Span {
@@ -155,7 +155,7 @@ pub struct Span {
     resource: Value,
     scope: Value,
     schema_url: String,
-    exporter: Option<Arc<OtlpExporter>>,
+    exporter: Option<Arc<OtlpHttpSender>>,
     ended: bool,
 }
 
@@ -199,7 +199,7 @@ impl SpanWriter {
         exporter: OtlpExporter,
     ) -> Result<Self, String> {
         let mut writer = Self::open(path)?;
-        writer.exporter = Some(Arc::new(exporter));
+        writer.exporter = Some(Arc::new(OtlpHttpSender::spawn(exporter.into_http())));
         Ok(writer)
     }
 
@@ -348,7 +348,10 @@ impl Span {
             let _ = writeln!(file, "{record}");
         }
         if let Some(exporter) = &self.exporter {
-            let _ = exporter.export(std::slice::from_ref(&record));
+            exporter.send(
+                "/v1/traces",
+                &otlp::traces_payload(std::slice::from_ref(&record)),
+            );
         }
     }
 }

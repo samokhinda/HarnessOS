@@ -150,11 +150,15 @@ impl OtlpExporter {
         if spans.is_empty() {
             return Ok(());
         }
-        self.http.post("", &payload(spans))
+        self.http.post("", &traces_payload(spans))
+    }
+
+    pub fn into_http(self) -> OtlpHttp {
+        self.http
     }
 }
 
-fn payload(spans: &[Value]) -> Value {
+pub fn traces_payload(spans: &[Value]) -> Value {
     let first = spans.first();
     let resource = first
         .and_then(|span| span.get("resource"))

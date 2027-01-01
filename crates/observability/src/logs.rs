@@ -3,7 +3,7 @@
 //! GenAI exception events are recorded here as OTel log records with WARN
 //! severity and trace/span correlation. Content is not captured by default.
 
-use crate::otlp::OtlpHttp;
+use crate::otlp::{OtlpHttp, OtlpHttpSender};
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -26,7 +26,7 @@ pub struct LogRecord {
 #[derive(Clone)]
 pub struct LogWriter {
     file: Option<Arc<Mutex<std::fs::File>>>,
-    exporter: Option<Arc<OtlpHttp>>,
+    exporter: Option<Arc<OtlpHttpSender>>,
     resource: Value,
     scope: Value,
     schema_url: String,
@@ -62,7 +62,7 @@ impl LogWriter {
     }
 
     pub fn with_otlp(mut self, exporter: OtlpHttp) -> Self {
-        self.exporter = Some(Arc::new(exporter));
+        self.exporter = Some(Arc::new(OtlpHttpSender::spawn(exporter)));
         self
     }
 
@@ -74,7 +74,7 @@ impl LogWriter {
         }
         if let Some(exporter) = &self.exporter {
             let payload = self.payload(&[record]);
-            let _ = exporter.post("/v1/logs", &payload);
+            exporter.send("/v1/logs", &payload);
         }
     }
 
