@@ -165,6 +165,20 @@ harnessctl eval --limit 3
 
 The log `/var/lib/harness/audit.jsonl` is append-only JSONL with a hash chain. `stop`/`start` manage services without restarting `harnessd`.
 
+## Observability / OpenTelemetry
+
+HarnessOS emits OpenTelemetry GenAI spans, metrics and exception events following
+the [GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai)
+(pinned to `v0.1.0`). Traces are written locally as JSONL (`otel.jsonl` per agent)
+and can be exported to a loopback OTLP collector via `HARNESS_OTEL_OTLP_ENDPOINT`
+(`/v1/traces`); metrics and logs use `HARNESS_OTEL_OTLP_METRICS_ENDPOINT` and
+`HARNESS_OTEL_OTLP_LOGS_ENDPOINT` respectively. Content capture is off by default
+and is controlled by `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT`
+(`NO_CONTENT`, `SPAN_ONLY`, `EVENT_ONLY`, `SPAN_AND_EVENT`).
+
+See [docs/observability.md](docs/observability.md) for the operation/attribute/metric
+mapping, environment variables and limitations.
+
 ## Build and release
 
 ```bash

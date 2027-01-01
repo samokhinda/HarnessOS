@@ -73,7 +73,8 @@ def main():
         root = next(span for span in data["spans"] if span["name"].startswith("invoke_agent"))
         assert root["attributes"]["gen_ai.operation.name"] == "invoke_agent"
         assert root["attributes"]["gen_ai.conversation.id"] == session
-        assert root["attributes"]["gen_ai.agent.id"]
+        assert root["attributes"]["harness.agent.id"]
+        assert root["attributes"].get("gen_ai.agent.invocation.root") is True
         model = next(span for span in data["spans"] if span["name"].startswith("chat "))
         assert model["attributes"]["gen_ai.operation.name"] == "chat"
         assert model["attributes"]["gen_ai.request.model"]

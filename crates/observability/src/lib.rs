@@ -14,7 +14,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod otlp;
-pub use otlp::OtlpExporter;
+pub use otlp::{OtlpExporter, OtlpHttp};
+
+pub mod logs;
+pub mod metrics;
+pub mod semconv;
 
 static SPAN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -73,6 +77,19 @@ impl Default for Resource {
             "service.version".to_string(),
             json!(env!("CARGO_PKG_VERSION")),
         );
+        attributes.insert(
+            "service.instance.id".to_string(),
+            json!(std::process::id().to_string()),
+        );
+        attributes.insert(
+            "telemetry.sdk.name".to_string(),
+            json!("harnessos.observability"),
+        );
+        attributes.insert("telemetry.sdk.language".to_string(), json!("rust"));
+        attributes.insert(
+            "telemetry.sdk.version".to_string(),
+            json!(env!("CARGO_PKG_VERSION")),
+        );
         Self { attributes }
     }
 }
@@ -91,7 +108,7 @@ impl Default for InstrumentationScope {
             name: "harnessos.observability".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             schema_url: std::env::var("OTEL_SCHEMA_URL")
-                .unwrap_or_else(|_| "https://opentelemetry.io/schemas/1.45.0".to_string()),
+                .unwrap_or_else(|_| semconv::SCHEMA_URL.to_string()),
         }
     }
 }
@@ -351,6 +368,19 @@ pub fn trace_id_for_session(session: &str) -> String {
 
 pub fn trace_id_for_agent(agent: &str) -> String {
     let digest = Sha256::digest(format!("harness-agent:{agent}").as_bytes());
+    hex(&digest[..16])
+}
+
+/// A fresh, non-deterministic trace id for one operation/request.
+///
+/// Session-scoped tracing must use this rather than `trace_id_for_session`,
+/// otherwise several independent runs in one conversation share a single
+/// trace with multiple root spans. `gen_ai.conversation.id` carries the
+/// conversation correlation instead.
+pub fn new_trace_id() -> String {
+    let counter = SPAN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = now_unix_nano();
+    let digest = Sha256::digest(format!("{nanos}:{counter}:{}", std::process::id()).as_bytes());
     hex(&digest[..16])
 }
 

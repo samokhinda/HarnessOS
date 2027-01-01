@@ -1992,14 +1992,29 @@ fn anthropic_request(profile: &Profile, path: &str, body: &[u8]) -> Result<Strin
     if path == "/completion" {
         return Ok(json!({"content": text, "stop": true}).to_string());
     }
-    Ok(json!({
-        "choices": [{"message": message}],
+    let input_tokens = usage["input_tokens"].as_u64().unwrap_or(0);
+    let cache_read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
+    let cache_write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+    let mut choice = json!({"message": message});
+    if let Some(stop_reason) = parsed["stop_reason"].as_str() {
+        choice["finish_reason"] = json!(stop_reason);
+    }
+    let mut body = json!({
+        "choices": [choice],
         "usage": {
-            "prompt_tokens": usage["input_tokens"].as_u64().unwrap_or(0),
+            "prompt_tokens": input_tokens + cache_read + cache_write,
             "completion_tokens": usage["output_tokens"].as_u64().unwrap_or(0),
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_write,
         }
-    })
-    .to_string())
+    });
+    if let Some(id) = parsed["id"].as_str() {
+        body["id"] = json!(id);
+    }
+    if let Some(model) = parsed["model"].as_str() {
+        body["model"] = json!(model);
+    }
+    Ok(body.to_string())
 }
 
 fn gemini_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, String> {
@@ -2071,14 +2086,22 @@ fn gemini_request(profile: &Profile, path: &str, body: &[u8]) -> Result<String, 
     if !tool_calls.is_empty() {
         message["tool_calls"] = json!(tool_calls);
     }
-    Ok(json!({
-        "choices": [{"message": message}],
+    let mut choice = json!({"message": message});
+    if let Some(finish) = parsed["candidates"][0]["finishReason"].as_str() {
+        choice["finish_reason"] = json!(finish);
+    }
+    let mut body = json!({
+        "choices": [choice],
         "usage": {
             "prompt_tokens": usage["promptTokenCount"].as_u64().unwrap_or(0),
             "completion_tokens": usage["candidatesTokenCount"].as_u64().unwrap_or(0),
+            "cache_read_input_tokens": usage["cachedContentTokenCount"].as_u64().unwrap_or(0),
         }
-    })
-    .to_string())
+    });
+    if let Some(model) = parsed["modelVersion"].as_str() {
+        body["model"] = json!(model);
+    }
+    Ok(body.to_string())
 }
 
 /// Ephemeral keys in /run/harness/llm (from fw_cfg) take precedence over the

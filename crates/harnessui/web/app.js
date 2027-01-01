@@ -4354,7 +4354,7 @@ function renderTraces(data){
       const label=span.name+(a['harness.tool.name']?' · '+a['harness.tool.name']:'')+(a['harness.step']!=null?I18N.t(' · шаг ')+a['harness.step']:'');
       summary.append(el('span','',label));
       const facts=[spanMs(span)+' ms'];
-      if(a['gen_ai.request.model'])facts.push(a['gen_ai.system']||'model');
+      if(a['gen_ai.request.model'])facts.push(a['gen_ai.provider.name']||'model');
       if(a['harness.tool.ok']===false)facts.push(I18N.t('ошибка'));
       if(span.name==='approval.wait'&&spanMs(span)>0)facts.push(I18N.t('ожидание'));
       summary.append(' ',el('span','pill'+(spanOk(span)?'':' err'),facts.join(' · ')));

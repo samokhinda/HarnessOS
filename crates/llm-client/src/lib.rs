@@ -144,6 +144,17 @@ pub struct ChatReply {
     /// Hidden reasoning returned by thinking-capable providers (DeepSeek).
     /// It must be passed back on assistant tool-call messages.
     pub reasoning: String,
+    /// Provider-assigned response/completion id (`gen_ai.response.id`).
+    pub response_id: Option<String>,
+    /// Model name returned by the provider (`gen_ai.response.model`).
+    pub response_model: Option<String>,
+    /// Stop reasons aligned with the provider's choices/candidates
+    /// (`gen_ai.response.finish_reasons`).
+    pub finish_reasons: Vec<String>,
+    /// Full-response cache indicator (`gen_ai.response.cached`).
+    pub cached: bool,
+    /// Provider-reported service tier (`gen_ai.response.service_tier`).
+    pub service_tier: Option<String>,
 }
 
 /// Normalize provider-specific cache usage into (read, write, uncached).
@@ -776,6 +787,21 @@ fn chat_with_deadline(
         .or_else(|| message["reasoning"].as_str())
         .unwrap_or("")
         .to_string();
+    let response_id = value["id"].as_str().map(str::to_string);
+    let response_model = value["model"].as_str().map(str::to_string);
+    let finish_reasons = value["choices"]
+        .as_array()
+        .map(|choices| {
+            choices
+                .iter()
+                .filter_map(|choice| choice["finish_reason"].as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let service_tier = value["service_tier"]
+        .as_str()
+        .or_else(|| value["usage"]["service_tier"].as_str())
+        .map(str::to_string);
     if should_cancel.is_some_and(|cancel| cancel()) {
         return Err("cancelled".to_string());
     }
@@ -788,6 +814,11 @@ fn chat_with_deadline(
         cache_write_tokens,
         uncached_input_tokens,
         reasoning,
+        response_id,
+        response_model,
+        finish_reasons,
+        cached: false,
+        service_tier,
     })
 }
 
@@ -1075,6 +1106,10 @@ fn chat_stream_impl(
     let mut tokens_in = 0u64;
     let mut tokens_out = 0u64;
     let mut usage_value = Value::Null;
+    let mut response_id: Option<String> = None;
+    let mut response_model: Option<String> = None;
+    let mut service_tier: Option<String> = None;
+    let mut finish_reasons: Vec<String> = Vec::new();
     let mut tool_acc: std::collections::BTreeMap<u64, (String, String, String)> =
         std::collections::BTreeMap::new();
     for line in text.lines() {
@@ -1088,6 +1123,27 @@ fn chat_stream_impl(
         let Ok(value) = serde_json::from_str::<Value>(data) else {
             continue;
         };
+        if response_id.is_none() {
+            response_id = value["id"].as_str().map(str::to_string);
+        }
+        if response_model.is_none() {
+            response_model = value["model"].as_str().map(str::to_string);
+        }
+        if service_tier.is_none() {
+            service_tier = value["service_tier"]
+                .as_str()
+                .or_else(|| value["usage"]["service_tier"].as_str())
+                .map(str::to_string);
+        }
+        if let Some(choices) = value["choices"].as_array() {
+            for choice in choices {
+                if let Some(reason) = choice["finish_reason"].as_str() {
+                    if !reason.is_empty() && !finish_reasons.contains(&reason.to_string()) {
+                        finish_reasons.push(reason.to_string());
+                    }
+                }
+            }
+        }
         let delta = &value["choices"][0]["delta"];
         if let Some(reasoning) = delta["reasoning_content"]
             .as_str()
@@ -1165,6 +1221,11 @@ fn chat_stream_impl(
         cache_write_tokens,
         uncached_input_tokens,
         reasoning: reasoning_content,
+        response_id,
+        response_model,
+        finish_reasons,
+        cached: false,
+        service_tier,
     })
 }
 
