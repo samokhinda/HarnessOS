@@ -4,9 +4,10 @@ harnessos_version = "1.12.6-beta.1"
 # Observability contract (A0/O0): GenAI semantic conventions are Development,
 # so pin the upstream specification revision instead of a moving branch.
 otel_semconv_version = "1.45.0"
-otel_genai_semconv_ref = "398396e1b3244aeb1792a29eb64fef25b5339acb"
-otel_genai_semconv_url = "https://github.com/open-telemetry/semantic-conventions-genai/tree/398396e1b3244aeb1792a29eb64fef25b5339acb"
+otel_genai_semconv_ref = "d0e74ba6c48bcc4ded473b1828a8212f06b23753"
+otel_genai_semconv_url = "https://github.com/open-telemetry/semantic-conventions-genai/tree/d0e74ba6c48bcc4ded473b1828a8212f06b23753"
 otel_schema_url = "https://opentelemetry.io/schemas/1.45.0"
+otel_genai_schema_url = "https://opentelemetry.io/schemas/semconv-genai-dev/0.1.0-dev"
 
 # Pinned component versions for reproducible HarnessOS builds.
 # Update together: scripts verify these hashes before building.
