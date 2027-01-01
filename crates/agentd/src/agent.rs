@@ -3514,7 +3514,7 @@ impl Agent {
         };
         let duration_ms = call_start.elapsed().as_millis() as u64;
         if let Some(span) = span {
-            span.end_with([
+            let mut attrs = vec![
                 (
                     "gen_ai.usage.input_tokens".to_string(),
                     json!(reply.tokens_in),
@@ -3523,7 +3523,24 @@ impl Agent {
                     "gen_ai.usage.output_tokens".to_string(),
                     json!(reply.tokens_out),
                 ),
-            ]);
+            ];
+            if let Some(response_id) = reply.response_id.as_deref().filter(|id| !id.is_empty()) {
+                attrs.push(("gen_ai.response.id".to_string(), json!(response_id)));
+            }
+            if let Some(response_model) = reply
+                .response_model
+                .as_deref()
+                .filter(|model| !model.is_empty())
+            {
+                attrs.push(("gen_ai.response.model".to_string(), json!(response_model)));
+            }
+            if !reply.finish_reasons.is_empty() {
+                attrs.push((
+                    "gen_ai.response.finish_reasons".to_string(),
+                    json!(reply.finish_reasons),
+                ));
+            }
+            span.end_with(attrs);
         }
         self.record_inference_metrics(
             "local",
@@ -3831,7 +3848,7 @@ impl Agent {
         };
         let duration_ms = call_start.elapsed().as_millis() as u64;
         if let Some(span) = span {
-            span.end_with([
+            let mut attrs = vec![
                 (
                     "gen_ai.usage.input_tokens".to_string(),
                     json!(reply.tokens_in),
@@ -3840,7 +3857,24 @@ impl Agent {
                     "gen_ai.usage.output_tokens".to_string(),
                     json!(reply.tokens_out),
                 ),
-            ]);
+            ];
+            if let Some(response_id) = reply.response_id.as_deref().filter(|id| !id.is_empty()) {
+                attrs.push(("gen_ai.response.id".to_string(), json!(response_id)));
+            }
+            if let Some(response_model) = reply
+                .response_model
+                .as_deref()
+                .filter(|model| !model.is_empty())
+            {
+                attrs.push(("gen_ai.response.model".to_string(), json!(response_model)));
+            }
+            if !reply.finish_reasons.is_empty() {
+                attrs.push((
+                    "gen_ai.response.finish_reasons".to_string(),
+                    json!(reply.finish_reasons),
+                ));
+            }
+            span.end_with(attrs);
         }
         self.record_inference_metrics(
             profile,
@@ -5681,6 +5715,7 @@ impl Agent {
                 effort: effort.as_deref(),
             };
             let streaming = progress.is_some();
+            let mut final_streaming = streaming;
             let (server_address, server_port) = {
                 let (addr, port) = profile_server_addr(profile);
                 if addr.is_some() {
@@ -5701,9 +5736,6 @@ impl Agent {
                         json!(MAX_TOKENS_PER_STEP),
                     );
                     attrs.insert("gen_ai.request.temperature".to_string(), json!(0.0));
-                    if streaming {
-                        attrs.insert("gen_ai.request.stream".to_string(), json!(true));
-                    }
                     if let Some(effort) = effort.as_deref().filter(|effort| !effort.is_empty()) {
                         attrs.insert("gen_ai.request.reasoning.level".to_string(), json!(effort));
                     }
@@ -5828,6 +5860,7 @@ impl Agent {
                         }
                         eprintln!("agentd: stream failed, falling back: {err}");
                         let _ = callback;
+                        final_streaming = false;
                         call_start = Instant::now();
                         first_chunk.set(None);
                         harnessos_llm::chat_with_tools_context_cancel(
@@ -5873,7 +5906,11 @@ impl Agent {
                     if let Some(mut span) = model_span.take() {
                         span.set_status(StatusCode::Error);
                         span.set_status_message(err.clone());
-                        span.end_with([("error.type".to_string(), json!(error_type))]);
+                        let mut end_attrs = vec![("error.type".to_string(), json!(error_type))];
+                        if final_streaming {
+                            end_attrs.push(("gen_ai.request.stream".to_string(), json!(true)));
+                        }
+                        span.end_with(end_attrs);
                     }
                     self.record_inference_metrics(
                         &provider_name,
@@ -5955,10 +5992,16 @@ impl Agent {
             if let Some(span) = model_span.take() {
                 let mut end_attrs: Vec<(String, Value)> =
                     vec![("harness.model.ok".to_string(), json!(true))];
+                if final_streaming {
+                    end_attrs.push(("gen_ai.request.stream".to_string(), json!(true)));
+                }
                 if self.capture_content.capture_spans() {
                     end_attrs.push((
                         "gen_ai.output.messages".to_string(),
-                        json!([{ "role": "assistant", "content": reply.content }]),
+                        json!([{
+                            "role": "assistant",
+                            "parts": [{ "type": "text", "content": reply.content }],
+                        }]),
                     ));
                 }
                 if reply.cached {
@@ -6030,7 +6073,10 @@ impl Agent {
                         attrs.insert("gen_ai.input.messages".to_string(), request_json.clone());
                         attrs.insert(
                             "gen_ai.output.messages".to_string(),
-                            json!([{ "role": "assistant", "content": reply.content }]),
+                            json!([{
+                                "role": "assistant",
+                                "parts": [{ "type": "text", "content": reply.content }],
+                            }]),
                         );
                         logs.emit(LogRecord {
                             time_unix_nano: harnessos_observability::now_unix_nano(),
@@ -8285,7 +8331,12 @@ fn messages_json(messages: &[ChatMessage]) -> Value {
     Value::Array(
         messages
             .iter()
-            .map(|message| json!({ "role": message.role, "content": message.content }))
+            .map(|message| {
+                json!({
+                    "role": message.role,
+                    "parts": [{ "type": "text", "content": message.content }],
+                })
+            })
             .collect(),
     )
 }
