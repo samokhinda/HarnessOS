@@ -8061,6 +8061,10 @@ impl Agent {
                         semconv::ATTR_PROCESS_EXECUTABLE_NAME.to_string(),
                         json!("bash"),
                     ));
+                    attrs.push((
+                        semconv::ATTR_PROCESS_EXECUTABLE_PATH.to_string(),
+                        json!("/bin/bash"),
+                    ));
                     if let Some(code) = Self::parse_exit_code(text) {
                         attrs.push((semconv::ATTR_PROCESS_EXIT_CODE.to_string(), json!(code)));
                     }
@@ -11294,6 +11298,7 @@ mod tests {
         let span: Value = serde_json::from_str(lines.trim()).expect("span");
         assert_eq!(span["name"], "execute_tool bash");
         assert_eq!(span["attributes"]["process.executable.name"], "bash");
+        assert_eq!(span["attributes"]["process.executable.path"], "/bin/bash");
         assert_eq!(span["attributes"]["process.exit.code"], 7);
         let _ = std::fs::remove_file(log);
     }
