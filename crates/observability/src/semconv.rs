@@ -56,6 +56,9 @@ pub const ATTR_TRANSFER_TARGET_NAME: &str = "gen_ai.transfer.target.name";
 pub const ATTR_ERROR_TYPE: &str = "error.type";
 pub const ATTR_SERVER_ADDRESS: &str = "server.address";
 pub const ATTR_SERVER_PORT: &str = "server.port";
+pub const ATTR_PROCESS_EXECUTABLE_NAME: &str = "process.executable.name";
+pub const ATTR_PROCESS_EXECUTABLE_PATH: &str = "process.executable.path";
+pub const ATTR_PROCESS_EXIT_CODE: &str = "process.exit.code";
 
 /// Well-known `gen_ai.provider.name` values.
 pub const PROVIDER_DEEPSEEK: &str = "deepseek";

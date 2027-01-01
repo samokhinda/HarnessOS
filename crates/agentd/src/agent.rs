@@ -5291,6 +5291,14 @@ impl Agent {
         }
     }
 
+    /// Parse the `[exit code: N]` marker appended by `toold` shell tools.
+    fn parse_exit_code(text: &str) -> Option<i64> {
+        let marker = "[exit code: ";
+        let start = text.rfind(marker)? + marker.len();
+        let end = text[start..].find(']')? + start;
+        text[start..end].trim().parse::<i64>().ok()
+    }
+
     fn auto_approves_app_define(&self) -> bool {
         app_manager_auto_approves(self.agent_id.as_deref(), "agent.define")
     }
@@ -8001,6 +8009,16 @@ impl Agent {
                         json!(text.chars().count()),
                     ),
                 ];
+                // `gen_ai.execute_tool.command` refinement for the shell tool.
+                if name == "bash" {
+                    attrs.push((
+                        semconv::ATTR_PROCESS_EXECUTABLE_NAME.to_string(),
+                        json!("bash"),
+                    ));
+                    if let Some(code) = Self::parse_exit_code(text) {
+                        attrs.push((semconv::ATTR_PROCESS_EXIT_CODE.to_string(), json!(code)));
+                    }
+                }
                 if let Some(index) = text.rfind("\n[full output: ") {
                     let marker = &text[index + 1..];
                     if let Some(rest) = marker.strip_prefix("[full output: ") {
@@ -11222,6 +11240,36 @@ mod tests {
         assert_eq!(span["attributes"]["gen_ai.tool.name"], "calc");
         assert_eq!(span["attributes"]["harness.tool.name"], "calc");
         assert_eq!(span["attributes"]["harness.tool.ok"], true);
+        let _ = std::fs::remove_file(log);
+    }
+
+    #[test]
+    fn command_tool_span_records_exit_code() {
+        let toold = MockToold::start("[exit code: 7]");
+        let mut agent = test_agent(
+            base_config(),
+            "127.0.0.1:1".to_string(),
+            toold.socket.clone(),
+        );
+        let log = temp_path("otel", "jsonl");
+        agent.obs = Some(SpanWriter::open(&log).expect("otel"));
+        let session = agent.store().create_session("test-model").expect("session");
+        let _ = agent
+            .run_tool(
+                &session,
+                &trace_id_for_session(&session),
+                "bash",
+                &json!({"command":"exit 7"}),
+                None,
+                None,
+            )
+            .expect("tool");
+        toold.join();
+        let lines = std::fs::read_to_string(&log).expect("otel log");
+        let span: Value = serde_json::from_str(lines.trim()).expect("span");
+        assert_eq!(span["name"], "execute_tool bash");
+        assert_eq!(span["attributes"]["process.executable.name"], "bash");
+        assert_eq!(span["attributes"]["process.exit.code"], 7);
         let _ = std::fs::remove_file(log);
     }
 
