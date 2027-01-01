@@ -155,7 +155,46 @@ fn metric_to_json(metric: &Metric) -> Value {
     })
 }
 
+#[derive(Clone)]
+struct AggregatedMetric {
+    name: String,
+    unit: String,
+    kind: MetricKind,
+    attributes: Map<String, Value>,
+    count: u64,
+    sum: f64,
+    start_time: u128,
+    end_time: u128,
+}
+
 fn payload(writer: &MetricsWriter, metrics: &[Metric]) -> Value {
+    let mut groups: std::collections::BTreeMap<String, AggregatedMetric> =
+        std::collections::BTreeMap::new();
+    for metric in metrics {
+        let kind_marker = if metric.kind == MetricKind::Counter {
+            "counter"
+        } else {
+            "histogram"
+        };
+        let attr_key =
+            serde_json::to_string(&metric.attributes).unwrap_or_else(|_| "{}".to_string());
+        let key = format!("{}|{}|{kind_marker}|{attr_key}", metric.name, metric.unit);
+        let entry = groups.entry(key).or_insert_with(|| AggregatedMetric {
+            name: metric.name.clone(),
+            unit: metric.unit.clone(),
+            kind: metric.kind,
+            attributes: metric.attributes.clone(),
+            count: 0,
+            sum: 0.0,
+            start_time: metric.time_unix_nano,
+            end_time: metric.time_unix_nano,
+        });
+        entry.count += 1;
+        entry.sum += metric.value;
+        entry.start_time = entry.start_time.min(metric.time_unix_nano);
+        entry.end_time = entry.end_time.max(metric.time_unix_nano);
+    }
+
     let scope_value = writer.scope.clone();
     let schema_url = writer.schema_url.clone();
     let resource_attributes = otlp_attributes(&writer.resource);
@@ -166,29 +205,29 @@ fn payload(writer: &MetricsWriter, metrics: &[Metric]) -> Value {
             "scopeMetrics": [{
                 "scope": scope_value,
                 "schemaUrl": schema_url,
-                "metrics": metrics.iter().map(otlp_metric).collect::<Vec<_>>(),
+                "metrics": groups
+                    .values()
+                    .map(otlp_grouped_metric)
+                    .collect::<Vec<_>>(),
             }]
         }]
     })
 }
 
-fn otlp_metric(metric: &Metric) -> Value {
+fn otlp_grouped_metric(metric: &AggregatedMetric) -> Value {
     let attributes = otlp_attributes(&Value::Object(metric.attributes.clone()));
-    let data_point = |sum: Value, count: u64| {
-        json!({
-            "attributes": attributes,
-            "startTimeUnixNano": metric.time_unix_nano.to_string(),
-            "timeUnixNano": metric.time_unix_nano.to_string(),
-            "sum": sum,
-            "count": count.to_string(),
-        })
-    };
+    let count = metric.count.to_string();
     match metric.kind {
         MetricKind::Counter => json!({
             "name": metric.name,
             "unit": metric.unit,
             "sum": {
-                "dataPoints": [data_point(json!(metric.value), 1)],
+                "dataPoints": [{
+                    "attributes": attributes,
+                    "startTimeUnixNano": metric.start_time.to_string(),
+                    "timeUnixNano": metric.end_time.to_string(),
+                    "asDouble": metric.sum,
+                }],
                 "aggregationTemporality": 2,
                 "isMonotonic": true,
             }
@@ -199,11 +238,11 @@ fn otlp_metric(metric: &Metric) -> Value {
             "histogram": {
                 "dataPoints": [{
                     "attributes": attributes,
-                    "startTimeUnixNano": metric.time_unix_nano.to_string(),
-                    "timeUnixNano": metric.time_unix_nano.to_string(),
-                    "count": 1u64.to_string(),
-                    "sum": metric.value,
-                    "bucketCounts": [1u64.to_string()],
+                    "startTimeUnixNano": metric.start_time.to_string(),
+                    "timeUnixNano": metric.end_time.to_string(),
+                    "count": count,
+                    "sum": metric.sum,
+                    "bucketCounts": [count],
                     "explicitBounds": DEFAULT_HISTOGRAM_BOUNDARIES,
                 }],
                 "aggregationTemporality": 2,
