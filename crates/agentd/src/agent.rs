@@ -5282,6 +5282,8 @@ impl Agent {
             harnessos_toolhub::codes::NET_HOST_DENIED
         } else if message.contains("timed out") {
             harnessos_toolhub::codes::TOOL_TIMEOUT
+        } else if message.contains("[is_error]") || message.contains("is_error") {
+            "_OTHER"
         } else {
             harnessos_toolhub::codes::TOOL_UNAVAILABLE
         }
