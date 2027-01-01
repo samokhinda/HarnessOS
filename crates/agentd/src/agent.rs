@@ -8512,36 +8512,10 @@ fn context_overflow_error(error: &str) -> bool {
 /// GenAI semconv wants a small, stable set of error values rather than a
 /// single catch-all; unrecognized errors fall back to `_OTHER`.
 fn model_error_type(error: &str) -> &'static str {
-    let lower = error.to_lowercase();
-    if lower.contains("cancel") || lower.contains("interrupted") || lower.contains("aborted") {
-        "cancelled"
-    } else if lower.contains("timeout") || lower.contains("timed out") {
-        "timeout"
-    } else if lower.contains("429")
-        || lower.contains("rate limit")
-        || lower.contains("too many requests")
-    {
-        "http_429"
-    } else if lower.contains(" 500")
-        || lower.contains(" 502")
-        || lower.contains(" 503")
-        || lower.contains(" 504")
-        || lower.contains("server error")
-    {
-        "http_5xx"
-    } else if lower.contains("401")
-        || lower.contains("403")
-        || lower.contains("auth")
-        || lower.contains("unauthorized")
-        || lower.contains("forbidden")
-        || lower.contains("api key")
-        || lower.contains("apikey")
-    {
-        "auth"
-    } else if context_overflow_error(error) {
+    if context_overflow_error(error) {
         "context_overflow"
     } else {
-        "_OTHER"
+        harnessos_llm::error_kind(error)
     }
 }
 
@@ -12221,9 +12195,18 @@ mod tests {
     #[test]
     fn model_error_type_is_low_cardinality() {
         assert_eq!(model_error_type("request timed out"), "timeout");
-        assert_eq!(model_error_type("http 429: too many requests"), "http_429");
-        assert_eq!(model_error_type("http 503 service unavailable"), "http_5xx");
-        assert_eq!(model_error_type("401 unauthorized"), "auth");
+        assert_eq!(
+            model_error_type("LLM_HTTP_429: too many requests"),
+            "rate_limit"
+        );
+        assert_eq!(
+            model_error_type("LLM_HTTP_503 service unavailable"),
+            "http_5xx"
+        );
+        assert_eq!(
+            model_error_type("LLM_HTTP_401 unauthorized"),
+            "authentication_error"
+        );
         assert_eq!(
             model_error_type("context window exceeded"),
             "context_overflow"
@@ -12653,7 +12636,7 @@ mod tests {
             .expect("inference exception");
         assert_eq!(inference["severity_text"], "WARN");
         assert_eq!(inference["attributes"]["gen_ai.operation.name"], "chat");
-        assert_eq!(inference["attributes"]["error.type"], "http_429");
+        assert_eq!(inference["attributes"]["error.type"], "rate_limit");
         let invoke = records
             .iter()
             .find(|r| r["name"] == "gen_ai.invoke_agent.exception")
@@ -12662,7 +12645,7 @@ mod tests {
             invoke["attributes"]["gen_ai.operation.name"],
             "invoke_agent"
         );
-        assert_eq!(invoke["attributes"]["error.type"], "http_429");
+        assert_eq!(invoke["attributes"]["error.type"], "rate_limit");
         let _ = std::fs::remove_file(logs_path);
     }
 

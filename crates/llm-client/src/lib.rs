@@ -15,6 +15,43 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Low-cardinality `error.type` for a client error, derived from the
+/// structured `LLM_HTTP_*` markers emitted on the error paths above.
+pub fn error_kind(message: &str) -> &'static str {
+    if message.contains("cancelled") {
+        return "cancelled";
+    }
+    if let Some(index) = message.find("LLM_HTTP_") {
+        let rest = &message[index + "LLM_HTTP_".len()..];
+        let code = rest
+            .split(|ch: char| !ch.is_ascii_digit())
+            .next()
+            .unwrap_or("");
+        match code {
+            "401" | "403" => return "authentication_error",
+            "429" => return "rate_limit",
+            c if c.starts_with('5') => return "http_5xx",
+            _ => return "http_error",
+        }
+    }
+    if message.contains("timed out")
+        || message.contains("Would block")
+        || message.contains("os error 11")
+    {
+        return "timeout";
+    }
+    if message.contains("empty chat completion")
+        || message.contains("empty streamed completion")
+        || message.contains("empty response from the LLM gateway")
+    {
+        return "empty_completion";
+    }
+    if message.contains("malformed http response") {
+        return "malformed_response";
+    }
+    "_OTHER"
+}
+
 pub const LLM_ADDR: &str = "127.0.0.1:8080";
 pub const LOCAL_LLM_ADDR: &str = "127.0.0.1:8081";
 // Keep the self-test tiny: it must fit into the emulated/CI budget, and the
@@ -763,7 +800,7 @@ fn chat_with_deadline(
     }
     if status != 200 {
         return Err(format!(
-            "http {status}: {}",
+            "LLM_HTTP_{status}: {}",
             body.chars().take(200).collect::<String>()
         ));
     }
@@ -1034,7 +1071,7 @@ fn chat_stream_impl(
     }
     if status != 200 {
         return Err(format!(
-            "http {status}: {} (check harnessctl health / llama-server log)",
+            "LLM_HTTP_{status}: {} (check harnessctl health / llama-server log)",
             status_line.trim()
         ));
     }
@@ -1271,7 +1308,7 @@ pub fn selftest(addr: &str, model: &str) -> Result<String, String> {
     let (status, body) = request(addr, &raw, Duration::from_secs(300))?;
     if status != 200 {
         return Err(format!(
-            "http {status}: {}",
+            "LLM_HTTP_{status}: {}",
             body.chars().take(160).collect::<String>()
         ));
     }
