@@ -679,6 +679,7 @@ fn open_logs_writer(state_dir: &std::path::Path) -> Option<LogWriter> {
 impl Agent {
     /// Append one provider-reported usage event to the agent state directory so
     /// `harnessctl llm usage` can aggregate token/cost data across restarts.
+    #[allow(clippy::too_many_arguments)]
     fn record_usage_event(
         &self,
         session: &str,
@@ -4352,11 +4353,7 @@ impl Agent {
             Outcome::Error { message, .. } => Some(model_error_type(message)),
             _ => None,
         };
-        self.record_invoke_agent_metrics(
-            invocation_duration,
-            &telemetry,
-            invoke_error_type.as_deref(),
-        );
+        self.record_invoke_agent_metrics(invocation_duration, &telemetry, invoke_error_type);
         if let Some(metrics) = &self.metrics {
             metrics.flush();
         }
@@ -4368,7 +4365,7 @@ impl Agent {
             }
             attrs.insert(
                 "error.type".to_string(),
-                json!(invoke_error_type.as_deref().unwrap_or("_OTHER")),
+                json!(invoke_error_type.unwrap_or("_OTHER")),
             );
             self.emit_exception(
                 "gen_ai.invoke_agent.exception",
